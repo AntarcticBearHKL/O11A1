@@ -514,7 +514,7 @@ unsafe fn update_drag(hwnd: HWND, events: Option<&WindowEvents>, force: bool) ->
         if let Ok(mut last) = events.last_drag_update.lock() {
             let now = Instant::now();
             if last
-                .map(|at| now.duration_since(at) < Duration::from_millis(8))
+                .map(|at| now.duration_since(at) < Duration::from_millis(5))
                 .unwrap_or(false)
             {
                 return true;
