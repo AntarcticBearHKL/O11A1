@@ -501,20 +501,25 @@ impl Layout {
         // The sidebar is a full-height lane of its own, never a growth of the
         // outer window. Windowed mode reserves its width inside the client so
         // the picture sits beside it; fullscreen keeps the picture full-bleed
-        // and the lane covers its right edge instead.
+        // and the lane covers its right edge instead. Chrome (toolbar, menus,
+        // HUD) always stays in the part the lane does not cover.
         let side_w = 360.0 * s;
-        let reserve = if sidebar_open && !fullscreen {
-            side_w
-        } else {
-            0.0
-        };
+        let reserve = if sidebar_open { side_w } else { 0.0 };
         let ui_w = (width - reserve).max(320.0 * s);
+        // Fullscreen: the stage is the whole screen even when the lane is
+        // open. Windowed: the lane gets its own column and the stage takes the
+        // rest, so the picture shrinks beside it.
+        let stage_right = if fullscreen {
+            width.max(1.0)
+        } else {
+            ui_w.max(1.0)
+        };
         // No uniform frame: the picture is fitted edge-to-edge in one axis and
         // the themed plate fills only the other axis when the ratios differ.
         let stage = Rect {
             left: 0.0,
             top: 0.0,
-            right: ui_w.max(1.0),
+            right: stage_right,
             bottom: height.max(1.0),
         };
         // Window controls belong to the picture, not to the outer window with
@@ -795,7 +800,12 @@ impl Layout {
         ];
         let error_h = 156.0 * s;
         let error_top = (height * 0.5 - error_h * 0.5).max(top_h + 8.0 * s);
-        let error_cx = (stage.left + stage.right) * 0.5;
+        let content_right = if sidebar_open {
+            sidebar.left.min(stage.right)
+        } else {
+            stage.right
+        };
+        let error_cx = (stage.left + content_right) * 0.5;
         let error_retry = Rect {
             left: error_cx - 48.0 * s,
             top: error_top + error_h - 48.0 * s,
@@ -905,6 +915,18 @@ impl Layout {
             speed_panel,
             speed_wheel,
             hints_y: 0.0,
+        }
+    }
+
+    /// Right edge of the part the open sidebar does not cover. Windowed mode
+    /// already ends the stage there; fullscreen keeps the picture behind the
+    /// lane, so UI that must stay visible uses this edge instead of
+    /// `stage.right`.
+    pub fn uncovered_right(&self, sidebar_open: bool) -> f32 {
+        if sidebar_open {
+            self.sidebar.left.min(self.stage.right)
+        } else {
+            self.stage.right
         }
     }
 
@@ -2241,8 +2263,9 @@ impl Overlay {
         let s = layout.scale;
         let width = 360.0 * s;
         let height = 126.0 * s;
-        // Keep the right-edge volume strip clear: the HUD ends just left of it.
-        let right = layout.stage.right - 56.0 * s;
+        // Keep the right-edge volume strip clear: the HUD ends just left of
+        // it, and stays out of the sidebar when the lane covers the picture.
+        let right = layout.uncovered_right(model.sidebar_open) - 56.0 * s;
         // Bottom-right corner, above the floating toolbar so the controls stay
         // clear even on a narrow window.
         let bottom = (layout.panel.top - 10.0 * s)
@@ -5115,9 +5138,10 @@ impl Overlay {
     unsafe fn draw_loading_prompt(&self, model: &UiModel, layout: &Layout) {
         let s = layout.scale;
         let stage = layout.stage;
-        let card_w = (300.0 * s).min((stage.width() - 40.0 * s).max(220.0 * s));
+        let right = layout.uncovered_right(model.sidebar_open);
+        let card_w = (300.0 * s).min(((right - stage.left) - 40.0 * s).max(220.0 * s));
         let card_h = 148.0 * s;
-        let cx = (stage.left + stage.right) * 0.5;
+        let cx = (stage.left + right) * 0.5;
         let cy = (stage.top + stage.bottom) * 0.5;
         let card = Rect {
             left: cx - card_w * 0.5,
@@ -5581,7 +5605,7 @@ impl Overlay {
         let stage = layout.stage;
         let track_w = 12.0 * s;
         let track_h = (260.0 * s).min((stage.height() - 210.0 * s).max(120.0 * s));
-        let right = stage.right - 24.0 * s;
+        let right = layout.uncovered_right(model.sidebar_open) - 24.0 * s;
         let centered_top = stage.top + (stage.height() - track_h) * 0.5;
         let max_bottom = (stage.bottom - 128.0 * s).max(stage.top + track_h + 16.0 * s);
         let top = centered_top
@@ -7974,12 +7998,18 @@ mod tests {
         let windowed = Layout::new(1600.0, 900.0, 1.0, true, false);
         assert!((windowed.stage.right - 1240.0).abs() < 0.01);
         assert!((windowed.sidebar.left - 1240.0).abs() < 0.01);
+        assert!((windowed.uncovered_right(true) - 1240.0).abs() < 0.01);
 
         // Fullscreen: the picture keeps the whole screen and the lane covers
-        // its right edge.
+        // its right edge; chrome still measures against the uncovered part.
         let fullscreen = Layout::new(1600.0, 900.0, 1.0, true, true);
         assert!((fullscreen.stage.right - 1600.0).abs() < 0.01);
         assert!((fullscreen.sidebar.left - 1240.0).abs() < 0.01);
+        assert!((fullscreen.uncovered_right(true) - 1240.0).abs() < 0.01);
+        assert!((fullscreen.uncovered_right(false) - 1600.0).abs() < 0.01);
+        // The toolbar is laid out in the uncovered part in fullscreen too.
+        assert!((fullscreen.panel.left - 379.0).abs() < 0.01);
+        assert!(fullscreen.panel.right <= fullscreen.sidebar.left + 0.01);
     }
 
     #[test]
