@@ -1,4 +1,5 @@
-//! D3D11 device, the two composition swapchains and the DirectComposition tree.
+//! D3D11 device, the video / backdrop / danmaku / UI composition swapchains and
+//! the DirectComposition tree.
 //!
 //! The same recipe the f192 prototype proved on this machine:
 //! `WS_EX_NOREDIRECTIONBITMAP` window, `DCompositionCreateDevice` +
@@ -7,6 +8,7 @@
 //! (`DXGI_ALPHA_MODE_PREMULTIPLIED`).
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{anyhow, Result};
 use windows::core::{IUnknown, Interface, BOOL};
@@ -652,6 +654,10 @@ pub struct VideoSurface {
     pub height: u32,
     pub presents: u64,
     failures: u64,
+    /// Small swapchain holding the blurred cover copy drawn every frame.
+    pub background: Option<IDXGISwapChain1>,
+    background_size: (u32, u32),
+    background_failures: u64,
     pool: FramePool,
 }
 
@@ -660,9 +666,25 @@ impl VideoSurface {
         let width = width.max(2) & !1;
         let height = height.max(2) & !1;
         let (swap, waiter) = gpu.create_swapchain(width, height, DXGI_ALPHA_MODE_IGNORE, true)?;
+        // The backdrop is deliberately tiny: DComp upscales it behind the
+        // picture, so a 1/8-size blur is both smooth and cheap.
+        let background_size = ((width / 8).max(16) & !1, (height / 8).max(16) & !1);
+        let background = match gpu.create_swapchain(
+            background_size.0,
+            background_size.1,
+            DXGI_ALPHA_MODE_IGNORE,
+            false,
+        ) {
+            Ok((swap, _)) => Some(swap),
+            Err(error) => {
+                log::line(&format!("video backdrop swapchain failed: {error:#}"));
+                None
+            }
+        };
         let pool = FramePool::new(gpu, width, height)?;
         log::line(&format!(
-            "video surface swapchain={width}x{height} flip-seq alpha=ignore waitable=1 gpu=1"
+            "video surface swapchain={width}x{height} backdrop={}x{} flip-seq alpha=ignore waitable=1 gpu=1",
+            background_size.0, background_size.1
         ));
         Ok(Self {
             swap,
@@ -672,8 +694,15 @@ impl VideoSurface {
             height,
             presents: 0,
             failures: 0,
+            background,
+            background_size,
+            background_failures: 0,
             pool,
         })
+    }
+
+    pub fn background_size(&self) -> (u32, u32) {
+        self.background_size
     }
 
     /// Interaction fast path. A window move/resize must never stop the player
@@ -765,6 +794,7 @@ impl VideoSurface {
             }
             drop(view);
             drop(back);
+            self.present_background(gpu, &second);
             let presented = self.present_raw(signaled)?;
             return Ok((false, presented));
         }
@@ -829,8 +859,79 @@ impl VideoSurface {
         // buffer is held; release it first.
         drop(view);
         drop(back);
+        self.present_background(gpu, source);
         let presented = self.present_raw(signaled)?;
         Ok((enhanced, presented))
+    }
+
+    /// Draw the tiny blurred cover copy for the current picture. Presenting
+    /// this swapchain is independent from the main picture so a missed frame
+    /// only leaves the last backdrop on screen.
+    fn present_background(&mut self, gpu: &Gpu, source: &ID3D11ShaderResourceView) {
+        let Some(swap) = self.background.clone() else {
+            return;
+        };
+        let result = (|| -> Result<()> {
+            let back: ID3D11Texture2D = unsafe { swap.GetBuffer(0)? };
+            let mut view: Option<ID3D11RenderTargetView> = None;
+            unsafe {
+                gpu.device
+                    .CreateRenderTargetView(&back, None, Some(&mut view))?;
+            }
+            let view = view.ok_or_else(|| anyhow!("no backdrop RTV"))?;
+            self.pool.passes.blur(
+                source,
+                &view,
+                self.background_size.0,
+                self.background_size.1,
+            );
+            unsafe {
+                gpu.context.OMSetRenderTargets(None, None);
+            }
+            drop(view);
+            drop(back);
+            let hr = unsafe { swap.Present(0, DXGI_PRESENT_DO_NOT_WAIT) };
+            if hr.0 != 0 {
+                return Err(anyhow!("backdrop present 0x{:08x}", hr.0 as u32));
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            self.background_failures = self.background_failures.saturating_add(1);
+            if self.background_failures <= 3 || self.background_failures % 120 == 0 {
+                log::line(&format!(
+                    "video backdrop failed n={} reason={error:#}",
+                    self.background_failures
+                ));
+            }
+        }
+    }
+
+    fn clear_background(&mut self, gpu: &Gpu) {
+        let Some(swap) = self.background.clone() else {
+            return;
+        };
+        let result = (|| -> Result<()> {
+            let back: ID3D11Texture2D = unsafe { swap.GetBuffer(0)? };
+            let mut view: Option<ID3D11RenderTargetView> = None;
+            unsafe {
+                gpu.device
+                    .CreateRenderTargetView(&back, None, Some(&mut view))?;
+            }
+            let view = view.ok_or_else(|| anyhow!("no backdrop RTV"))?;
+            unsafe {
+                gpu.context
+                    .ClearRenderTargetView(&view, &[0.0, 0.0, 0.0, 1.0]);
+                gpu.context.OMSetRenderTargets(None, None);
+            }
+            drop(view);
+            drop(back);
+            let _ = unsafe { swap.Present(0, DXGI_PRESENT_DO_NOT_WAIT) };
+            Ok(())
+        })();
+        if let Err(error) = result {
+            log::line(&format!("backdrop clear failed: {error:#}"));
+        }
     }
 
     /// Present an all-black video layer while the audio keeps playing. The
@@ -851,6 +952,7 @@ impl VideoSurface {
         }
         drop(view);
         drop(back);
+        self.clear_background(gpu);
         self.present_raw(signaled)
     }
 
@@ -876,12 +978,16 @@ impl VideoSurface {
     }
 }
 
-/// DirectComposition device, target and the three layered visuals.
+/// DirectComposition device, target and the layered visuals.
 pub struct Composition {
     device: IDCompositionDevice,
     target: IDCompositionTarget,
     root: IDCompositionVisual,
     pub video_visual: IDCompositionVisual,
+    /// Small blurred cover copy of the video, below the picture. The visual is
+    /// always present; it has no content until a backdrop swapchain exists.
+    background_visual: IDCompositionVisual,
+    background_visible: AtomicBool,
     /// Danmaku and UI live above the video. During a drag-resize these two
     /// visuals are scaled with the window so the frozen last frames follow
     /// the frame; they are reset and redrawn when the gesture settles.
@@ -894,6 +1000,7 @@ impl Composition {
         hwnd: HWND,
         gpu: &Gpu,
         video: &IDXGISwapChain1,
+        background: Option<&IDXGISwapChain1>,
         danmaku: &IDXGISwapChain1,
         ui: &IDXGISwapChain1,
     ) -> Result<Self> {
@@ -906,13 +1013,19 @@ impl Composition {
             let video_visual = device.CreateVisual()?;
             let video_unknown: IUnknown = video.cast()?;
             video_visual.SetContent(&video_unknown)?;
+            let background_visual = device.CreateVisual()?;
+            if let Some(background) = background {
+                let background_unknown: IUnknown = background.cast()?;
+                background_visual.SetContent(&background_unknown)?;
+            }
             let danmaku_visual = device.CreateVisual()?;
             let danmaku_unknown: IUnknown = danmaku.cast()?;
             danmaku_visual.SetContent(&danmaku_unknown)?;
             let ui_visual = device.CreateVisual()?;
             let ui_unknown: IUnknown = ui.cast()?;
             ui_visual.SetContent(&ui_unknown)?;
-            root.AddVisual(&video_visual, true, None::<&IDCompositionVisual>)?;
+            root.AddVisual(&background_visual, true, None::<&IDCompositionVisual>)?;
+            root.AddVisual(&video_visual, true, &background_visual)?;
             root.AddVisual(&danmaku_visual, true, &video_visual)?;
             root.AddVisual(&ui_visual, true, &danmaku_visual)?;
             device.Commit()?;
@@ -921,16 +1034,31 @@ impl Composition {
                 target,
                 root,
                 video_visual,
+                background_visual,
+                background_visible: AtomicBool::new(background.is_some()),
                 danmaku_visual,
                 ui_visual,
             })
         }
     }
 
-    /// Scale the decoded picture into the window with independent axes and
-    /// place its top-left at (`x`, `y`) in window pixels. Fill mode uses a
-    /// uniform scale larger than the client; the root clip crops the overflow.
-    pub fn set_video_transform(&self, x: f32, y: f32, scale_x: f32, scale_y: f32) -> Result<()> {
+    /// True when a blurred cover copy is currently visible behind the picture.
+    pub fn has_video_background(&self) -> bool {
+        self.background_visible.load(Ordering::SeqCst)
+    }
+
+    /// Place the picture and its blurred cover copy in one transaction.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_video_transforms(
+        &self,
+        x: f32,
+        y: f32,
+        scale_x: f32,
+        scale_y: f32,
+        background_x: f32,
+        background_y: f32,
+        background_scale: f32,
+    ) -> Result<()> {
         unsafe {
             let matrix = Matrix3x2 {
                 M11: scale_x,
@@ -941,6 +1069,15 @@ impl Composition {
                 M32: y,
             };
             self.video_visual.SetTransform2(&matrix)?;
+            let cover = Matrix3x2 {
+                M11: background_scale,
+                M12: 0.0,
+                M21: 0.0,
+                M22: background_scale,
+                M31: background_x,
+                M32: background_y,
+            };
+            self.background_visual.SetTransform2(&cover)?;
             self.device.Commit()?;
         }
         Ok(())
@@ -972,10 +1109,25 @@ impl Composition {
         Ok(())
     }
 
-    pub fn set_video_content(&self, video: &IDXGISwapChain1) -> Result<()> {
+    pub fn set_video_content(
+        &self,
+        video: &IDXGISwapChain1,
+        background: Option<&IDXGISwapChain1>,
+    ) -> Result<()> {
         unsafe {
             let content: IUnknown = video.cast()?;
             self.video_visual.SetContent(&content)?;
+            match background {
+                Some(background) => {
+                    let backdrop: IUnknown = background.cast()?;
+                    self.background_visual.SetContent(&backdrop)?;
+                    self.background_visible.store(true, Ordering::SeqCst);
+                }
+                None => {
+                    self.background_visual.SetContent(None::<&IUnknown>)?;
+                    self.background_visible.store(false, Ordering::SeqCst);
+                }
+            }
             self.device.Commit()?;
         }
         Ok(())
@@ -1000,6 +1152,7 @@ impl Composition {
 
     /// One commit for the interaction fast path: clip the composition to the
     /// new client size and move/scale the video layer in the same transaction.
+    #[allow(clippy::too_many_arguments)]
     pub fn set_video_layout(
         &self,
         width: u32,
@@ -1008,6 +1161,9 @@ impl Composition {
         y: f32,
         scale_x: f32,
         scale_y: f32,
+        background_x: f32,
+        background_y: f32,
+        background_scale: f32,
     ) -> Result<()> {
         let rect = windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
             left: 0.0,
@@ -1026,6 +1182,15 @@ impl Composition {
         unsafe {
             self.root.SetClip2(&rect)?;
             self.video_visual.SetTransform2(&matrix)?;
+            let cover = Matrix3x2 {
+                M11: background_scale,
+                M12: 0.0,
+                M21: 0.0,
+                M22: background_scale,
+                M31: background_x,
+                M32: background_y,
+            };
+            self.background_visual.SetTransform2(&cover)?;
             self.device.Commit()?;
         }
         Ok(())
@@ -1123,12 +1288,51 @@ pub fn video_bounds(
     )
 }
 
+/// Uniform cover transform for the blurred background: scale the picture so
+/// it covers the whole stage, center it, and add a small overscan so the blur
+/// never samples past the content edge. Returns `(x, y, scale)`.
+pub fn cover_bounds(
+    stage_width: f32,
+    stage_height: f32,
+    video_width: u32,
+    video_height: u32,
+) -> (f32, f32, f32) {
+    let stage_width = stage_width.max(1.0);
+    let stage_height = stage_height.max(1.0);
+    let video_width = video_width.max(2) as f32;
+    let video_height = video_height.max(2) as f32;
+    let scale = (stage_width / video_width)
+        .max(stage_height / video_height)
+        * 1.06;
+    (
+        (stage_width - video_width * scale) * 0.5,
+        (stage_height - video_height * scale) * 0.5,
+        scale,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 0.01
+    }
+
+    #[test]
+    fn cover_background_fills_and_crops_both_orientations() {
+        let (x, y, scale) = cover_bounds(1280.0, 720.0, 1920, 1080);
+        assert!(close(scale, 1280.0 / 1920.0 * 1.06));
+        assert!(x < 0.0 && y < 0.0);
+        assert!(1920.0 * scale >= 1280.0);
+        assert!(1080.0 * scale >= 720.0);
+
+        // Portrait source: width is the constrained axis, both edges crop.
+        let (x, y, scale) = cover_bounds(1280.0, 720.0, 1080, 1920);
+        assert!(close(scale, 1280.0 / 1080.0 * 1.06));
+        assert!(x < 0.0 && y < 0.0);
+        assert!(1080.0 * scale >= 1280.0);
+        assert!(1920.0 * scale >= 720.0);
     }
 
     #[test]

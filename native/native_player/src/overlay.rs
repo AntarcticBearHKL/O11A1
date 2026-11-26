@@ -416,10 +416,10 @@ pub struct Layout {
     pub scale: f32,
     pub width: f32,
     pub height: f32,
-    /// The picture area: the client minus the open sidebar, with no frame inset.
-    /// Fit makes the video touch two opposite edges; the plate only paints the
-    /// leftover letterbox / pillarbox axis when the window and source ratios
-    /// differ, so both axes never show bands at once.
+    /// The picture area: the whole client, with no frame inset. The sidebar
+    /// covers its right edge instead of taking width away. Fit makes the video
+    /// touch two opposite edges; the blurred cover copy fills the leftover
+    /// letterbox / pillarbox axis when the window and source ratios differ.
     pub stage: Rect,
     /// Custom title strip; height 0 in fullscreen.
     pub top_bar: Rect,
@@ -499,31 +499,22 @@ impl Layout {
         let s = scale.max(0.75);
         let top_h = if fullscreen { 0.0 } else { 44.0 * s };
         // The sidebar is a full-height lane of its own, never a growth of the
-        // outer window. Windowed mode reserves its width inside the client so
-        // the picture sits beside it; fullscreen keeps the picture full-bleed
-        // and the lane covers its right edge instead. Chrome (toolbar, menus,
-        // HUD) always stays in the part the lane does not cover.
+        // outer window and never a squeeze of the picture. The picture always
+        // uses the whole stage; the lane covers its right edge and only the
+        // chrome (toolbar, menus, HUD) stays in the uncovered part.
         let side_w = 360.0 * s;
         let reserve = if sidebar_open { side_w } else { 0.0 };
         let ui_w = (width - reserve).max(320.0 * s);
-        // Fullscreen: the stage is the whole screen even when the lane is
-        // open. Windowed: the lane gets its own column and the stage takes the
-        // rest, so the picture shrinks beside it.
-        let stage_right = if fullscreen {
-            width.max(1.0)
-        } else {
-            ui_w.max(1.0)
-        };
         // No uniform frame: the picture is fitted edge-to-edge in one axis and
-        // the themed plate fills only the other axis when the ratios differ.
+        // the blurred video backdrop fills the other axis when ratios differ.
         let stage = Rect {
             left: 0.0,
             top: 0.0,
-            right: stage_right,
+            right: width.max(1.0),
             bottom: height.max(1.0),
         };
-        // Window controls belong to the picture, not to the outer window with
-        // the sidebar lane. The top strip therefore spans only the stage.
+        // Window controls stay in the uncovered part so the lane never hides
+        // the close button.
         let top_bar = Rect {
             left: 0.0,
             top: 0.0,
@@ -870,9 +861,9 @@ impl Layout {
             stage,
             top_bar,
             top_close: Rect {
-                left: stage.right - 8.0 * s - 36.0 * s,
+                left: ui_w - 8.0 * s - 36.0 * s,
                 top: 8.0 * s,
-                right: stage.right - 8.0 * s,
+                right: ui_w - 8.0 * s,
                 bottom: 8.0 * s + 34.0 * s,
             },
             sidebar,
@@ -1239,6 +1230,9 @@ pub struct UiModel {
     pub buffering: bool,
     /// The video layer has no picture yet; paint the loading backdrop.
     pub splash: bool,
+    /// A blurred cover copy of the video fills the stage behind the picture.
+    /// When set, the overlay leaves the letterbox/pillarbox area transparent.
+    pub video_backdrop: bool,
     pub error: Option<String>,
     pub danmaku_opacity: u32,
     pub danmaku_font: u32,
@@ -2033,7 +2027,7 @@ impl Overlay {
             // present only the letterbox/corner plate is needed.
             if model.splash {
                 self.draw_home_backdrop(layout.stage, layout.stage, model.light_sidebar);
-            } else {
+            } else if !model.video_backdrop {
                 let (vx, vy, video_width, video_height) = layout.stage_video_bounds(
                     model.source_size.0,
                     model.source_size.1,
@@ -7992,22 +7986,22 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_sits_beside_the_picture_windowed_and_covers_it_fullscreen() {
-        // Windowed: the lane takes width out of the client, so the picture
-        // shrinks beside it and the outer window never grows.
+    fn sidebar_covers_the_picture_without_resizing_it() {
+        // Windowed: the picture keeps the full window; the lane covers its
+        // right edge and the outer window never grows.
         let windowed = Layout::new(1600.0, 900.0, 1.0, true, false);
-        assert!((windowed.stage.right - 1240.0).abs() < 0.01);
+        assert!((windowed.stage.right - 1600.0).abs() < 0.01);
         assert!((windowed.sidebar.left - 1240.0).abs() < 0.01);
         assert!((windowed.uncovered_right(true) - 1240.0).abs() < 0.01);
 
-        // Fullscreen: the picture keeps the whole screen and the lane covers
-        // its right edge; chrome still measures against the uncovered part.
+        // Fullscreen behaves exactly the same: full stage, lane on top.
         let fullscreen = Layout::new(1600.0, 900.0, 1.0, true, true);
         assert!((fullscreen.stage.right - 1600.0).abs() < 0.01);
         assert!((fullscreen.sidebar.left - 1240.0).abs() < 0.01);
         assert!((fullscreen.uncovered_right(true) - 1240.0).abs() < 0.01);
         assert!((fullscreen.uncovered_right(false) - 1600.0).abs() < 0.01);
-        // The toolbar is laid out in the uncovered part in fullscreen too.
+        // Chrome stays in the uncovered part in both modes.
+        assert!((windowed.panel.left - 379.0).abs() < 0.01);
         assert!((fullscreen.panel.left - 379.0).abs() < 0.01);
         assert!(fullscreen.panel.right <= fullscreen.sidebar.left + 0.01);
     }

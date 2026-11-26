@@ -22,6 +22,7 @@ cbuffer Dims : register(b0)
 
 Texture2D<float4> tex_src : register(t0);
 Texture2D<float4> tex_aux : register(t1);
+SamplerState linear_sampler : register(s0);
 // D3D11VA slices arrive as a one-element view of a texture array (plane 0 is
 // luma, plane 1 is chroma). The same registers are used because a pass only
 // binds one of the two families at a time.
@@ -44,6 +45,28 @@ float luma(float3 rgb)
 float4 copy_main(float4 frag : SV_Position) : SV_Target
 {
     return float4(L(tex_src, int2(frag.xy)).rgb, 1.0);
+}
+
+// ---------------------------------------------------------- blurred backdrop
+// The tiny cover copy behind the picture. `dims.zw` is the small output size,
+// `extra.x` the blur radius in source pixels, `extra.zw` one source texel.
+// DComp upscales this surface, so nine taps at 1/8 resolution are enough.
+float4 blur_main(float4 frag : SV_Position) : SV_Target
+{
+    float2 uv = frag.xy / dims.zw;
+    float2 texel = extra.zw;
+    float radius = extra.x;
+    float3 sum = float3(0.0, 0.0, 0.0);
+    float weight_sum = 0.0;
+    [unroll] for (int y = -4; y <= 4; ++y) {
+        [unroll] for (int x = -4; x <= 4; ++x) {
+            float weight = exp(-float(x * x + y * y) / 18.0);
+            float2 offset = float2(x, y) * texel * radius;
+            sum += tex_src.SampleLevel(linear_sampler, uv + offset, 0).rgb * weight;
+            weight_sum += weight;
+        }
+    }
+    return float4(sum / max(weight_sum, 0.0001) * 0.86, 1.0);
 }
 
 // ------------------------------------------------------------- brightness

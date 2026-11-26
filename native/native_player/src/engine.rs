@@ -30,7 +30,7 @@ use crate::decode::{DecodedFrame, FrameData, VideoDecoder, VideoSpec};
 use crate::detail::{CommentData, DetailEvent, DetailRequest};
 use crate::enhance::{EnhanceMode, EnhancePipeline};
 use crate::format::{clamp_seek, format_time};
-use crate::gpu::{AspectMode, Composition, Gpu, GpuFrame, VideoSurface};
+use crate::gpu::{cover_bounds, AspectMode, Composition, Gpu, GpuFrame, VideoSurface};
 use crate::heartbeat::{Beat, Heartbeat};
 use crate::interp::{self, InterpMode};
 use crate::log;
@@ -1122,9 +1122,15 @@ impl Engine {
             DanmakuOverlay::new(&gpu, surface.0, surface.1, danmaku_fonts, danmaku_opacity)
                 .context("create danmaku swapchain")?;
         log::line("player init danmaku ready");
-        let composition =
-            Composition::new(hwnd, &gpu, &video.swap, &danmaku_layer.swap, &overlay.swap)
-                .context("create DirectComposition tree")?;
+        let composition = Composition::new(
+            hwnd,
+            &gpu,
+            &video.swap,
+            video.background.as_ref(),
+            &danmaku_layer.swap,
+            &overlay.swap,
+        )
+        .context("create DirectComposition tree")?;
         log::line("player init composition ready");
         composition.set_root_clip(client.0, client.1)?;
         let (x, y, picture_w, picture_h) =
@@ -1133,8 +1139,12 @@ impl Engine {
                 .stage_video_bounds(source.width, source.height, initial_aspect);
         let sx = picture_w / source.width.max(2) as f32;
         let sy = picture_h / source.height.max(2) as f32;
-        composition.set_video_transform(x, y, sx, sy)?;
-        let band = danmaku_band(&overlay.layout, &source, false, initial_aspect);
+        let stage = overlay.layout.stage;
+        let background = video.background_size();
+        let (bg_x, bg_y, bg_scale) =
+            cover_bounds(stage.width(), stage.height(), background.0, background.1);
+        composition.set_video_transforms(x, y, sx, sy, bg_x, bg_y, bg_scale)?;
+        let band = danmaku_band(&overlay.layout);
         let danmaku = DanmakuModel::new(danmaku_settings, band);
         let danmaku_env = std::env::var("BILI_PLAYER_DANMAKU").ok().map(|value| {
             !matches!(
@@ -7299,13 +7309,6 @@ impl Engine {
         ));
     }
 
-    /// Lane width taken out of the stage while the sidebar is open windowed.
-    /// Matches the overlay layout's 360 logical px so Shift-resize can keep
-    /// the remaining picture area on the source aspect.
-    fn sidebar_delta(&self) -> i32 {
-        (360.0 * self.scale.max(0.75)).round() as i32
-    }
-
     fn set_sidebar(&mut self, open: bool, tab: SidebarTab) {
         self.restore_live_danmaku();
         self.close_dm_menu();
@@ -7744,7 +7747,10 @@ impl Engine {
         self.reset_danmaku_for_source();
         self.stop_sessions();
         if let Some(surface) = new_surface {
-            if let Err(error) = self.composition.set_video_content(&surface.swap) {
+            if let Err(error) = self
+                .composition
+                .set_video_content(&surface.swap, surface.background.as_ref())
+            {
                 log::line(&format!("page switch composition failed: {error:#}"));
                 self.show_toast("切换分P失败，恢复当前分P", true);
                 self.restore_previous_page(None);
@@ -7983,7 +7989,10 @@ impl Engine {
             None
         };
         if let Some(surface) = new_surface {
-            if let Err(error) = self.composition.set_video_content(&surface.swap) {
+            if let Err(error) = self
+                .composition
+                .set_video_content(&surface.swap, surface.background.as_ref())
+            {
                 log::line(&format!("initial source composition failed: {error:#}"));
                 self.loading = false;
                 self.report_error(format!("视频层绑定失败：{error:#}"));
@@ -8483,7 +8492,10 @@ impl Engine {
         let old_source = self.source.clone();
         self.stop_sessions();
         if let Some(surface) = new_surface {
-            if let Err(error) = self.composition.set_video_content(&surface.swap) {
+            if let Err(error) = self
+                .composition
+                .set_video_content(&surface.swap, surface.background.as_ref())
+            {
                 log::line(&format!("track switch composition failed: {error:#}"));
                 self.show_toast("切换画质失败，回到原播放流", true);
                 self.source = old_source;
@@ -9060,10 +9072,21 @@ impl Engine {
             );
         let scale_x = picture_w / self.source.width.max(2) as f32;
         let scale_y = picture_h / self.source.height.max(2) as f32;
-        if let Err(error) = self
-            .composition
-            .set_video_layout(self.client.0, self.client.1, x, y, scale_x, scale_y)
-        {
+        let stage = self.overlay.layout.stage;
+        let background = self.video.background_size();
+        let (bg_x, bg_y, bg_scale) =
+            cover_bounds(stage.width(), stage.height(), background.0, background.1);
+        if let Err(error) = self.composition.set_video_layout(
+            self.client.0,
+            self.client.1,
+            x,
+            y,
+            scale_x,
+            scale_y,
+            bg_x,
+            bg_y,
+            bg_scale,
+        ) {
             log::line(&format!("interaction video layout failed: {error:#}"));
         }
     }
@@ -9182,23 +9205,12 @@ impl Engine {
         self.update_video_rect_at(client.0, client.1);
     }
 
-    /// Same as [`Self::update_video_rect`] but for a client size the window is
-    /// about to have. The sidebar needs the *new* width before `WM_SIZE` lands,
-    /// otherwise the lane is subtracted inside the old width and the picture
-    /// flashes at half size for a frame.
+    /// Same as [`Self::update_video_rect`] for a client size that is already
+    /// known. The sidebar overlays the picture, so Shift-resize always locks
+    /// the whole client to the source aspect.
     fn update_video_rect_at(&mut self, client_width: u32, client_height: u32) {
         self.client = (client_width.max(1), client_height.max(1));
-        let inset = if self.sidebar_open
-            && !self.external
-            && !self.fullscreen
-            && !self.mini
-            && !window::is_maximized(self.hwnd)
-        {
-            self.sidebar_delta().max(0)
-        } else {
-            0
-        };
-        self.events.set_video_inset_right(inset);
+        self.events.set_video_inset_right(0);
         let (x, y, width, height) = self.overlay.layout.stage_video_bounds(
             self.source.width,
             self.source.height,
@@ -9206,19 +9218,21 @@ impl Engine {
         );
         let scale_x = width / self.source.width.max(2) as f32;
         let scale_y = height / self.source.height.max(2) as f32;
-        if let Err(error) = self.composition.set_video_transform(x, y, scale_x, scale_y) {
+        let stage = self.overlay.layout.stage;
+        let background = self.video.background_size();
+        let (bg_x, bg_y, bg_scale) =
+            cover_bounds(stage.width(), stage.height(), background.0, background.1);
+        if let Err(error) =
+            self.composition
+                .set_video_transforms(x, y, scale_x, scale_y, bg_x, bg_y, bg_scale)
+        {
             log::line(&format!("video transform failed: {error:#}"));
         }
         self.refresh_danmaku_geometry();
     }
 
     fn refresh_danmaku_geometry(&mut self) {
-        let band = danmaku_band(
-            &self.overlay.layout,
-            &self.source,
-            self.mini,
-            AspectMode::Fit,
-        );
+        let band = danmaku_band(&self.overlay.layout);
         let position = self.position_now();
         self.danmaku.update(position);
         self.danmaku_band = band;
@@ -9698,6 +9712,7 @@ impl Engine {
             is_live: self.is_live,
             buffering,
             splash: self.loading || !self.had_first_frame,
+            video_backdrop: self.composition.has_video_background(),
             error: self.error.clone(),
             danmaku_opacity: self.danmaku_opacity,
             danmaku_font: self.danmaku_font,
@@ -10334,33 +10349,17 @@ fn player_keys_summary(keys: &[u32]) -> String {
     format!("{}{suffix}", labels.join("/"))
 }
 
-fn danmaku_band(
-    layout: &crate::overlay::Layout,
-    source: &MediaSource,
-    mini: bool,
-    aspect: AspectMode,
-) -> Band {
-    let (x, y, width, height) = layout.stage_video_bounds(source.width, source.height, aspect);
-    let video_bottom = y + height;
-    // Keep the first lane below the top controls: they always sit above the
-    // comments, and hiding the first line under them made the top of the
-    // video look empty while comments scrolled behind the chrome.
-    let top = if mini {
-        y
-    } else {
-        y.max(layout.top_bar.bottom + 2.0 * layout.scale)
-    };
-    let bottom_limit = if mini {
-        video_bottom
-    } else {
-        (layout.panel.top - 8.0 * layout.scale).min(video_bottom)
-    };
+/// Danmaku occupies the whole window/stage, not only the normal picture
+/// rectangle: the blurred cover copy fills the edges, so comments can use that
+/// space as well. Fullscreen and windowed use the same rule.
+fn danmaku_band(layout: &crate::overlay::Layout) -> Band {
+    let stage = layout.stage;
     Band {
-        left: x,
-        top,
-        width,
-        height: (video_bottom - top).max(1.0),
-        bottom_limit: bottom_limit.max(top + 1.0),
+        left: stage.left,
+        top: stage.top,
+        width: stage.width(),
+        height: stage.height(),
+        bottom_limit: stage.bottom,
         window_height: layout.height.round().max(1.0) as u32,
     }
 }
@@ -10594,6 +10593,19 @@ fn parse_qa(_duration_ms: u64) -> Vec<QaAction> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn danmaku_covers_the_whole_window() {
+        // The sidebar overlays the picture, so the comment band is the full
+        // stage rather than the normal-aspect picture rectangle.
+        let layout = crate::overlay::Layout::new(1920.0, 1080.0, 1.0, true, false);
+        let band = danmaku_band(&layout);
+        assert_eq!(band.left, 0.0);
+        assert_eq!(band.top, 0.0);
+        assert_eq!(band.width, 1920.0);
+        assert_eq!(band.height, 1080.0);
+        assert_eq!(band.bottom_limit, 1080.0);
+    }
 
     #[test]
     fn episode_centering_clamps_at_both_ends() {

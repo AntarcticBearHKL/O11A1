@@ -19,6 +19,8 @@ native/core/settings.json
 native/core/player_state.json
 native/core/accounts.json
 native/core/token.json
+native/core/watch_progress.json
+native/core/cache/
 
 release-0.9.4/
 release-next/

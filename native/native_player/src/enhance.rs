@@ -22,10 +22,11 @@ use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Buffer, ID3D11ClassLinkage, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader,
-    ID3D11RenderTargetView, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
-    D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
-    D3D11_BUFFER_DESC, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
-    D3D11_VIEWPORT,
+    ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D,
+    ID3D11VertexShader, D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET,
+    D3D11_BIND_SHADER_RESOURCE, D3D11_BUFFER_DESC, D3D11_COMPARISON_NEVER,
+    D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_SAMPLER_DESC, D3D11_SUBRESOURCE_DATA,
+    D3D11_TEXTURE2D_DESC, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC,
@@ -563,12 +564,15 @@ pub struct VideoPasses {
     copy: ID3D11PixelShader,
     /// `blend_main`: two pictures + weight (插帧).
     blend: ID3D11PixelShader,
+    /// `blur_main`: tiny blurred cover copy for the edge fill.
+    blur: ID3D11PixelShader,
     /// `nv12_main`: Y + UV planes -> BGRA.
     nv12: ID3D11PixelShader,
     /// `nv12_hw_main` / `p010_hw_main`: D3D11VA array slices -> BGRA.
     nv12_hw: ID3D11PixelShader,
     p010_hw: ID3D11PixelShader,
     dims: ID3D11Buffer,
+    sampler: ID3D11SamplerState,
 }
 
 impl VideoPasses {
@@ -590,6 +594,7 @@ impl VideoPasses {
         };
         let copy = pixel_shader(device, ENHANCE_HLSL, "brightness_main")?;
         let blend = pixel_shader(device, ENHANCE_HLSL, "blend_main")?;
+        let blur = pixel_shader(device, ENHANCE_HLSL, "blur_main")?;
         let nv12 = pixel_shader(device, ENHANCE_HLSL, "nv12_main")?;
         let nv12_hw = pixel_shader(device, ENHANCE_HLSL, "nv12_hw_main")?;
         let p010_hw = pixel_shader(device, ENHANCE_HLSL, "p010_hw_main")?;
@@ -614,8 +619,26 @@ impl VideoPasses {
                 .map_err(|error| anyhow!("CreateBuffer (video passes): {error}"))?;
             buffer.ok_or_else(|| anyhow!("CreateBuffer (video passes): no buffer"))?
         };
+        let sampler = unsafe {
+            let mut sampler: Option<ID3D11SamplerState> = None;
+            device
+                .CreateSamplerState(
+                    &D3D11_SAMPLER_DESC {
+                        Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+                        AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+                        AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+                        AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+                        ComparisonFunc: D3D11_COMPARISON_NEVER,
+                        MaxLOD: f32::MAX,
+                        ..Default::default()
+                    },
+                    Some(&mut sampler),
+                )
+                .map_err(|error| anyhow!("CreateSamplerState (video passes): {error}"))?;
+            sampler.ok_or_else(|| anyhow!("CreateSamplerState (video passes): no sampler"))?
+        };
         log::line(&format!(
-            "video passes size={width}x{height} nv12=ps_5_0 blend=ps_5_0 copy=ps_5_0"
+            "video passes size={width}x{height} nv12=ps_5_0 blend=ps_5_0 copy=ps_5_0 blur=ps_5_0"
         ));
         Ok(Self {
             context: context.clone(),
@@ -624,24 +647,16 @@ impl VideoPasses {
             vertex,
             copy,
             blend,
+            blur,
             nv12,
             nv12_hw,
             p010_hw,
             dims,
+            sampler,
         })
     }
 
-    fn set_extra(&self, x: f32) {
-        let packed = [
-            self.width.saturating_sub(1) as f32,
-            self.height.saturating_sub(1) as f32,
-            self.width as f32,
-            self.height as f32,
-            x,
-            1.0,
-            0.0,
-            0.0,
-        ];
+    fn write_dims(&self, packed: &[f32; 8]) {
         unsafe {
             self.context.UpdateSubresource(
                 &self.dims,
@@ -654,11 +669,48 @@ impl VideoPasses {
         }
     }
 
+    fn set_extra(&self, x: f32) {
+        self.write_dims(&[
+            self.width.saturating_sub(1) as f32,
+            self.height.saturating_sub(1) as f32,
+            self.width as f32,
+            self.height as f32,
+            x,
+            1.0,
+            0.0,
+            0.0,
+        ]);
+    }
+
+    fn set_blur_extra(&self, width: u32, height: u32) {
+        self.write_dims(&[
+            width.saturating_sub(1) as f32,
+            height.saturating_sub(1) as f32,
+            width as f32,
+            height as f32,
+            10.0,
+            1.0,
+            1.0 / self.width.max(1) as f32,
+            1.0 / self.height.max(1) as f32,
+        ]);
+    }
+
     fn pass(
         &self,
         shader: &ID3D11PixelShader,
         inputs: &[&ID3D11ShaderResourceView],
         target: &ID3D11RenderTargetView,
+    ) {
+        self.pass_at(shader, inputs, target, self.width, self.height);
+    }
+
+    fn pass_at(
+        &self,
+        shader: &ID3D11PixelShader,
+        inputs: &[&ID3D11ShaderResourceView],
+        target: &ID3D11RenderTargetView,
+        width: u32,
+        height: u32,
     ) {
         let views: Vec<Option<ID3D11ShaderResourceView>> =
             inputs.iter().map(|view| Some((*view).clone())).collect();
@@ -666,8 +718,8 @@ impl VideoPasses {
             let viewport = D3D11_VIEWPORT {
                 TopLeftX: 0.0,
                 TopLeftY: 0.0,
-                Width: self.width as f32,
-                Height: self.height as f32,
+                Width: width.max(1) as f32,
+                Height: height.max(1) as f32,
                 MinDepth: 0.0,
                 MaxDepth: 1.0,
             };
@@ -679,6 +731,7 @@ impl VideoPasses {
             self.context.IASetInputLayout(None);
             self.context.VSSetShader(&self.vertex, None);
             self.context.PSSetShader(shader, None);
+            self.context.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
             self.context
                 .VSSetConstantBuffers(0, Some(&[Some(self.dims.clone())]));
             self.context
@@ -689,6 +742,19 @@ impl VideoPasses {
                 inputs.iter().map(|_| None).collect();
             self.context.PSSetShaderResources(0, Some(&empty));
         }
+    }
+
+    /// Draw a small blurred cover copy for the edge fill. The source is the
+    /// decoded picture; `DComp` upscales the result behind the main picture.
+    pub fn blur(
+        &self,
+        source: &ID3D11ShaderResourceView,
+        target: &ID3D11RenderTargetView,
+        width: u32,
+        height: u32,
+    ) {
+        self.set_blur_extra(width, height);
+        self.pass_at(&self.blur, &[source], target, width, height);
     }
 
     /// Y (R8) + UV (R8G8) -> BGRA picture.
