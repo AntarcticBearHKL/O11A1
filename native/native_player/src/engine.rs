@@ -704,8 +704,6 @@ struct Engine {
     last_mouse_activity: Instant,
     pointer: Option<(f32, f32)>,
     sidebar_open: bool,
-    /// Windowed mode already grew the outer window by the sidebar lane.
-    sidebar_extra: bool,
     sidebar_tab: SidebarTab,
     sidebar_scroll: f32,
     sidebar_scroll_target: f32,
@@ -1414,7 +1412,6 @@ impl Engine {
             last_mouse_activity: Instant::now(),
             pointer: None,
             sidebar_open: false,
-            sidebar_extra: false,
             sidebar_tab: SidebarTab::Info,
             sidebar_scroll: 0.0,
             sidebar_scroll_target: 0.0,
@@ -3174,16 +3171,8 @@ impl Engine {
             return;
         }
         let scale = window::dpi_scale(self.hwnd).max(0.1);
-        let inset = if self.sidebar_open
-            && !self.fullscreen
-            && !self.mini
-            && !window::is_maximized(self.hwnd)
-        {
-            self.sidebar_delta().max(0) as u32
-        } else {
-            0
-        };
-        let width = width.saturating_sub(inset);
+        // The sidebar lives inside the client now, so the client itself is the
+        // size to restore next time whether the lane is open or closed.
         let width = ((width as f32 / scale).round() as u32).clamp(320, 16_384);
         let height = ((height as f32 / scale).round() as u32).clamp(180, 16_384);
         self.state.window_width = Some(width);
@@ -7310,34 +7299,14 @@ impl Engine {
         ));
     }
 
-    /// Width added to, or removed from, the outer window when the sidebar is
-    /// open. The full-height lane sits directly beside the picture, so this is
-    /// exactly the lane width and the picture keeps its original size.
+    /// Lane width taken out of the stage while the sidebar is open windowed.
+    /// Matches the overlay layout's 360 logical px so Shift-resize can keep
+    /// the remaining picture area on the source aspect.
     fn sidebar_delta(&self) -> i32 {
         (360.0 * self.scale.max(0.75)).round() as i32
     }
 
-    /// Maximize / fullscreen / mini can leave the window and the lane out of
-    /// sync. Re-grow or shrink once the window is back in normal windowed mode.
-    fn reconcile_sidebar_window(&mut self) {
-        if self.external || self.mini || self.fullscreen || window::is_maximized(self.hwnd) {
-            return;
-        }
-        if self.sidebar_open == self.sidebar_extra {
-            return;
-        }
-        let delta = if self.sidebar_open {
-            self.sidebar_delta()
-        } else {
-            -self.sidebar_delta()
-        };
-        window::grow_width(self.hwnd, delta);
-        self.sidebar_extra = self.sidebar_open;
-        self.client = window::client_size(self.hwnd);
-    }
-
     fn set_sidebar(&mut self, open: bool, tab: SidebarTab) {
-        let changed = open != self.sidebar_open;
         self.restore_live_danmaku();
         self.close_dm_menu();
         self.sidebar_open = open;
@@ -7348,83 +7317,30 @@ impl Engine {
         self.chrome_shown = true;
         self.last_mouse_activity = Instant::now();
 
-        let windowed = !self.external && !self.fullscreen && !window::is_maximized(self.hwnd);
-        let mut delta = 0;
-        if changed && open != self.sidebar_extra && windowed {
-            self.sidebar_extra = open;
-            delta = if open {
-                self.sidebar_delta()
-            } else {
-                -self.sidebar_delta()
-            };
-        }
-
-        // The WM_SIZE caused by `grow_width` is only dispatched on the next
-        // loop turn. Lay the sidebar out for the *target* client width now:
-        // using the old width here reserves the lane inside the old picture
-        // and snaps the video to a 640x360 stage until the resize arrives.
-        let live = window::client_size(self.hwnd);
-        let target = if delta != 0 {
-            ((live.0 as i32 + delta).max(720) as u32, live.1)
-        } else {
-            live
-        };
+        // The lane never grows the outer window. Windowed mode lays it out
+        // beside the picture inside the live client; fullscreen lays it over
+        // the picture. The overlay surface is already monitor-sized, so this
+        // is a layout change plus one redraw, not a window resize.
+        let target = window::client_size(self.hwnd);
         self.client = target;
         if let Err(error) = self.overlay.resize(target.0, target.1, self.scale) {
             log::line(&format!("overlay resize (sidebar) failed: {error:#}"));
         }
         self.overlay
             .set_chrome_state(self.sidebar_open, self.fullscreen);
+        if open && tab == SidebarTab::Episodes {
+            self.center_sidebar_episode();
+        }
 
         if open {
-            if tab == SidebarTab::Episodes {
-                self.center_sidebar_episode();
-            }
-            // Cover the right lane before the picture transform changes. The
-            // supersized UI surface already holds the finished sidebar, which
-            // sits outside the current window until `grow_width` exposes it.
-            if let Err(error) = self.composition.set_root_clip(target.0, target.1) {
-                log::line(&format!("composition clip (sidebar) failed: {error:#}"));
-            }
+            // Paint the lane over the current picture first, then shrink the
+            // picture beside it so the edge never shows an empty strip.
             self.draw_ui_now();
             self.update_video_rect_at(target.0, target.1);
         } else {
             // Expand the picture first; the old lane still covers its right
-            // edge until the window shrinks and the lane is cleared.
+            // edge until the next overlay frame clears it.
             self.update_video_rect_at(target.0, target.1);
-        }
-
-        if delta != 0 {
-            window::grow_width(self.hwnd, delta);
-            let actual = window::client_size(self.hwnd);
-            if actual != target {
-                // The work-area clamp refused part of the growth (or the
-                // minimum width). Re-layout for the real client and paint it
-                // immediately instead of waiting for the queued WM_SIZE.
-                self.client = actual;
-                if let Err(error) = self.overlay.resize(actual.0, actual.1, self.scale) {
-                    log::line(&format!(
-                        "overlay resize (sidebar actual) failed: {error:#}"
-                    ));
-                }
-                self.overlay
-                    .set_chrome_state(self.sidebar_open, self.fullscreen);
-                if let Err(error) = self.composition.set_root_clip(actual.0, actual.1) {
-                    log::line(&format!(
-                        "composition clip (sidebar actual) failed: {error:#}"
-                    ));
-                }
-                self.draw_ui_now();
-                self.update_video_rect_at(actual.0, actual.1);
-            } else if !open {
-                if let Err(error) = self.composition.set_root_clip(actual.0, actual.1) {
-                    log::line(&format!(
-                        "composition clip (sidebar close) failed: {error:#}"
-                    ));
-                }
-                self.draw_ui_now();
-            }
-        } else if !open {
             self.draw_ui_now();
         }
 
@@ -9080,19 +8996,6 @@ impl Engine {
             return;
         }
         window::toggle_fullscreen(self.hwnd, &mut self.fullscreen, &mut self.saved_window);
-        if !self.fullscreen
-            && self.sidebar_open != self.sidebar_extra
-            && !window::is_maximized(self.hwnd)
-        {
-            let want = self.sidebar_open;
-            self.sidebar_extra = want;
-            let delta = if want {
-                self.sidebar_delta()
-            } else {
-                -self.sidebar_delta()
-            };
-            window::grow_width(self.hwnd, delta);
-        }
         if let Err(error) = window::set_topmost(self.hwnd, self.ontop) {
             log::line(&format!("fullscreen topmost failed: {error:#}"));
         }
@@ -9166,7 +9069,6 @@ impl Engine {
     }
 
     fn apply_client_geometry(&mut self) {
-        self.reconcile_sidebar_window();
         let (width, height) = self.client;
         if let Err(error) = self.overlay.resize(width, height, self.scale) {
             log::line(&format!("overlay resize failed: {error:#}"));
@@ -9192,10 +9094,6 @@ impl Engine {
                 self.toggle_fullscreen();
             }
             self.sidebar_open = false;
-            if self.sidebar_extra {
-                self.sidebar_extra = false;
-                window::grow_width(self.hwnd, -self.sidebar_delta());
-            }
             let window = window::outer_rect(self.hwnd);
             let client = window::client_size(self.hwnd);
             self.mini_saved = Some(MiniSaved { window, client });

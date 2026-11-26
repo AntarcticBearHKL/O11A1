@@ -42,7 +42,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GWLP_USERDATA, GWL_EXSTYLE, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
     HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
     ICON_BIG, ICON_SMALL, IDC_ARROW, LR_DEFAULTCOLOR, MSG, NCCALCSIZE_PARAMS, PM_REMOVE,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOREDRAW, SWP_NOSIZE,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
     SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
     SW_SHOWNOACTIVATE, ULW_ALPHA, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND,
     WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
@@ -1947,51 +1947,6 @@ pub fn close_window(hwnd: HWND) {
 
 pub fn is_maximized(hwnd: HWND) -> bool {
     unsafe { IsZoomed(hwnd).as_bool() }
-}
-
-/// Grow/shrink the window width from its left edge, keeping it on the work
-/// area. Windowed mode opens the right strip outward instead of eating the
-/// picture.
-pub fn grow_width(hwnd: HWND, delta: i32) {
-    if delta == 0 {
-        return;
-    }
-    let mut rect = RECT::default();
-    if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
-        return;
-    }
-    let mut width = (rect.right - rect.left + delta).max(720);
-    let mut x = rect.left;
-    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
-    let mut info = MONITORINFO {
-        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    if unsafe { GetMonitorInfoW(monitor, &mut info).as_bool() } {
-        let work = info.rcWork;
-        let max_w = (work.right - work.left).max(720);
-        width = width.min(max_w);
-        if x + width > work.right {
-            x = (work.right - width).max(work.left);
-        }
-        if x < work.left {
-            x = work.left;
-        }
-    }
-    let _ = unsafe {
-        SetWindowPos(
-            hwnd,
-            None,
-            x,
-            rect.top,
-            width,
-            rect.bottom - rect.top,
-            // A no-redirection-bitmap window paints through DirectComposition,
-            // not WM_PAINT. Suppressing the GDI invalidation avoids a blank
-            // composition frame at the old/new width boundary.
-            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW,
-        )
-    };
 }
 
 /// Retitle the window once the deferred source reports its real title.

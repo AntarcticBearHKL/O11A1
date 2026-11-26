@@ -498,12 +498,16 @@ impl Layout {
     pub fn new(width: f32, height: f32, scale: f32, sidebar_open: bool, fullscreen: bool) -> Self {
         let s = scale.max(0.75);
         let top_h = if fullscreen { 0.0 } else { 44.0 * s };
-        // The sidebar is a full-height lane attached directly to the right of
-        // the picture, not a floating card inside the window. Windowed mode
-        // grows the outer window by exactly that width so the picture keeps its
-        // size; fullscreen takes the lane out of the picture inward.
+        // The sidebar is a full-height lane of its own, never a growth of the
+        // outer window. Windowed mode reserves its width inside the client so
+        // the picture sits beside it; fullscreen keeps the picture full-bleed
+        // and the lane covers its right edge instead.
         let side_w = 360.0 * s;
-        let reserve = if sidebar_open { side_w } else { 0.0 };
+        let reserve = if sidebar_open && !fullscreen {
+            side_w
+        } else {
+            0.0
+        };
         let ui_w = (width - reserve).max(320.0 * s);
         // No uniform frame: the picture is fitted edge-to-edge in one axis and
         // the themed plate fills only the other axis when the ratios differ.
@@ -2460,6 +2464,17 @@ impl Overlay {
     unsafe fn draw_sidebar(&mut self, model: &UiModel, layout: &Layout) {
         let s = layout.scale;
         self.draw_sidebar_wallpaper(layout, model.light_sidebar);
+        // Hairline seam: the lane reads as its own pane beside the picture in
+        // windowed mode and as the edge of the panel covering it in fullscreen.
+        self.fill(
+            Rect {
+                left: layout.sidebar.left,
+                top: layout.sidebar.top,
+                right: layout.sidebar.left + 1.0 * s,
+                bottom: layout.sidebar.bottom,
+            },
+            &self.sidebar_panel_line,
+        );
         // The selected tab sits on one shared ink pill that slides between
         // slots, mirroring the home-page bottom navigation.
         if let Some(index) = model.sidebar_tab.tab_index() {
@@ -7950,6 +7965,21 @@ mod tests {
         assert!((height - 562.5).abs() < 0.01);
         assert!(y > 0.0);
         assert!(y + height < 800.0);
+    }
+
+    #[test]
+    fn sidebar_sits_beside_the_picture_windowed_and_covers_it_fullscreen() {
+        // Windowed: the lane takes width out of the client, so the picture
+        // shrinks beside it and the outer window never grows.
+        let windowed = Layout::new(1600.0, 900.0, 1.0, true, false);
+        assert!((windowed.stage.right - 1240.0).abs() < 0.01);
+        assert!((windowed.sidebar.left - 1240.0).abs() < 0.01);
+
+        // Fullscreen: the picture keeps the whole screen and the lane covers
+        // its right edge.
+        let fullscreen = Layout::new(1600.0, 900.0, 1.0, true, true);
+        assert!((fullscreen.stage.right - 1600.0).abs() < 0.01);
+        assert!((fullscreen.sidebar.left - 1240.0).abs() < 0.01);
     }
 
     #[test]
