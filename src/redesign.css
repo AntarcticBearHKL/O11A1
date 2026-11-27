@@ -2480,6 +2480,21 @@ input[type='number'] { font-variant-numeric: tabular-nums; }
 }
 
 .msg-list { display: flex; flex-direction: column; gap: 2px; }
+/* Messages: the empty state owns the whole field under the tabs, so it sits
+   in the optical centre instead of just below the header. */
+.page.page-messages .page-inner {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.msg-list-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+.msg-list-empty .empty { padding: 0; }
 /* 消息 / 私信: the whole page is a flat list on the page background, matching
    the home feed. Rows only get a soft hover tint; there is no card, no per-row
    panel and no bubble fill. */

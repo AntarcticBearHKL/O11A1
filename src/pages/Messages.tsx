@@ -268,7 +268,7 @@ export default function Messages() {
           </div>
         </div>
       ) : (
-        <div className="msg-list">
+        <div className={`msg-list${!items.length && !loading ? ' msg-list-empty' : ''}`}>
           {items.map((item: any) => (
             <div className="msg-row" key={item.id} onClick={() => item.title && window.o11a1.shell.open(item.title.startsWith('http') ? item.title : '')}>
               <img className="avatar" src={cover(item.avatar)} referrerPolicy="no-referrer" alt="" onError={(event) => { (event.target as HTMLImageElement).style.display = 'none'; }} />
