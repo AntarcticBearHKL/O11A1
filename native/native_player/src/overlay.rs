@@ -830,12 +830,13 @@ impl Layout {
             bottom: undo_toast.bottom - 6.0 * s,
         };
         // Precision panel: the toolbar grows upward from one fixed bottom
-        // anchor. It keeps its own 626px width, independent of the compact
-        // toolbar, and morphs out of the pill on the same centre line. Two
-        // rows only: a full-width energy/progress bar, then a full-width time
-        // ruler. No header, A/B row or frame-step field.
-        let precision_h = 122.0 * s;
-        let precision_w = (626.0 * s).min((ui_w - 8.0 * s).max(320.0 * s));
+        // anchor. It is noticeably wider than the compact toolbar and morphs
+        // out of the pill on the same centre line. Two rows only: a
+        // full-width energy/progress bar, then a full-width time ruler. No
+        // header, A/B row or frame-step field. A tight 12/14px rim keeps the
+        // two rows close to the paper edge.
+        let precision_h = 112.0 * s;
+        let precision_w = (760.0 * s).min((ui_w - 8.0 * s).max(320.0 * s));
         let precision_cx = (toolbar.left + toolbar.right) * 0.5;
         let precision_left = (precision_cx - precision_w * 0.5)
             .clamp(8.0 * s, (ui_w - precision_w - 8.0 * s).max(8.0 * s));
@@ -845,16 +846,16 @@ impl Layout {
             right: precision_left + precision_w,
             bottom: toolbar.bottom,
         };
-        let p = 18.0 * s;
+        let p = 14.0 * s;
         let content_left = precision.left + p;
         let content_right = precision.right - p;
         let precision_track = Rect {
             left: content_left,
-            top: precision.top + 16.0 * s,
+            top: precision.top + 12.0 * s,
             right: content_right,
-            bottom: precision.top + 46.0 * s,
+            bottom: precision.top + 42.0 * s,
         };
-        let wheel_top = precision.top + 58.0 * s;
+        let wheel_top = precision.top + 52.0 * s;
         let precision_wheel = Rect {
             left: content_left,
             top: wheel_top,
@@ -4622,7 +4623,10 @@ impl Overlay {
     unsafe fn draw_bottom_panel(&mut self, model: &UiModel, layout: &Layout) {
         let s = layout.scale;
         let mix = model.precision_mix.clamp(0.0, 1.0);
-        let ease = mix * mix * (3.0 - 2.0 * mix);
+        // Smootherstep: zero velocity and zero acceleration at both ends, so
+        // the card eases out of the pill and settles without a last-frame
+        // snap even after a fast open/close toggle.
+        let ease = mix * mix * mix * (mix * (mix * 6.0 - 15.0) + 10.0);
         let target = if model.panel == 2 {
             layout.speed_panel
         } else {
@@ -4635,7 +4639,11 @@ impl Overlay {
             self.draw_home_panel(card, 12.0 * s, card, model.light_sidebar);
         }
 
-        let toolbar_opacity = (1.0 - ease / 0.42).clamp(0.0, 1.0);
+        // The toolbar clears the card first; the panel fades in behind it
+        // over a longer overlap. Both fades use a smoothstep of their own so
+        // the content never pops in at a fixed opacity threshold.
+        let toolbar_fade = (ease / 0.42).clamp(0.0, 1.0);
+        let toolbar_opacity = 1.0 - toolbar_fade * toolbar_fade * (3.0 - 2.0 * toolbar_fade);
         if model.chrome_shown && toolbar_opacity > 0.01 {
             if toolbar_opacity >= 0.995 {
                 self.draw_toolbar_contents(model, layout);
@@ -4661,7 +4669,8 @@ impl Overlay {
             }
         }
 
-        let precision_opacity = ((ease - 0.18) / 0.82).clamp(0.0, 1.0);
+        let panel_fade = ((ease - 0.10) / 0.68).clamp(0.0, 1.0);
+        let precision_opacity = panel_fade * panel_fade * (3.0 - 2.0 * panel_fade);
         if precision_opacity > 0.01 {
             // The precision panel is wider than the pill: clip its full-width
             // layout to the growing card so the extra columns unfold smoothly
@@ -4986,12 +4995,12 @@ impl Overlay {
             1.5 * s,
             &self.accent_blue,
         );
-        // Full-width, endless time ruler. The strip travels with the pointer
-        // for the whole drag; tick indices are derived from the unbounded
-        // offset so the scale never runs out of marks. Every fifth blue tick
-        // carries a time label, not a frame offset.
-
-
+        // Full-width, endless absolute-time ruler. Every mark belongs to a
+        // fixed timestamp on the video timeline, so while playback advances
+        // the whole strip glides left at one tick gap per second and each
+        // label travels with its own mark. Long marks (every 5 s) carry the
+        // time label and keep the old full height, one-second marks use two
+        // thirds of the band, and half-second marks use one third.
         let wheel = layout.precision_wheel;
         let wheel_round = D2D1_ROUNDED_RECT {
             rect: to_d2d(wheel),
@@ -5028,57 +5037,59 @@ impl Overlay {
         self.d2d
             .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         let ridge_gap = 12.0 * s;
-        let offset = model.tuner_offset;
-        let (first, last) = tuner_tick_range(wheel.width() * 0.5, offset, ridge_gap);
+        let tick_step_ms = 500.0_f64;
+        // The needle time is the preview position plus the finger's
+        // sub-tick travel during a drag. Playback never resets this offset,
+        // so the scale keeps sliding smoothly instead of jumping once a
+        // second.
+        let view_ms = position as f64
+            + (model.tuner_offset as f64 / ridge_gap as f64) * 1000.0;
+        let (first, last) =
+            tuner_index_range(view_ms, wheel.width() * 0.5, ridge_gap, tick_step_ms);
+        let tick_height = tick_bottom - tick_top;
         for index in first..=last {
-            let x = centre + index as f32 * ridge_gap + offset;
-            if x < wheel.left - 24.0 * s || x > wheel.right + 24.0 * s {
+            let tick_ms = index as f64 * tick_step_ms;
+            let x = centre + ((tick_ms - view_ms) / 1000.0) as f32 * ridge_gap;
+            if x < wheel.left - 30.0 * s || x > wheel.right + 30.0 * s {
                 continue;
             }
-            let major = index.rem_euclid(5) == 0;
+            let major = index.rem_euclid(10) == 0;
+            let second = index.rem_euclid(2) == 0;
             // The red aim needle owns the exact centre. Leave the scale's own
             // graduation out there, otherwise its blue cap peeks out from
             // behind the needle as a second, slightly offset "T".
             let at_aim = (x - centre).abs() < 1.0 * s;
             if !at_aim {
-                let (top, width, brush): (f32, f32, &ID2D1SolidColorBrush) = if major {
-                    (tick_top, 1.6 * s, &self.accent_blue)
+                let (height, width, brush): (f32, f32, &ID2D1SolidColorBrush) = if major {
+                    (tick_height, 1.6 * s, &self.accent_blue)
+                } else if second {
+                    (tick_height * 2.0 / 3.0, 1.0 * s, &self.text_dim)
                 } else {
-                    (tick_top + 7.0 * s, 1.0 * s, &self.text_faint)
+                    (tick_height / 3.0, 1.0 * s, &self.text_faint)
                 };
-                self.line(x, top, x, tick_bottom, width, brush);
-                if major {
-                    // A small horizontal graduation above the blue tick.
-                    self.line(
-                        x - 3.5 * s,
-                        tick_top,
-                        x + 3.5 * s,
-                        tick_top,
-                        1.0 * s,
-                        &self.accent_blue,
-                    );
-                }
+                self.line(x, tick_bottom - height, x, tick_bottom, width, brush);
             }
-            if major && x >= wheel.left + 30.0 * s && x <= wheel.right - 30.0 * s {
-                // Tick labels are absolute video timestamps. The wheel scrolls
-                // under the needle, so the time at a tick is the preview time
-                // plus the tick's distance from the centre in one-second steps.
-                let tick_time = position as f64
-                    + ((x - centre) as f64 / ridge_gap as f64) * 1000.0;
-                if tick_time >= 0.0 && tick_time <= duration as f64 {
-                    let label = crate::format::format_time(tick_time.round() as u64);
-                    self.text_centered(
-                        &label,
-                        Rect {
-                            left: x - 30.0 * s,
-                            top: label_top,
-                            right: x + 30.0 * s,
-                            bottom: label_bottom,
-                        },
-                        &self.hud_format,
-                        &self.text_dim,
-                    );
-                }
+            if major
+                && x >= wheel.left + 30.0 * s
+                && x <= wheel.right - 30.0 * s
+                && tick_ms >= 0.0
+                && tick_ms <= duration as f64
+            {
+                // Labels are the tick's own absolute timestamp, so they move
+                // with the mark under the needle rather than being retimed
+                // every frame.
+                let label = crate::format::format_time(tick_ms.round() as u64);
+                self.text_centered(
+                    &label,
+                    Rect {
+                        left: x - 30.0 * s,
+                        top: label_top,
+                        right: x + 30.0 * s,
+                        bottom: label_bottom,
+                    },
+                    &self.hud_format,
+                    &self.text_dim,
+                );
             }
         }
         self.d2d.PopAxisAlignedClip();
@@ -7755,12 +7766,22 @@ fn lerp_rect(a: Rect, b: Rect, t: f32) -> Rect {
 /// Tick indices that can be visible for an unbounded ruler drag. Deriving the
 /// range from the offset keeps the strip endless: it never runs out of marks
 /// when the pointer is dragged far past the panel width.
-fn tuner_tick_range(half_width: f32, offset: f32, gap: f32) -> (i32, i32) {
-    if !(gap > 0.0) {
+/// Inclusive tick-index range that covers a wheel of `half_width` pixels
+/// around the needle when the timeline is at `view_ms`. Ticks sit on fixed
+/// multiples of `step_ms`, so the range is derived from the timeline instead
+/// of a pixel offset and stays correct at any playback position.
+fn tuner_index_range(
+    view_ms: f64,
+    half_width: f32,
+    gap: f32,
+    step_ms: f64,
+) -> (i64, i64) {
+    if !(gap > 0.0) || !(step_ms > 0.0) || !view_ms.is_finite() {
         return (0, 0);
     }
-    let first = ((-half_width - offset) / gap).ceil() as i32 - 1;
-    let last = ((half_width - offset) / gap).floor() as i32 + 1;
+    let half_ms = (half_width.max(0.0) as f64 / gap as f64) * 1000.0;
+    let first = ((view_ms - half_ms) / step_ms).floor() as i64 - 1;
+    let last = ((view_ms + half_ms) / step_ms).ceil() as i64 + 1;
     (first, last)
 }
 
@@ -7942,7 +7963,7 @@ mod tests {
             let layout = Layout::new(width, 700.0, 1.0, false, false, false);
             let panel = layout.precision;
             assert!(
-                (panel.height() - 122.0).abs() < 0.01,
+                (panel.height() - 112.0).abs() < 0.01,
                 "precision panel should have only two rows at {width}: {panel:?}"
             );
             assert!(
@@ -7983,14 +8004,24 @@ mod tests {
 
     #[test]
     fn endless_ruler_keeps_ticks_at_large_offsets() {
-        for offset in [-5_000.0, -600.0, 0.0, 600.0, 5_000.0] {
-            let (first, last) = tuner_tick_range(250.0, offset, 12.0);
-            let left = first as f32 * 12.0 + offset;
-            let right = last as f32 * 12.0 + offset;
-            assert!(first < last, "empty tick range at {offset}");
+        // The ruler is absolute-time based now: at any playback position
+        // (including hours in), the derived index range must still cover the
+        // whole visible strip with room to spare at both edges.
+        for view_ms in [
+            -2_000.0,
+            0.0,
+            1_234.0,
+            3_600_000.0,
+            43_200_000.0,
+            86_399_500.0,
+        ] {
+            let (first, last) = tuner_index_range(view_ms, 250.0, 12.0, 500.0);
+            let left = ((first as f64 * 500.0 - view_ms) / 1000.0) as f32 * 12.0;
+            let right = ((last as f64 * 500.0 - view_ms) / 1000.0) as f32 * 12.0;
+            assert!(first < last, "empty tick range at {view_ms}");
             assert!(
                 left <= -250.0 && right >= 250.0,
-                "range does not cover the ruler at {offset}: {first}..{last}"
+                "range does not cover the ruler at {view_ms}: {first}..{last}"
             );
         }
     }
@@ -8114,7 +8145,7 @@ mod tests {
         assert!(layout.loop_btn.right <= layout.toolbar_buttons[TB_PRECISION].left);
         assert!(layout.divider1.right <= layout.toolbar_buttons[TB_MUTE].left);
         assert!(layout.divider2.right <= layout.toolbar_buttons[TB_PERF].left);
-        assert!((layout.precision.width() - 626.0).abs() < 0.01);
+        assert!((layout.precision.width() - 760.0).abs() < 0.01);
         assert!((layout.speed_panel.height() - layout.panel.height()).abs() < 0.01);
         assert!((layout.speed_panel.width() - layout.panel.width()).abs() < 0.01);
         assert!((layout.speed_wheel.left - layout.speed_panel.left).abs() < 0.01);

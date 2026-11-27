@@ -320,6 +320,14 @@ fn tuner_steps(delta_px: f32, notch_px: f32) -> i64 {
     (-delta_px / notch_px).trunc() as i64
 }
 
+/// Pixel offset that keeps the endless time ruler exactly under the finger:
+/// the whole-second preview already carries the detents, so this only holds
+/// the sub-detent remainder, plus any travel beyond a clamped preview edge.
+fn tuner_visual_offset(delta_px: f32, start_ms: u64, target_ms: u64, notch_px: f32) -> f32 {
+    let moved = target_ms as f64 - start_ms as f64;
+    -delta_px - (moved as f32 / 1000.0) * notch_px
+}
+
 /// The precision panel's frame-step modes, in click order. Any unexpected
 /// stored value returns to the single-frame mode.
 fn next_frame_step(step: u64) -> u64 {
@@ -617,7 +625,7 @@ struct Engine {
     /// Right-click precision seek panel (heatmap + A/B loop + frame wheel).
     precision_open: bool,
     precision_dragging: bool,
-    /// 0 = toolbar, 1 = precision panel. A 360 ms time-based morph so the
+    /// 0 = toolbar, 1 = precision panel. A 440 ms time-based morph so the
     /// paper card visibly grows into the panel and back instead of popping.
     precision_anim: f32,
     /// Value and start time of the current morph. Retoggling mid-flight
@@ -659,14 +667,13 @@ struct Engine {
     /// Horizontal drag on the frame ruler: (start_x, start_ms). The preview
     /// follows the total displacement and the real seek happens once on release.
     tuner_drag: Option<(f32, u64)>,
-    /// Visual ruler displacement from the wheel centre, in pixels. It follows
-    /// the finger without a cap for the whole drag and returns to zero after
-    /// release; the draw pass derives the visible tick range from this value.
+    /// Visual ruler displacement from the wheel centre, in pixels. It is the
+    /// difference between the finger travel and the preview's own movement,
+    /// so the strip follows the finger between detents and keeps extending
+    /// once the preview is clamped. It is cleared on release and glides back
+    /// to zero after a wheel notch; the draw pass derives the visible tick
+    /// range from this value.
     tuner_offset: f32,
-    /// One-shot 0..1 pulse for a wheel notch. The bead leaves the centre, peaks
-    /// and comes back, so the wheel never keeps a permanent offset.
-    tuner_pulse: f32,
-    tuner_pulse_dir: f32,
     ab_a: Option<u64>,
     ab_b: Option<u64>,
     /// At B with a prefetch decoder still warming: hold the last picture for a
@@ -1412,8 +1419,6 @@ impl Engine {
             volume_wheel_until: None,
             tuner_drag: None,
             tuner_offset: 0.0,
-            tuner_pulse: 0.0,
-            tuner_pulse_dir: 0.0,
             ab_a: None,
             ab_b: None,
             ab_swap_wait: None,
@@ -2238,8 +2243,6 @@ impl Engine {
         self.precision_step_open = false;
         self.tuner_drag = None;
         self.tuner_offset = 0.0;
-        self.tuner_pulse = 0.0;
-        self.tuner_pulse_dir = 0.0;
         // The precision panel replaces the toolbar, so any floating menu from
         // the toolbar is closed before the morph starts.
         self.close_dm_menu();
@@ -2274,8 +2277,6 @@ impl Engine {
         self.precision_step_open = false;
         self.tuner_drag = None;
         self.tuner_offset = 0.0;
-        self.tuner_pulse = 0.0;
-        self.tuner_pulse_dir = 0.0;
         self.drag_preview = None;
         self.chrome_shown = true;
         self.last_mouse_activity = Instant::now();
@@ -2293,8 +2294,6 @@ impl Engine {
             self.drag_preview = None;
             self.tuner_drag = None;
             self.tuner_offset = 0.0;
-            self.tuner_pulse = 0.0;
-            self.tuner_pulse_dir = 0.0;
         }
         self.panel = 2;
         self.speed_open = true;
@@ -2303,8 +2302,6 @@ impl Engine {
         self.speed_base = self.speed_preview;
         self.speed_commit_at = None;
         self.tuner_offset = 0.0;
-        self.tuner_pulse = 0.0;
-        self.tuner_pulse_dir = 0.0;
         self.precision_morph_from = self.precision_anim;
         self.precision_morph_start = Instant::now();
         self.close_dm_menu();
@@ -2335,8 +2332,6 @@ impl Engine {
         self.speed_drag = None;
         self.speed_commit_at = None;
         self.tuner_offset = 0.0;
-        self.tuner_pulse = 0.0;
-        self.tuner_pulse_dir = 0.0;
         self.precision_morph_from = self.precision_anim;
         self.precision_morph_start = Instant::now();
         self.chrome_shown = true;
@@ -2366,7 +2361,6 @@ impl Engine {
         self.preview_speed(target);
         self.speed_base = start_speed;
         self.tuner_offset = -steps * gap;
-        self.tuner_pulse = 0.0;
     }
 
     fn commit_speed_preview(&mut self) {
@@ -2398,7 +2392,6 @@ impl Engine {
             self.speed_base = self.speed_preview;
             self.speed_commit_at = None;
             self.tuner_offset = 0.0;
-            self.tuner_pulse = 0.0;
             return true;
         }
         layout.speed_panel.contains(px, py)
@@ -2930,7 +2923,7 @@ impl Engine {
         } else {
             0.0
         };
-        let progress = (self.precision_morph_start.elapsed().as_secs_f32() / 0.36).clamp(0.0, 1.0);
+        let progress = (self.precision_morph_start.elapsed().as_secs_f32() / 0.44).clamp(0.0, 1.0);
         let next = self.precision_morph_from + (target - self.precision_morph_from) * progress;
         if (next - self.precision_anim).abs() > 0.0001 {
             self.precision_anim = next;
@@ -2940,17 +2933,7 @@ impl Engine {
             self.precision_anim = target;
             self.ui_dirty = true;
         }
-        if self.tuner_pulse > 0.0 {
-            self.tuner_pulse = (self.tuner_pulse + 0.12).min(1.0);
-            let travel = 12.0 * self.scale;
-            self.tuner_offset =
-                self.tuner_pulse_dir * travel * (std::f32::consts::PI * self.tuner_pulse).sin();
-            if self.tuner_pulse >= 1.0 {
-                self.tuner_pulse = 0.0;
-                self.tuner_offset = 0.0;
-            }
-            self.ui_dirty = true;
-        } else if self.tuner_drag.is_none() && self.speed_drag.is_none() {
+        if self.tuner_drag.is_none() && self.speed_drag.is_none() {
             let glide = -self.tuner_offset;
             if glide.abs() > 0.05 {
                 self.tuner_offset += glide * 0.42;
@@ -2985,7 +2968,6 @@ impl Engine {
             let start = self.drag_preview.unwrap_or_else(|| self.position_now());
             self.tuner_drag = Some((px, start));
             self.tuner_offset = 0.0;
-            self.tuner_pulse = 0.0;
             self.precision_dragging = false;
             self.pending_wheel_seek = None;
             self.drag_preview = Some(start);
@@ -6775,11 +6757,14 @@ impl Engine {
                             .max(0) as u64,
                     );
                     self.drag_preview = Some(target);
-                    // The ruler is endless: keep the full drag distance so the
-                    // scale can keep moving as far as the pointer travels. The
-                    // draw pass derives the visible tick range from this value.
-                    self.tuner_offset = delta;
-                    self.tuner_pulse = 0.0;
+                    // The ruler is endless. Whole notches already moved the
+                    // preview by one second each, so only the difference
+                    // between the finger travel and the preview's actual
+                    // movement belongs in the visual offset: that keeps the
+                    // strip under the finger between two detents, and it
+                    // keeps growing once the preview is clamped at 0 or at
+                    // the end of the video, so the scale can still extend.
+                    self.tuner_offset = tuner_visual_offset(delta, start_ms, target, notch);
                     self.ui_dirty = true;
                 } else if self.dragging {
                     let fraction = layout.progress_fraction(x as f32);
@@ -6802,7 +6787,6 @@ impl Engine {
                 }
                 if self.speed_drag.take().is_some() {
                     self.tuner_offset = 0.0;
-                    self.tuner_pulse = 0.0;
                     self.commit_speed_preview();
                     return;
                 }
@@ -6815,7 +6799,6 @@ impl Engine {
                 }
                 if let Some((_start_x, start_ms)) = self.tuner_drag.take() {
                     self.tuner_offset = 0.0;
-                    self.tuner_pulse = 0.0;
                     self.ui_dirty = true;
                     if let Some(target) = self.drag_preview.take() {
                         if target != start_ms {
@@ -6880,7 +6863,6 @@ impl Engine {
                             // idle glide above eases it under the red needle.
                             self.tuner_offset =
                                 raw as f32 * crate::speed::WHEEL_GAP * self.overlay.layout.scale;
-                            self.tuner_pulse = 0.0;
                             self.speed_commit_at =
                                 Some(Instant::now() + Duration::from_millis(260));
                         }
@@ -6899,10 +6881,12 @@ impl Engine {
                             // notch only moves the preview and restarts the
                             // idle countdown; the single real seek happens in
                             // `poll_pending_wheel_seek` after the notches stop.
+                            // The whole jump is parked in `tuner_offset` and
+                            // the idle glide above carries the scale into the
+                            // new second instead of snapping it.
                             let step = -raw;
-                            self.tuner_offset = 0.0;
-                            self.tuner_pulse = 0.001;
-                            self.tuner_pulse_dir = if step > 0 { -1.0 } else { 1.0 };
+                            let gap = 12.0 * self.scale;
+                            self.tuner_offset -= step as f32 * gap;
                             if let Some(target) = self.nudge_time(step.saturating_mul(1000)) {
                                 self.pending_wheel_seek = Some((target, Instant::now()));
                             }
@@ -10918,6 +10902,22 @@ mod tests {
         assert_eq!(tuner_steps(-12.0, 12.0), 1);
         assert_eq!(tuner_steps(-50.0, 12.0), 4);
         assert_eq!(tuner_steps(50.0, 12.0), -4);
+    }
+
+    #[test]
+    fn frame_ruler_offset_keeps_the_scale_under_the_finger() {
+        // One whole notch is already carried by the preview target, so the
+        // visual offset is zero and the ruler does not lag by a second.
+        assert_eq!(tuner_visual_offset(-12.0, 1000, 2000, 12.0), 0.0);
+        // Between detents only the remainder stays in the visual offset.
+        assert!((tuner_visual_offset(-12.5, 1000, 2000, 12.0) - 0.5).abs() < 0.01);
+        // Past the end the target is clamped, but the ruler keeps following
+        // the finger and extends beyond the last second.
+        assert!((tuner_visual_offset(-24.0, 1000, 2000, 12.0) - 12.0).abs() < 0.01);
+        assert!((tuner_visual_offset(-30.0, 1000, 2000, 12.0) - 18.0).abs() < 0.01);
+        // Same at the start of the video.
+        assert_eq!(tuner_visual_offset(12.0, 1000, 0, 12.0), 0.0);
+        assert!((tuner_visual_offset(20.0, 1000, 0, 12.0) + 8.0).abs() < 0.01);
     }
 
     #[test]
