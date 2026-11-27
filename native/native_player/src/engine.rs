@@ -2988,6 +2988,22 @@ impl Engine {
         layout.precision.contains(px, py)
     }
 
+    /// Commit the wheel-ruler drag exactly once. Called by a real mouse up and
+    /// when the pointer leaves the wheel while the button is still held.
+    fn finish_precision_ruler(&mut self) -> bool {
+        let Some((_start_x, start_ms)) = self.tuner_drag.take() else {
+            return false;
+        };
+        self.tuner_offset = 0.0;
+        self.ui_dirty = true;
+        if let Some(target) = self.drag_preview.take() {
+            if target != start_ms {
+                self.seek(target);
+            }
+        }
+        true
+    }
+
     fn pause(&mut self) {
         self.drop_loop_prefetch();
         self.pending_wheel_seek = None;
@@ -6744,6 +6760,17 @@ impl Engine {
                         self.ui_dirty = true;
                     }
                 } else if let Some((start_x, start_ms)) = self.tuner_drag {
+                    // The wheel only owns the drag while the pointer stays
+                    // over it. Leaving the control counts as a mouse release,
+                    // so the preview commits immediately even before the
+                    // physical button goes up.
+                    if !layout.precision_wheel.contains(x as f32, y as f32) {
+                        log::line(&format!(
+                            "precision ruler left wheel x={x} y={y} -> release"
+                        ));
+                        self.finish_precision_ruler();
+                        return;
+                    }
                     let notch = 12.0 * self.scale;
                     // Continuous drag: the ruler follows the finger for the
                     // whole gesture, but the playback position only changes on
@@ -6797,14 +6824,7 @@ impl Engine {
                     }
                     return;
                 }
-                if let Some((_start_x, start_ms)) = self.tuner_drag.take() {
-                    self.tuner_offset = 0.0;
-                    self.ui_dirty = true;
-                    if let Some(target) = self.drag_preview.take() {
-                        if target != start_ms {
-                            self.seek(target);
-                        }
-                    }
+                if self.finish_precision_ruler() {
                     return;
                 }
                 if self.sidebar_drag_arm.take().is_some() {
