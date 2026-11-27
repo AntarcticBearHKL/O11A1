@@ -35,7 +35,7 @@ export default function Messages() {
   const [items, setItems] = useState<any[]>([]);
   const [cursor, setCursor] = useState<any>(null);
   const [hasMore, setHasMore] = useState(false);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [sessions, setSessions] = useState<DmSession[]>([]);
   const [thread, setThread] = useState<DmSession | null>(null);
@@ -184,7 +184,13 @@ export default function Messages() {
               : label
           ))}
           active={tab}
-          onChange={setTab}
+          onChange={(next) => {
+            // Start the loader in the same render as the tab switch instead
+            // of waiting for the effect, so the new tab never paints its
+            // empty state for a frame first.
+            if (next !== tab) setLoading(true);
+            setTab(next);
+          }}
         />
       </PageHead>
 
@@ -213,7 +219,7 @@ export default function Messages() {
                 </button>
               );
             })}
-            {!sessions.length ? <div className="dm-empty">没有私信会话</div> : null}
+            {!sessions.length && !loading ? <div className="dm-empty">没有私信会话</div> : null}
           </div>
 
           <div className="dm-chat">
@@ -256,7 +262,7 @@ export default function Messages() {
                   {!threadError && !loading && !threadMessages.length ? <div className="dm-empty">这个会话还没有消息</div> : null}
                 </div>
               </>
-            ) : (
+            ) : loading ? null : (
               <div className="dm-empty">选择左侧会话查看私信</div>
             )}
           </div>
@@ -276,7 +282,7 @@ export default function Messages() {
               </div>
             </div>
           ))}
-          {!items.length ? <Empty title="今天没有新消息" /> : null}
+          {!items.length && !loading ? <Empty title="今天没有新消息" /> : null}
           {hasMore ? <div className="page-more"><button className="btn" onClick={() => load(tab, cursor, true)}>加载更多</button></div> : null}
         </div>
       )) : null}
