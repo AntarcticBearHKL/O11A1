@@ -5055,12 +5055,18 @@ impl Overlay {
             }
             let major = index.rem_euclid(10) == 0;
             let second = index.rem_euclid(2) == 0;
+            // Time outside [0, duration] does not exist in the video. Keep
+            // its marks full height but neutral gray, so the invalid ends of
+            // the endless scale never read as blue playable time.
+            let in_range = tick_ms >= 0.0 && tick_ms <= duration as f64;
             // The red aim needle owns the exact centre. Leave the scale's own
             // graduation out there, otherwise its blue cap peeks out from
             // behind the needle as a second, slightly offset "T".
             let at_aim = (x - centre).abs() < 1.0 * s;
             if !at_aim {
-                let (height, width, brush): (f32, f32, &ID2D1SolidColorBrush) = if major {
+                let (height, width, brush): (f32, f32, &ID2D1SolidColorBrush) = if !in_range {
+                    (tick_height, 1.0 * s, &self.text_faint)
+                } else if major {
                     (tick_height, 1.6 * s, &self.accent_blue)
                 } else if second {
                     (tick_height * 2.0 / 3.0, 1.0 * s, &self.text_dim)
@@ -5069,11 +5075,10 @@ impl Overlay {
                 };
                 self.line(x, tick_bottom - height, x, tick_bottom, width, brush);
             }
-            if major
+            if in_range
+                && major
                 && x >= wheel.left + 30.0 * s
                 && x <= wheel.right - 30.0 * s
-                && tick_ms >= 0.0
-                && tick_ms <= duration as f64
             {
                 // Labels are the tick's own absolute timestamp, so they move
                 // with the mark under the needle rather than being retimed
