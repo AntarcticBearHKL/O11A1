@@ -1043,9 +1043,10 @@ fn hiword(value: isize) -> i32 {
     ((value as i32 >> 16) & 0xffff) as i16 as i32
 }
 
-/// Large rounded corners for the standalone player. DWM only offers its
-/// small default radius, so clip the window with a GDI region and refresh it
-/// on every size change. Maximized/fullscreen stays square.
+/// Large rounded corners for the standalone player and its external sidebar.
+/// DWM only offers its small default radius, so clip the window with a GDI
+/// region and refresh it on every size change. Maximized/fullscreen stays
+/// square.
 unsafe fn apply_player_region(hwnd: HWND) {
     let mut rect = RECT::default();
     if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
@@ -1290,6 +1291,14 @@ unsafe fn begin_interaction(hwnd: HWND, resizing: bool) {
     if resizing {
         hide_shadow(hwnd);
         unsafe { apply_player_region_square(hwnd) };
+        // The external lane is a second top-level window, so it owns its own
+        // region. Keep it square for the whole resize and round it once when
+        // the gesture settles, exactly like the player.
+        if let Some(events) = events_for(hwnd) {
+            if let Some(sidebar) = events.sidebar_hwnd() {
+                unsafe { apply_player_region_square(sidebar) };
+            }
+        }
     } else {
         unsafe { move_shadow(hwnd) };
     }
@@ -1300,6 +1309,11 @@ unsafe fn begin_interaction(hwnd: HWND, resizing: bool) {
 unsafe fn end_interaction(hwnd: HWND, resizing: bool) {
     if resizing {
         unsafe { apply_player_region(hwnd) };
+        if let Some(events) = events_for(hwnd) {
+            if let Some(sidebar) = events.sidebar_hwnd() {
+                unsafe { apply_player_region(sidebar) };
+            }
+        }
     }
     update_shadow(hwnd);
 }
@@ -1644,6 +1658,9 @@ pub fn create_sidebar(owner: HWND, events: &Arc<WindowEvents>) -> Result<HWND> {
             &border as *const u32 as *const _,
             std::mem::size_of::<u32>() as u32,
         );
+        // The lane is its own top-level window, so it does not inherit the
+        // player's GDI region. Give it the same 16px silhouette.
+        apply_player_region(hwnd);
         Ok(hwnd)
     }
 }
@@ -1776,6 +1793,12 @@ unsafe fn position_sidebar(owner: HWND, events: &WindowEvents) {
             SWP_NOACTIVATE | SWP_NOOWNERZORDER,
         )
     };
+    // During a player resize the lane stays square and follows live; the
+    // rounded region is applied once in `end_interaction`. Outside a resize
+    // (show, move, programmatic size) rebuild it for the new height.
+    if !events.interacting.load(Ordering::SeqCst) {
+        unsafe { apply_player_region(sidebar) };
+    }
 }
 
 unsafe extern "system" fn sidebar_wndproc(
