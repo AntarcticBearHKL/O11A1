@@ -1760,10 +1760,15 @@ unsafe fn position_sidebar(owner: HWND, events: &WindowEvents) {
     if x < work.left {
         x = work.left;
     }
+    let after = if is_topmost(owner) {
+        HWND_TOPMOST
+    } else {
+        HWND_TOP
+    };
     let _ = unsafe {
         SetWindowPos(
             sidebar,
-            Some(HWND_TOP),
+            Some(after),
             x,
             y,
             lane,
