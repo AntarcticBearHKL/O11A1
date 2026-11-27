@@ -30,7 +30,9 @@ use crate::decode::{DecodedFrame, FrameData, VideoDecoder, VideoSpec};
 use crate::detail::{CommentData, DetailEvent, DetailRequest};
 use crate::enhance::{EnhanceMode, EnhancePipeline};
 use crate::format::{clamp_seek, format_time};
-use crate::gpu::{cover_bounds, AspectMode, Composition, Gpu, GpuFrame, VideoSurface};
+use crate::gpu::{
+    cover_bounds, AspectMode, Composition, Gpu, GpuFrame, SidebarComposition, VideoSurface,
+};
 use crate::heartbeat::{Beat, Heartbeat};
 use crate::interp::{self, InterpMode};
 use crate::log;
@@ -697,6 +699,9 @@ struct Engine {
     last_mouse_activity: Instant,
     pointer: Option<(f32, f32)>,
     sidebar_open: bool,
+    /// True while the lane is drawn in the external window (windowed mode).
+    sidebar_external: bool,
+    sidebar_window: Option<SidebarWindow>,
     sidebar_tab: SidebarTab,
     sidebar_scroll: f32,
     sidebar_scroll_target: f32,
@@ -929,6 +934,14 @@ struct MiniSaved {
     client: (u32, u32),
 }
 
+/// Windowed lane lives in its own top-level window, outside the video client.
+struct SidebarWindow {
+    overlay: Overlay,
+    composition: SidebarComposition,
+    width: u32,
+    height: u32,
+}
+
 /// One in-flight 点赞/举报 network result.
 struct DmActionResult {
     kind: &'static str,
@@ -1102,8 +1115,16 @@ impl Engine {
         let video = VideoSurface::new(&gpu, source.width, source.height)
             .context("create video swapchain")?;
         log::line("player init video ready");
-        let mut overlay = Overlay::new(&gpu, client.0, client.1, surface.0, surface.1, scale)
-            .context("create overlay swapchain")?;
+        let sidebar_lane = (360.0 * scale.max(0.75)).round().max(240.0) as u32;
+        let mut overlay = Overlay::new(
+            &gpu,
+            client.0,
+            client.1,
+            surface.0.saturating_add(sidebar_lane),
+            surface.1,
+            scale,
+        )
+        .context("create overlay swapchain")?;
         log::line("player init overlay ready");
         if external {
             overlay.clear().context("clear hosted overlay")?;
@@ -1413,6 +1434,8 @@ impl Engine {
             last_mouse_activity: Instant::now(),
             pointer: None,
             sidebar_open: false,
+            sidebar_external: false,
+            sidebar_window: None,
             sidebar_tab: SidebarTab::Info,
             sidebar_scroll: 0.0,
             sidebar_scroll_target: 0.0,
@@ -7291,6 +7314,109 @@ impl Engine {
         ));
     }
 
+    fn sidebar_lane_width(&self) -> u32 {
+        (360.0 * self.scale.max(0.75)).round().max(240.0) as u32
+    }
+
+    fn sidebar_should_external(&self) -> bool {
+        self.sidebar_open
+            && !self.fullscreen
+            && !self.mini
+            && !self.external
+            && window::sidebar_has_room(self.hwnd)
+    }
+
+    fn ensure_sidebar_window(&mut self) -> Result<()> {
+        if self.sidebar_window.is_some() {
+            return Ok(());
+        }
+        let lane = self.sidebar_lane_width();
+        let width = self.client.0.max(1);
+        let height = self.client.1.max(1);
+        let monitor = window::monitor_size(self.hwnd);
+        let hwnd = window::create_sidebar(self.hwnd, &self.events)?;
+        let mut overlay = match Overlay::new(
+            &self.gpu,
+            width,
+            height,
+            monitor.0.saturating_add(lane),
+            monitor.1,
+            self.scale,
+        ) {
+            Ok(overlay) => overlay,
+            Err(error) => {
+                window::destroy_sidebar(&self.events);
+                return Err(error);
+            }
+        };
+        overlay.set_chrome_state(true, false, true);
+        let composition = match self.composition.create_sidebar(hwnd, &overlay.swap) {
+            Ok(composition) => composition,
+            Err(error) => {
+                window::destroy_sidebar(&self.events);
+                return Err(error);
+            }
+        };
+        composition.set_crop(width as f32, lane, height)?;
+        self.sidebar_window = Some(SidebarWindow {
+            overlay,
+            composition,
+            width,
+            height,
+        });
+        window::show_sidebar(self.hwnd, &self.events, true);
+        log::line(&format!(
+            "sidebar window created client={width}x{height} lane={lane}"
+        ));
+        Ok(())
+    }
+
+    fn sync_sidebar_window(&mut self) {
+        if !self.sidebar_external {
+            window::show_sidebar(self.hwnd, &self.events, false);
+            return;
+        }
+        if let Err(error) = self.ensure_sidebar_window() {
+            log::line(&format!("sidebar window unavailable: {error:#}"));
+            self.sidebar_external = false;
+            self.overlay
+                .set_chrome_state(self.sidebar_open, self.fullscreen, false);
+            return;
+        }
+        let lane = self.sidebar_lane_width();
+        let width = self.client.0.max(1);
+        let height = self.client.1.max(1);
+        if let Some(window) = self.sidebar_window.as_mut() {
+            if window.width != width || window.height != height {
+                if let Err(error) = window.overlay.resize(width, height, self.scale) {
+                    log::line(&format!("sidebar overlay resize failed: {error:#}"));
+                }
+                window.overlay.set_chrome_state(true, false, true);
+                window.width = width;
+                window.height = height;
+                if let Err(error) = window.composition.set_crop(width as f32, lane, height) {
+                    log::line(&format!("sidebar crop failed: {error:#}"));
+                }
+            }
+        }
+        window::show_sidebar(self.hwnd, &self.events, true);
+    }
+
+    fn hide_sidebar_window(&mut self) {
+        window::show_sidebar(self.hwnd, &self.events, false);
+    }
+
+    fn draw_sidebar_window(&mut self, model: &crate::overlay::UiModel) {
+        if !self.sidebar_external {
+            return;
+        }
+        if let Some(window) = self.sidebar_window.as_mut() {
+            if let Err(error) = window.overlay.draw_sidebar_only(model) {
+                log::line(&format!("sidebar overlay draw failed: {error:#}"));
+            }
+        }
+    }
+
     fn set_sidebar(&mut self, open: bool, tab: SidebarTab) {
         self.restore_live_danmaku();
         self.close_dm_menu();
@@ -7302,32 +7428,33 @@ impl Engine {
         self.chrome_shown = true;
         self.last_mouse_activity = Instant::now();
 
-        // The lane never grows the outer window. Windowed mode lays it out
-        // beside the picture inside the live client; fullscreen lays it over
-        // the picture. The overlay surface is already monitor-sized, so this
-        // is a layout change plus one redraw, not a window resize.
+        // Windowed: the lane is a separate window outside the video client.
+        // Fullscreen: there is no outside space, so it is drawn over the
+        // picture inside the player. Neither mode grows the player window.
         let target = window::client_size(self.hwnd);
         self.client = target;
+        self.sidebar_external = self.sidebar_should_external();
         if let Err(error) = self.overlay.resize(target.0, target.1, self.scale) {
             log::line(&format!("overlay resize (sidebar) failed: {error:#}"));
         }
-        self.overlay
-            .set_chrome_state(self.sidebar_open, self.fullscreen);
+        self.overlay.set_chrome_state(
+            self.sidebar_open,
+            self.fullscreen,
+            self.sidebar_external,
+        );
         if open && tab == SidebarTab::Episodes {
             self.center_sidebar_episode();
         }
-
-        if open {
-            // Paint the lane over the current picture first, then shrink the
-            // picture beside it so the edge never shows an empty strip.
-            self.draw_ui_now();
-            self.update_video_rect_at(target.0, target.1);
+        if self.sidebar_external {
+            self.sync_sidebar_window();
         } else {
-            // Expand the picture first; the old lane still covers its right
-            // edge until the next overlay frame clears it.
-            self.update_video_rect_at(target.0, target.1);
-            self.draw_ui_now();
+            self.hide_sidebar_window();
         }
+
+        // The video never moves for the lane; only the overlay/sidebar window
+        // visibility changes.
+        self.update_video_rect_at(target.0, target.1);
+        self.draw_ui_now();
 
         self.ui_dirty = true;
         if open {
@@ -8277,13 +8404,7 @@ impl Engine {
     }
 
     fn open_settings_menu(&mut self, menu: SettingsMenu) {
-        self.sidebar_open = true;
-        self.sidebar_tab = SidebarTab::Settings;
-        self.sidebar_scroll = 0.0;
-        self.sidebar_scroll_target = 0.0;
-        self.chrome_shown = true;
-        self.last_mouse_activity = Instant::now();
-        self.overlay.set_chrome_state(true, self.fullscreen);
+        self.set_sidebar(true, SidebarTab::Settings);
         self.settings_menu = Some(menu);
         self.ui_dirty = true;
         log::line(&format!(
@@ -9006,8 +9127,17 @@ impl Engine {
         if let Err(error) = self.composition.set_root_clip(self.client.0, self.client.1) {
             log::line(&format!("composition clip (fullscreen) failed: {error:#}"));
         }
-        self.overlay
-            .set_chrome_state(self.sidebar_open, self.fullscreen);
+        self.sidebar_external = self.sidebar_should_external();
+        self.overlay.set_chrome_state(
+            self.sidebar_open,
+            self.fullscreen,
+            self.sidebar_external,
+        );
+        if self.sidebar_external {
+            self.sync_sidebar_window();
+        } else {
+            self.hide_sidebar_window();
+        }
         self.update_video_rect();
         self.chrome_shown = true;
         self.last_mouse_activity = Instant::now();
@@ -9036,9 +9166,15 @@ impl Engine {
     /// grid, so everything follows the drag instead of settling afterwards.
     fn apply_client_geometry_live(&mut self, width: u32, height: u32) {
         self.client = (width.max(1), height.max(1));
+        self.sidebar_external = self.sidebar_should_external();
         if let Err(error) = self.overlay.resize(self.client.0, self.client.1, self.scale) {
             log::line(&format!("interaction layout failed: {error:#}"));
         }
+        self.overlay.set_chrome_state(
+            self.sidebar_open,
+            self.fullscreen,
+            self.sidebar_external,
+        );
         let (x, y, picture_w, picture_h) =
             self.overlay.layout.stage_video_bounds(
                 self.source.width,
@@ -9065,14 +9201,21 @@ impl Engine {
             log::line(&format!("interaction video layout failed: {error:#}"));
         }
         self.refresh_danmaku_geometry();
+        self.sync_sidebar_window();
         self.ui_dirty = true;
     }
 
     fn apply_client_geometry(&mut self) {
         let (width, height) = self.client;
+        self.sidebar_external = self.sidebar_should_external();
         if let Err(error) = self.overlay.resize(width, height, self.scale) {
             log::line(&format!("overlay resize failed: {error:#}"));
         }
+        self.overlay.set_chrome_state(
+            self.sidebar_open,
+            self.fullscreen,
+            self.sidebar_external,
+        );
         if self.external {
             if let Err(error) = self.overlay.clear() {
                 log::line(&format!("overlay clear failed: {error:#}"));
@@ -9082,6 +9225,7 @@ impl Engine {
             log::line(&format!("composition clip failed: {error:#}"));
         }
         self.update_video_rect();
+        self.sync_sidebar_window();
         self.ui_dirty = true;
     }
 
@@ -9108,10 +9252,12 @@ impl Engine {
             self.drag_preview = None;
             self.popup_drag = None;
             self.sidebar_open = false;
+            self.sidebar_external = false;
+            self.hide_sidebar_window();
             self.danmaku_popup = false;
             self.chrome_shown = false;
             self.overlay
-                .set_chrome_state(self.sidebar_open, self.fullscreen);
+                .set_chrome_state(self.sidebar_open, self.fullscreen, false);
             self.client = window::client_size(self.hwnd);
             self.apply_client_geometry();
             self.shared.mini.store(true, Ordering::SeqCst);
@@ -9144,8 +9290,9 @@ impl Engine {
             self.mini_hint_until = None;
             self.chrome_shown = true;
             self.last_mouse_activity = Instant::now();
+            self.sidebar_external = false;
             self.overlay
-                .set_chrome_state(self.sidebar_open, self.fullscreen);
+                .set_chrome_state(self.sidebar_open, self.fullscreen, false);
             // Mini is always topmost; normal mode returns to the state the
             // user had chosen with T before entering mini.
             if let Err(error) = window::set_topmost(self.hwnd, self.ontop) {
@@ -9639,6 +9786,7 @@ impl Engine {
             maximized: window::is_maximized(self.hwnd),
             pointer: self.pointer,
             sidebar_open: self.sidebar_open,
+            sidebar_external: self.sidebar_external,
             sidebar_tab: self.sidebar_tab,
             sidebar_scroll: self.sidebar_scroll,
             danmaku_popup: self.danmaku_popup,
@@ -9717,13 +9865,19 @@ impl Engine {
                 + usize::from(self.audio.is_some())
                 + usize::from(self.loop_prefetch.is_some()),
         };
-        self.overlay
-            .set_chrome_state(self.sidebar_open, self.fullscreen);
+        self.overlay.set_chrome_state(
+            self.sidebar_open,
+            self.fullscreen,
+            self.sidebar_external,
+        );
         let result = if sync {
             self.overlay.draw_sync(&model)
         } else {
             self.overlay.draw(&model)
         };
+        if result.is_ok() {
+            self.draw_sidebar_window(&model);
+        }
         result
     }
 
@@ -10570,7 +10724,7 @@ mod tests {
     fn danmaku_covers_the_whole_window() {
         // The sidebar overlays the picture, so the comment band is the full
         // stage rather than the normal-aspect picture rectangle.
-        let layout = crate::overlay::Layout::new(1920.0, 1080.0, 1.0, true, false);
+        let layout = crate::overlay::Layout::new(1920.0, 1080.0, 1.0, true, false, true);
         let band = danmaku_band(&layout);
         assert_eq!(band.left, 0.0);
         assert_eq!(band.top, 0.0);

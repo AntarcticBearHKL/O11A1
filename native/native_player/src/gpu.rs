@@ -658,6 +658,7 @@ pub struct VideoSurface {
     pub background: Option<IDXGISwapChain1>,
     background_size: (u32, u32),
     background_failures: u64,
+    background_ts: Option<u64>,
     pool: FramePool,
 }
 
@@ -697,6 +698,7 @@ impl VideoSurface {
             background,
             background_size,
             background_failures: 0,
+            background_ts: None,
             pool,
         })
     }
@@ -756,7 +758,7 @@ impl VideoSurface {
         brightness: f32,
     ) -> Result<(bool, bool)> {
         let source = self.pool.pictures[frame.slot].srv.clone();
-        self.present_source(gpu, enhance, mode, &source, brightness)
+        self.present_source(gpu, enhance, mode, &source, brightness, frame.ts_ms)
     }
 
     /// Blend two decoded pictures on the GPU (插帧) and present the result.
@@ -794,7 +796,7 @@ impl VideoSurface {
             }
             drop(view);
             drop(back);
-            self.present_background(gpu, &second);
+            self.present_background(gpu, &second, b.ts_ms);
             let presented = self.present_raw(signaled)?;
             return Ok((false, presented));
         }
@@ -802,7 +804,7 @@ impl VideoSurface {
             .passes
             .blend(&first, &second, weight, &self.pool.mix.rtv);
         let source = self.pool.mix.srv.clone();
-        self.present_source(gpu, enhance, mode, &source, brightness)
+        self.present_source(gpu, enhance, mode, &source, brightness, b.ts_ms)
     }
 
     /// `brightness` is applied by the video pixel shader, after the optional
@@ -814,6 +816,7 @@ impl VideoSurface {
         mode: &mut EnhanceMode,
         source: &ID3D11ShaderResourceView,
         brightness: f32,
+        ts_ms: u64,
     ) -> Result<(bool, bool)> {
         // Wait until the compositor has room for this frame. The upload has
         // already happened (`upload`), so the copy is overlapped with the
@@ -859,7 +862,7 @@ impl VideoSurface {
         // buffer is held; release it first.
         drop(view);
         drop(back);
-        self.present_background(gpu, source);
+        self.present_background(gpu, source, ts_ms);
         let presented = self.present_raw(signaled)?;
         Ok((enhanced, presented))
     }
@@ -867,7 +870,11 @@ impl VideoSurface {
     /// Draw the tiny blurred cover copy for the current picture. Presenting
     /// this swapchain is independent from the main picture so a missed frame
     /// only leaves the last backdrop on screen.
-    fn present_background(&mut self, gpu: &Gpu, source: &ID3D11ShaderResourceView) {
+    fn present_background(&mut self, gpu: &Gpu, source: &ID3D11ShaderResourceView, ts_ms: u64) {
+        if self.background_ts == Some(ts_ms) {
+            return;
+        }
+        self.background_ts = Some(ts_ms);
         let Some(swap) = self.background.clone() else {
             return;
         };
@@ -952,6 +959,7 @@ impl VideoSurface {
         }
         drop(view);
         drop(back);
+        self.background_ts = None;
         self.clear_background(gpu);
         self.present_raw(signaled)
     }
@@ -1038,6 +1046,17 @@ impl Composition {
     /// True when a blurred cover copy is currently visible behind the picture.
     pub fn has_video_background(&self) -> bool {
         self.background_visible.load(Ordering::SeqCst)
+    }
+
+    /// Create the external sidebar's target on the same DComp device as the
+    /// player. Sharing the device lets both targets compose the same UI
+    /// swapchain; a second DComp device shows nothing for that surface.
+    pub fn create_sidebar(
+        &self,
+        hwnd: HWND,
+        ui: &IDXGISwapChain1,
+    ) -> Result<SidebarComposition> {
+        SidebarComposition::new(&self.device, hwnd, ui)
     }
 
     /// Place the picture and its blurred cover copy in one transaction.
@@ -1176,6 +1195,69 @@ impl Composition {
 }
 
 impl Drop for Composition {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.target.SetRoot(None::<&IDCompositionVisual>);
+            let _ = self.root.RemoveAllVisuals();
+            let _ = self.device.Commit();
+        }
+    }
+}
+
+/// Composition target for the external sidebar window. It displays a crop of
+/// the sidebar overlay's UI swapchain; the overlay itself is drawn at the
+/// player's right edge, so the transform just moves that column to x=0.
+pub struct SidebarComposition {
+    device: IDCompositionDevice,
+    target: IDCompositionTarget,
+    root: IDCompositionVisual,
+}
+
+impl SidebarComposition {
+    pub fn new(device: &IDCompositionDevice, hwnd: HWND, ui: &IDXGISwapChain1) -> Result<Self> {
+        unsafe {
+            let target = device.CreateTargetForHwnd(hwnd, true)?;
+            let root = device.CreateVisual()?;
+            let content: IUnknown = ui.cast()?;
+            root.SetContent(&content)?;
+            target.SetRoot(&root)?;
+            device.Commit()?;
+            log::line("sidebar composition target ready");
+            Ok(Self {
+                device: device.clone(),
+                target,
+                root,
+            })
+        }
+    }
+
+    pub fn set_crop(&self, offset_x: f32, width: u32, height: u32) -> Result<()> {
+        let matrix = Matrix3x2 {
+            M11: 1.0,
+            M12: 0.0,
+            M21: 0.0,
+            M22: 1.0,
+            M31: -offset_x,
+            M32: 0.0,
+        };
+        // The clip is in the visual's pre-transform content space: select the
+        // lane column first, then move it to x=0.
+        let clip = windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
+            left: offset_x.max(0.0),
+            top: 0.0,
+            right: offset_x.max(0.0) + width.max(1) as f32,
+            bottom: height.max(1) as f32,
+        };
+        unsafe {
+            self.root.SetTransform2(&matrix)?;
+            self.root.SetClip2(&clip)?;
+            self.device.Commit()?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for SidebarComposition {
     fn drop(&mut self) {
         unsafe {
             let _ = self.target.SetRoot(None::<&IDCompositionVisual>);

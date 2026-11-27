@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -20,8 +20,9 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, CreateRectRgn, CreateRoundRectRgn,
-    DeleteDC, DeleteObject, EndPaint, GetDC, GetMonitorInfoW, MonitorFromWindow, ReleaseDC,
-    SelectObject, SetWindowRgn, UpdateWindow, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
+    ClientToScreen, DeleteDC, DeleteObject, EndPaint, GetDC, GetMonitorInfoW, MonitorFromWindow,
+    ReleaseDC, ScreenToClient, SelectObject, SetWindowRgn, UpdateWindow, ValidateRect, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
     CAPTUREBLT, DIB_RGB_COLORS, HDC, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY,
     AC_SRC_ALPHA, AC_SRC_OVER,
 };
@@ -41,12 +42,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS,
     GWLP_USERDATA, GWL_EXSTYLE, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
     HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
-    ICON_BIG, ICON_SMALL, IDC_ARROW, LR_DEFAULTCOLOR, MSG, NCCALCSIZE_PARAMS, PM_REMOVE,
+    ICON_BIG, ICON_SMALL, IDC_ARROW, LR_DEFAULTCOLOR, MA_NOACTIVATE, MSG, NCCALCSIZE_PARAMS,
+    PM_REMOVE,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
     SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
     SW_SHOWNOACTIVATE, ULW_ALPHA, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND,
-    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_PAINT,
+    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN,
+    WM_NCLBUTTONUP, WM_PAINT,
     WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFOCUS, WM_SETICON, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
     WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
@@ -270,6 +273,8 @@ pub struct WindowEvents {
     /// `client_width - inset`, so Shift-resize subtracts it from the aspect
     /// target.
     video_inset_right: Mutex<i32>,
+    /// External sidebar window shown beside the player in windowed mode.
+    sidebar: AtomicIsize,
 }
 
 #[derive(Clone, Copy)]
@@ -705,6 +710,22 @@ impl WindowEvents {
         }
     }
 
+    fn sidebar_hwnd(&self) -> Option<HWND> {
+        let value = self.sidebar.load(Ordering::SeqCst);
+        if value == 0 {
+            None
+        } else {
+            Some(HWND(value as *mut c_void))
+        }
+    }
+
+    fn set_sidebar_hwnd(&self, hwnd: Option<HWND>) {
+        self.sidebar.store(
+            hwnd.map(|hwnd| hwnd.0 as isize).unwrap_or(0),
+            Ordering::SeqCst,
+        );
+    }
+
     pub fn drain(&self) -> Vec<InputEvent> {
         self.queue
             .lock()
@@ -838,6 +859,9 @@ unsafe extern "system" fn wndproc(
             LRESULT(0)
         }
         WM_NCDESTROY => {
+            if let Some(events) = events {
+                destroy_sidebar(events);
+            }
             unsafe { destroy_shadow(hwnd) };
             unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
             unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
@@ -858,6 +882,9 @@ unsafe extern "system" fn wndproc(
             } else {
                 update_shadow(hwnd);
             }
+            if let Some(events) = events {
+                unsafe { position_sidebar(hwnd, events) };
+            }
             LRESULT(0)
         }
         WM_SIZE => {
@@ -872,6 +899,11 @@ unsafe extern "system" fn wndproc(
             }
             if let Some(events) = events {
                 events.push(InputEvent::Resize { width, height });
+                if width <= 1 || height <= 1 {
+                    show_sidebar(hwnd, events, false);
+                } else {
+                    unsafe { position_sidebar(hwnd, events) };
+                }
             }
             LRESULT(0)
         }
@@ -1535,6 +1567,336 @@ pub fn create(
         apply_player_region(hwnd);
         let _ = attach_shadow(hwnd);
         Ok((hwnd, events))
+    }
+}
+
+struct SidebarState {
+    owner: HWND,
+    events: *const WindowEvents,
+}
+
+/// Create the external lane window. It is owned by the player (always above
+/// it, no taskbar button), never activates, and only displays the sidebar
+/// overlay's composition. Mouse input is forwarded back to the player engine
+/// with the player's client width added to x.
+pub fn create_sidebar(owner: HWND, events: &Arc<WindowEvents>) -> Result<HWND> {
+    unsafe {
+        let instance = GetModuleHandleW(None)?;
+        let class = w!("O11A1PlayerSidebar");
+        static REGISTERED: OnceLock<()> = OnceLock::new();
+        if REGISTERED.get().is_none() {
+            let cursor = LoadCursorW(None, IDC_ARROW)?;
+            let wc = WNDCLASSW {
+                style: CS_DBLCLKS,
+                lpfnWndProc: Some(sidebar_wndproc),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: instance.into(),
+                hIcon: Default::default(),
+                hCursor: cursor,
+                hbrBackground: Default::default(),
+                lpszMenuName: PCWSTR::null(),
+                lpszClassName: class,
+            };
+            let atom = RegisterClassW(&wc);
+            if atom == 0 {
+                let error = windows::core::Error::from_thread();
+                if error.code().0 as u32 != 0x8007_0582 {
+                    return Err(anyhow!("RegisterClassW(sidebar): {error}"));
+                }
+            }
+            let _ = REGISTERED.set(());
+        }
+        let hwnd = CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            class,
+            PCWSTR::null(),
+            WS_POPUP,
+            0,
+            0,
+            360,
+            600,
+            Some(owner),
+            None,
+            Some(instance.into()),
+            None,
+        )?;
+        if hwnd.0.is_null() {
+            return Err(anyhow!("CreateWindowExW(sidebar) returned null"));
+        }
+        let state = Box::new(SidebarState {
+            owner,
+            events: Arc::as_ptr(events),
+        });
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
+        events.set_sidebar_hwnd(Some(hwnd));
+        let corner = DWMWCP_DONOTROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &corner as *const DWM_WINDOW_CORNER_PREFERENCE as *const _,
+            std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+        );
+        let border = DWMWA_COLOR_NONE;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &border as *const u32 as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+        Ok(hwnd)
+    }
+}
+
+pub fn show_sidebar(owner: HWND, events: &WindowEvents, visible: bool) {
+    let Some(sidebar) = events.sidebar_hwnd() else {
+        return;
+    };
+    unsafe {
+        let visible_now = IsWindowVisible(sidebar).as_bool();
+        if visible {
+            position_sidebar(owner, events);
+            if !visible_now {
+                let _ = ShowWindow(sidebar, SW_SHOWNOACTIVATE);
+            }
+        } else if visible_now {
+            let _ = ShowWindow(sidebar, SW_HIDE);
+        }
+    }
+}
+
+pub fn destroy_sidebar(events: &WindowEvents) {
+    if let Some(sidebar) = events.sidebar_hwnd() {
+        events.set_sidebar_hwnd(None);
+        unsafe {
+            let _ = DestroyWindow(sidebar);
+        }
+    }
+}
+
+/// Whether a lane of the player's DPI width fits beside the player, either on
+/// the right or on the left of its work area.
+pub fn sidebar_has_room(owner: HWND) -> bool {
+    unsafe {
+        let mut client = RECT::default();
+        if GetClientRect(owner, &mut client).is_err() {
+            return false;
+        }
+        let width = client.right - client.left;
+        let height = client.bottom - client.top;
+        if width <= 1 || height <= 1 {
+            return false;
+        }
+        let mut origin = POINT { x: 0, y: 0 };
+        if !ClientToScreen(owner, &mut origin).as_bool() {
+            return false;
+        }
+        let dpi = GetDpiForWindow(owner) as f32 / 96.0;
+        let lane = (360.0 * dpi.max(0.75)).round().max(240.0) as i32;
+        let monitor = MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return true;
+        }
+        let work = info.rcWork;
+        origin.x + width + lane <= work.right || origin.x - lane >= work.left
+    }
+}
+
+/// Keep the external lane beside the player: right when the work area has
+/// room, otherwise left, and clamped inside the monitor as a last resort.
+unsafe fn position_sidebar(owner: HWND, events: &WindowEvents) {
+    let Some(sidebar) = events.sidebar_hwnd() else {
+        return;
+    };
+    let mut client = RECT::default();
+    if unsafe { GetClientRect(owner, &mut client) }.is_err() {
+        return;
+    }
+    let width = client.right - client.left;
+    let height = client.bottom - client.top;
+    if width <= 1 || height <= 1 {
+        return;
+    }
+    let mut origin = POINT {
+        x: client.left,
+        y: client.top,
+    };
+    if !unsafe { ClientToScreen(owner, &mut origin) }.as_bool() {
+        return;
+    }
+    let dpi = unsafe { GetDpiForWindow(owner) } as f32 / 96.0;
+    let lane = (360.0 * dpi.max(0.75)).round().max(240.0) as i32;
+    let monitor = unsafe { MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let work = if unsafe { GetMonitorInfoW(monitor, &mut info).as_bool() } {
+        info.rcWork
+    } else {
+        RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        }
+    };
+    let right = origin.x + width;
+    let mut x = if right + lane <= work.right {
+        right
+    } else if origin.x - lane >= work.left {
+        origin.x - lane
+    } else {
+        (work.right - lane).max(work.left)
+    };
+    let mut y = origin.y;
+    if y + height > work.bottom {
+        y = (work.bottom - height).max(work.top);
+    }
+    if x < work.left {
+        x = work.left;
+    }
+    let _ = unsafe {
+        SetWindowPos(
+            sidebar,
+            Some(HWND_TOP),
+            x,
+            y,
+            lane,
+            height,
+            SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        )
+    };
+}
+
+unsafe extern "system" fn sidebar_wndproc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let state = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const SidebarState;
+    let (owner, events) = if state.is_null() {
+        (None, None)
+    } else {
+        let state = unsafe { &*state };
+        (Some(state.owner), Some(unsafe { &*state.events }))
+    };
+    let offset = owner
+        .map(|owner| {
+            let mut rect = RECT::default();
+            if unsafe { GetClientRect(owner, &mut rect) }.is_ok() {
+                (rect.right - rect.left).max(0)
+            } else {
+                0
+            }
+        })
+        .unwrap_or(0);
+    match message {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            let _ = unsafe { ValidateRect(Some(hwnd), None) };
+            LRESULT(0)
+        }
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_NCHITTEST => LRESULT(1), // HTCLIENT
+        WM_MOUSEMOVE => {
+            if let Some(events) = events {
+                events.push(InputEvent::MouseMove {
+                    x: loword(lparam.0) + offset,
+                    y: hiword(lparam.0),
+                });
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = unsafe { TrackMouseEvent(&mut track) };
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            if let Some(events) = events {
+                events.push(InputEvent::MouseLeave);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            unsafe { SetCapture(hwnd) };
+            if let Some(events) = events {
+                events.push(InputEvent::LeftDown {
+                    x: loword(lparam.0) + offset,
+                    y: hiword(lparam.0),
+                });
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let _ = unsafe { ReleaseCapture() };
+            if let Some(events) = events {
+                events.push(InputEvent::LeftUp);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDBLCLK => {
+            if let Some(events) = events {
+                events.push(InputEvent::DoubleClick {
+                    x: loword(lparam.0) + offset,
+                    y: hiword(lparam.0),
+                });
+            }
+            LRESULT(0)
+        }
+        WM_RBUTTONDOWN => {
+            if let Some(events) = events {
+                events.push(InputEvent::RightDown {
+                    x: loword(lparam.0) + offset,
+                    y: hiword(lparam.0),
+                });
+            }
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            if let Some(events) = events {
+                events.push(InputEvent::RightUp {
+                    x: loword(lparam.0) + offset,
+                    y: hiword(lparam.0),
+                });
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let mut point = POINT::default();
+            if unsafe { GetCursorPos(&mut point) }.is_ok() {
+                let _ = unsafe { ScreenToClient(hwnd, &mut point) };
+                if let Some(events) = events {
+                    events.push(InputEvent::MouseMove {
+                        x: point.x + offset,
+                        y: point.y,
+                    });
+                    events.push(InputEvent::Wheel(((wparam.0 >> 16) as i16) as i32));
+                }
+            }
+            LRESULT(0)
+        }
+        WM_NCDESTROY => {
+            if let Some(events) = events {
+                if events.sidebar_hwnd() == Some(hwnd) {
+                    events.set_sidebar_hwnd(None);
+                }
+            }
+            if !state.is_null() {
+                drop(unsafe { Box::from_raw(state as *mut SidebarState) });
+            }
+            unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
+            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }
+        _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
     }
 }
 

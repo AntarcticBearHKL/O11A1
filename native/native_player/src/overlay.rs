@@ -495,16 +495,22 @@ pub const TB_PERF: usize = 7;
 pub const TB_SETTINGS: usize = 8;
 
 impl Layout {
-    pub fn new(width: f32, height: f32, scale: f32, sidebar_open: bool, fullscreen: bool) -> Self {
+    pub fn new(
+        width: f32,
+        height: f32,
+        scale: f32,
+        sidebar_open: bool,
+        fullscreen: bool,
+        sidebar_external: bool,
+    ) -> Self {
         let s = scale.max(0.75);
         let top_h = if fullscreen { 0.0 } else { 44.0 * s };
-        // The sidebar is a full-height lane of its own, never a growth of the
-        // outer window and never a squeeze of the picture. The picture always
-        // uses the whole stage; the lane covers its right edge and only the
-        // chrome (toolbar, menus, HUD) stays in the uncovered part.
+        // Windowed mode puts the lane in a separate window outside the video;
+        // fullscreen is the only mode that overlays it, because there is no
+        // outside space. The picture always keeps the whole stage and the
+        // toolbar stays centred in the window in both modes.
         let side_w = 360.0 * s;
-        let reserve = if sidebar_open { side_w } else { 0.0 };
-        let ui_w = (width - reserve).max(320.0 * s);
+        let ui_w = width.max(320.0 * s);
         // No uniform frame: the picture is fitted edge-to-edge in one axis and
         // the blurred video backdrop fills the other axis when ratios differ.
         let stage = Rect {
@@ -606,11 +612,17 @@ impl Layout {
                 bottom: loop_menu.top + 6.0 * s + (index + 1) as f32 * menu_row_h,
             };
         }
-        // Full height of the video window, flush with its right edge.
+        // Windowed: a separate lane just outside the video window. Fullscreen:
+        // the lane covers the right edge because there is no outside space.
+        let sidebar_left = if sidebar_external {
+            width.max(0.0)
+        } else {
+            (width - side_w).max(0.0)
+        };
         let sidebar = Rect {
-            left: width - side_w,
+            left: sidebar_left,
             top: 0.0,
-            right: width,
+            right: sidebar_left + side_w,
             bottom: height,
         };
         let tab_left = sidebar.left + 18.0 * s;
@@ -1172,6 +1184,9 @@ pub struct UiModel {
     pub maximized: bool,
     pub pointer: Option<(f32, f32)>,
     pub sidebar_open: bool,
+    /// Windowed mode draws the lane in its own top-level window; fullscreen
+    /// (and the no-room fallback) keeps it inside the player.
+    pub sidebar_external: bool,
     pub sidebar_tab: SidebarTab,
     pub sidebar_scroll: f32,
     pub danmaku_popup: bool,
@@ -1397,6 +1412,7 @@ pub struct Overlay {
     surface_height: u32,
     layout_sidebar: bool,
     layout_fullscreen: bool,
+    layout_sidebar_external: bool,
     /// Sliding background of the sidebar tab strip (home bottom-bar style).
     tab_pill_x: f32,
     tab_pill_target: f32,
@@ -1736,13 +1752,14 @@ impl Overlay {
                 surface_height,
                 layout_sidebar: false,
                 layout_fullscreen: false,
+                layout_sidebar_external: false,
                 tab_pill_x: 0.0,
                 tab_pill_target: 0.0,
                 tab_pill_ready: false,
                 comment_rows: Vec::new(),
                 comment_list_height: 0.0,
                 comment_layout_key: None,
-                layout: Layout::new(width as f32, height as f32, s, false, false),
+                layout: Layout::new(width as f32, height as f32, s, false, false, false),
                 frames: 0,
                 presents: 0,
             })
@@ -1779,6 +1796,7 @@ impl Overlay {
             scale,
             self.layout_sidebar,
             self.layout_fullscreen,
+            self.layout_sidebar_external,
         );
         Ok(())
     }
@@ -1793,18 +1811,28 @@ impl Overlay {
             && (self.tab_pill_target - self.tab_pill_x).abs() > 0.4
     }
 
-    pub fn set_chrome_state(&mut self, sidebar_open: bool, fullscreen: bool) {
-        if self.layout_sidebar == sidebar_open && self.layout_fullscreen == fullscreen {
+    pub fn set_chrome_state(
+        &mut self,
+        sidebar_open: bool,
+        fullscreen: bool,
+        sidebar_external: bool,
+    ) {
+        if self.layout_sidebar == sidebar_open
+            && self.layout_fullscreen == fullscreen
+            && self.layout_sidebar_external == sidebar_external
+        {
             return;
         }
         self.layout_sidebar = sidebar_open;
         self.layout_fullscreen = fullscreen;
+        self.layout_sidebar_external = sidebar_external;
         self.layout = Layout::new(
             self.width as f32,
             self.height as f32,
             self.layout.scale,
             sidebar_open,
             fullscreen,
+            sidebar_external,
         );
     }
 
@@ -1991,6 +2019,61 @@ impl Overlay {
         self.draw_with(model, true)
     }
 
+    /// Draw only the right lane into the external sidebar window. The layout
+    /// still uses the player's width and `sidebar_external`, so the same
+    /// `UiModel::pointer` coordinates and hit regions work in both windows.
+    pub fn draw_sidebar_only(&mut self, model: &UiModel) -> Result<()> {
+        let layout = self.layout;
+        if self.frames == 0 {
+            crate::log::line(&format!(
+                "sidebar overlay first draw size={}x{} sidebar={}..{}",
+                self.width, self.height, layout.sidebar.left, layout.sidebar.right
+            ));
+        }
+        unsafe {
+            let surface: IDXGISurface = self.swap.GetBuffer(0)?;
+            let properties = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS(
+                    D2D1_BITMAP_OPTIONS_TARGET.0 | D2D1_BITMAP_OPTIONS_CANNOT_DRAW.0,
+                ),
+                colorContext: ManuallyDrop::new(None),
+            };
+            let bitmap: ID2D1Bitmap1 =
+                self.d2d.CreateBitmapFromDxgiSurface(&surface, Some(&properties))?;
+            let image: ID2D1Image = bitmap.cast()?;
+            self.d2d.SetTarget(&image);
+            self.d2d.BeginDraw();
+            self.apply_sidebar_theme(model.light_sidebar);
+            self.d2d.Clear(Some(&D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            }));
+            if model.sidebar_open {
+                self.draw_sidebar(model, &layout);
+            }
+            if let Err(error) = self.d2d.EndDraw(None, None) {
+                crate::log::line(&format!("sidebar overlay EndDraw failed: {error:?}"));
+            }
+            let _ = self.d2d.SetTarget(None::<&ID2D1Image>);
+            drop(image);
+            drop(bitmap);
+        }
+        let presented = present_ui(&self.swap);
+        if presented {
+            self.presents = self.presents.saturating_add(1);
+        }
+        self.frames = self.frames.saturating_add(1);
+        Ok(())
+    }
+
     fn draw_with(&mut self, model: &UiModel, sync: bool) -> Result<()> {
         let layout = self.layout;
         let s = layout.scale;
@@ -2056,10 +2139,14 @@ impl Overlay {
             // The close button is part of the auto-hiding chrome: it appears
             // and disappears with the bottom toolbar instead of staying on
             // the picture.
-            if !model.mini && !model.fullscreen && model.chrome_shown {
+            if !model.mini
+                && !model.fullscreen
+                && model.chrome_shown
+                && !(model.sidebar_open && !model.sidebar_external)
+            {
                 self.draw_top_strip(model, &layout);
             }
-            if model.sidebar_open && !model.mini {
+            if model.sidebar_open && !model.sidebar_external && !model.mini {
                 self.draw_sidebar(model, &layout);
             }
             if !model.mini && (model.chrome_shown || model.precision_mix > 0.001) {
@@ -7852,7 +7939,7 @@ mod tests {
     #[test]
     fn precision_is_one_bar_and_one_full_width_wheel() {
         for width in [640.0, 800.0, 1200.0, 1600.0] {
-            let layout = Layout::new(width, 700.0, 1.0, false, false);
+            let layout = Layout::new(width, 700.0, 1.0, false, false, false);
             let panel = layout.precision;
             assert!(
                 (panel.height() - 122.0).abs() < 0.01,
@@ -7882,7 +7969,7 @@ mod tests {
 
     #[test]
     fn loop_menu_has_four_rows_above_the_toolbar() {
-        let layout = Layout::new(1000.0, 600.0, 1.0, true, false);
+        let layout = Layout::new(1000.0, 600.0, 1.0, true, false, true);
         assert_eq!(layout.loop_rows.len(), 4);
         assert!(layout.loop_menu.bottom <= layout.panel.top);
         for (index, row) in layout.loop_rows.iter().enumerate() {
@@ -7968,7 +8055,7 @@ mod tests {
 
     #[test]
     fn fit_fills_one_axis_without_a_frame() {
-        let layout = Layout::new(1000.0, 800.0, 1.0, false, false);
+        let layout = Layout::new(1000.0, 800.0, 1.0, false, false, false);
         assert_eq!(layout.stage.left, 0.0);
         assert_eq!(layout.stage.top, 0.0);
         assert_eq!(layout.stage.right, 1000.0);
@@ -7986,29 +8073,29 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_covers_the_picture_without_resizing_it() {
-        // Windowed: the picture keeps the full window; the lane covers its
-        // right edge and the outer window never grows.
-        let windowed = Layout::new(1600.0, 900.0, 1.0, true, false);
+    fn sidebar_is_external_windowed_and_covers_fullscreen() {
+        // Windowed: the lane starts exactly at the video window's right edge;
+        // the picture keeps the full window and the toolbar stays centred.
+        let windowed = Layout::new(1600.0, 900.0, 1.0, true, false, true);
         assert!((windowed.stage.right - 1600.0).abs() < 0.01);
-        assert!((windowed.sidebar.left - 1240.0).abs() < 0.01);
-        assert!((windowed.uncovered_right(true) - 1240.0).abs() < 0.01);
+        assert!((windowed.sidebar.left - 1600.0).abs() < 0.01);
+        assert!((windowed.sidebar.right - 1960.0).abs() < 0.01);
+        assert!((windowed.uncovered_right(true) - 1600.0).abs() < 0.01);
+        assert!((windowed.panel.left - 559.0).abs() < 0.01);
 
-        // Fullscreen behaves exactly the same: full stage, lane on top.
-        let fullscreen = Layout::new(1600.0, 900.0, 1.0, true, true);
+        // Fullscreen: the lane covers the right edge, but the toolbar keeps
+        // the same centred position instead of shifting left.
+        let fullscreen = Layout::new(1600.0, 900.0, 1.0, true, true, false);
         assert!((fullscreen.stage.right - 1600.0).abs() < 0.01);
         assert!((fullscreen.sidebar.left - 1240.0).abs() < 0.01);
         assert!((fullscreen.uncovered_right(true) - 1240.0).abs() < 0.01);
         assert!((fullscreen.uncovered_right(false) - 1600.0).abs() < 0.01);
-        // Chrome stays in the uncovered part in both modes.
-        assert!((windowed.panel.left - 379.0).abs() < 0.01);
-        assert!((fullscreen.panel.left - 379.0).abs() < 0.01);
-        assert!(fullscreen.panel.right <= fullscreen.sidebar.left + 0.01);
+        assert!((fullscreen.panel.left - 559.0).abs() < 0.01);
     }
 
     #[test]
     fn layout_has_five_tabs_and_the_rust_toolbar_grid() {
-        let layout = Layout::new(1000.0, 600.0, 1.0, true, false);
+        let layout = Layout::new(1000.0, 600.0, 1.0, true, false, true);
         assert_eq!(layout.sidebar_tabs.len(), 5);
         // Windowed strip: full height and 360 logical px, Rust f214.
         assert_eq!(layout.sidebar.right - layout.sidebar.left, 360.0);
