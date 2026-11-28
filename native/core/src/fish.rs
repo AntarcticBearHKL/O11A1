@@ -946,6 +946,20 @@ struct AgentToolOutcome {
     rate: Option<ParsedVerdict>,
 }
 
+/// Read-only tools share the same transcript shape: a pretty JSON payload and
+/// one compact summary line.
+fn plain_tool_outcome(output: serde_json::Value, summary: impl Into<String>) -> AgentToolOutcome {
+    let text = pretty_json(&output);
+    AgentToolOutcome {
+        content: text.clone(),
+        output: text,
+        summary: summary.into(),
+        images: Vec::new(),
+        bytes: 0,
+        rate: None,
+    }
+}
+
 /// The 养鱼 engine. Build it once via [`FishEngine::open`] and share the `Arc`.
 pub struct FishEngine {
     db: Mutex<Connection>,
@@ -2761,6 +2775,7 @@ impl FishEngine {
                 continue;
             }
 
+            let mut image_messages: Vec<serde_json::Value> = Vec::new();
             for call in &asked.tool_calls {
                 if self.stale_or_cancelled(generation) {
                         return Err(anyhow!("已取消"));
@@ -2814,7 +2829,7 @@ impl FishEngine {
                                     }));
                                 }
                             }
-                            messages.push(serde_json::json!({ "role": "user", "content": parts }));
+                            image_messages.push(serde_json::json!({ "role": "user", "content": parts }));
                         }
                         self.agent_update(AgentStepView {
                             id: tool_step_id,
@@ -2858,10 +2873,14 @@ impl FishEngine {
                         }));
                     }
                 }
-                if state.rate.is_some() {
-                    break;
-                }
+                // Do not stop the batch early: every tool_call in the
+                // assistant message must get its matching tool message before
+                // the next request, even if rate_video already ran.
             }
+            // DeepSeek requires every tool_call to be answered before the
+            // next non-tool message. Queue image follow-ups until all tool
+            // messages for this assistant turn are in place.
+            messages.extend(image_messages);
             if state.rate.is_some() {
                 break;
             }
@@ -3001,6 +3020,7 @@ impl FishEngine {
                 return Ok(());
             }
 
+            let mut image_messages: Vec<serde_json::Value> = Vec::new();
             for call in &asked.tool_calls {
                 if self.stale_or_cancelled(generation) {
                     bail!("已取消");
@@ -3059,7 +3079,7 @@ impl FishEngine {
                                     }));
                                 }
                             }
-                            chat.messages.push(serde_json::json!({ "role": "user", "content": parts }));
+                            image_messages.push(serde_json::json!({ "role": "user", "content": parts }));
                         }
                         self.agent_update(AgentStepView {
                             id: tool_step_id,
@@ -3101,6 +3121,10 @@ impl FishEngine {
                     }
                 }
             }
+            // The API requires every tool_call to have its tool message before
+            // the next user/image message. Append the image follow-ups only
+            // after the whole batch of tool results exists.
+            chat.messages.extend(image_messages);
         }
         self.agent_with(|agent| {
             agent.note = "这一轮工具调用太多，先停在这里。".to_string();
@@ -3122,6 +3146,16 @@ impl FishEngine {
             "open_video" => self.tool_open_video(session, state, &args),
             "watch_clip" => self.tool_watch_clip(config, session, state, &args),
             "rate_video" => self.tool_rate_video(state, &args),
+            "search_videos" => self.tool_search_videos(session, &args),
+            "search_users" => self.tool_search_users(session, &args),
+            "browse" => self.tool_browse(session, &args),
+            "open_up" => self.tool_open_up(session, state, &args),
+            "related_videos" => self.tool_related_videos(session, state, &args),
+            "search_in_video" => self.tool_search_in_video(session, state, &args),
+            "video_peaks" => self.tool_video_peaks(session, state, &args),
+            "my_bilibili" => self.tool_my_bilibili(session, &args),
+            "collect" => self.tool_collect(session, state, &args),
+            "compare_videos" => self.tool_compare_videos(session, &args),
             other => Err(anyhow!("未知工具：{other}")),
         }
     }
@@ -3558,6 +3592,823 @@ impl FishEngine {
             bytes: 0,
             rate: Some(rate),
         })
+    }
+
+    fn tool_search_videos(
+        &self,
+        session: &Arc<Session>,
+        args: &serde_json::Value,
+    ) -> Result<AgentToolOutcome> {
+        let keyword = args
+            .get("keyword")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if keyword.is_empty() {
+            bail!("search_videos 需要 keyword");
+        }
+        let limit = args
+            .get("limit")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(10)
+            .clamp(1, 20) as usize;
+        let order = args
+            .get("order")
+            .and_then(|value| value.as_str())
+            .unwrap_or("totalrank");
+        let page = runtime().block_on(session.search_video(&keyword, 1, order, limit as i64))?;
+        let items: Vec<serde_json::Value> = page
+            .items
+            .into_iter()
+            .take(limit)
+            .map(|video| {
+                serde_json::json!({
+                    "bvid": video.bvid,
+                    "title": clip(&video.title, 120),
+                    "up_name": video.author,
+                    "up_mid": video.mid,
+                    "duration": video.duration,
+                    "view": video.play,
+                    "pub_ts": video.pub_ts,
+                    "description": clip(&video.description, 180),
+                })
+            })
+            .collect();
+        let count = items.len();
+        let output = serde_json::json!({
+            "query": keyword.clone(),
+            "order": order,
+            "count": count,
+            "items": items,
+        });
+        Ok(plain_tool_outcome(
+            output,
+            format!("搜索「{}」· {} 条", keyword, count),
+        ))
+    }
+
+    fn tool_search_users(
+        &self,
+        session: &Arc<Session>,
+        args: &serde_json::Value,
+    ) -> Result<AgentToolOutcome> {
+        let keyword = args
+            .get("keyword")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if keyword.is_empty() {
+            bail!("search_users 需要 keyword");
+        }
+        let limit = args
+            .get("limit")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(8)
+            .clamp(1, 20) as usize;
+        let page = runtime().block_on(session.search_user(&keyword, 1, limit as i64))?;
+        let items: Vec<serde_json::Value> = page
+            .items
+            .into_iter()
+            .take(limit)
+            .map(|user| {
+                serde_json::json!({
+                    "mid": user.mid,
+                    "name": user.uname,
+                    "fans": user.fans,
+                    "videos": user.videos,
+                    "sign": clip(&user.usign, 160),
+                })
+            })
+            .collect();
+        let count = items.len();
+        let output = serde_json::json!({
+            "query": keyword.clone(),
+            "count": count,
+            "items": items,
+        });
+        Ok(plain_tool_outcome(
+            output,
+            format!("搜索「{}」· {} 位 UP", keyword, count),
+        ))
+    }
+
+    fn tool_browse(
+        &self,
+        session: &Arc<Session>,
+        args: &serde_json::Value,
+    ) -> Result<AgentToolOutcome> {
+        let source = args
+            .get("source")
+            .and_then(|value| value.as_str())
+            .unwrap_or("ranking");
+        let rid = args.get("rid").and_then(|value| value.as_i64()).unwrap_or(0);
+        let limit = args
+            .get("limit")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(12)
+            .clamp(1, 30) as usize;
+        let page_no = args
+            .get("page")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(1)
+            .max(1) as i64;
+        let season_type = args
+            .get("season_type")
+            .and_then(|value| value.as_i64())
+            .unwrap_or(1);
+        let (label, items) = match source {
+            "ranking" => {
+                let videos = runtime().block_on(session.ranking(rid))?;
+                let items: Vec<serde_json::Value> = videos
+                    .into_iter()
+                    .take(limit)
+                    .map(|video| {
+                        serde_json::json!({
+                            "bvid": video.bvid,
+                            "title": clip(&video.title, 120),
+                            "up_name": video.owner,
+                            "up_mid": video.owner_mid,
+                            "view": video.view,
+                            "duration_s": video.duration,
+                            "pub_ts": video.pub_ts,
+                        })
+                    })
+                    .collect();
+                (format!("全站排行 rid={rid}"), items)
+            }
+            "region" => {
+                let cards = runtime().block_on(session.region_latest(rid, page_no, limit as i64))?;
+                let items: Vec<serde_json::Value> = cards
+                    .items
+                    .into_iter()
+                    .take(limit)
+                    .map(|video| {
+                        serde_json::json!({
+                            "bvid": video.bvid,
+                            "title": clip(&video.title, 120),
+                            "up_name": video.owner,
+                            "up_mid": video.owner_mid,
+                            "view": video.view,
+                            "duration_s": video.duration,
+                            "pub_ts": video.pub_ts,
+                        })
+                    })
+                    .collect();
+                (format!("分区最新 rid={rid}"), items)
+            }
+            "live" => {
+                let index = runtime().block_on(session.live_index())?;
+                let mut items = Vec::new();
+                'modules: for module in index.modules {
+                    for room in module.rooms {
+                        if items.len() >= limit {
+                            break 'modules;
+                        }
+                        items.push(serde_json::json!({
+                            "module": module.title,
+                            "room_id": room.room_id,
+                            "title": clip(&room.title, 100),
+                            "up_name": room.uname,
+                            "online": room.online,
+                            "area": room.area_name,
+                            "live_status": room.live_status,
+                        }));
+                    }
+                }
+                ("热门直播".to_string(), items)
+            }
+            "hot_search" => {
+                let rows = runtime().block_on(session.hot_search())?;
+                let items: Vec<serde_json::Value> = rows
+                    .into_iter()
+                    .take(limit)
+                    .map(|row| {
+                        serde_json::json!({
+                            "keyword": row.keyword,
+                            "show_name": row.show_name,
+                        })
+                    })
+                    .collect();
+                ("热搜".to_string(), items)
+            }
+            "pgc_timeline" => {
+                let days = runtime().block_on(session.pgc_timeline())?;
+                let mut value = serde_json::to_value(days)?;
+                if let Some(array) = value.as_array_mut() {
+                    array.truncate(3);
+                }
+                ("番剧时间表".to_string(), vec![value])
+            }
+            "pgc_index" => {
+                let index = runtime().block_on(session.pgc_index(
+                    season_type,
+                    page_no,
+                    limit as i64,
+                    0,
+                ))?;
+                let value = serde_json::to_value(index)?;
+                (format!("番剧索引 type={season_type}"), vec![value])
+            }
+            other => bail!("browse 不支持 source={other}"),
+        };
+        let count = items.len();
+        let output = serde_json::json!({
+            "source": source,
+            "label": label.clone(),
+            "count": count,
+            "items": items,
+        });
+        Ok(plain_tool_outcome(
+            output,
+            format!("{} · {} 条", label, count),
+        ))
+    }
+
+    fn tool_open_up(
+        &self,
+        session: &Arc<Session>,
+        state: &mut AgentRunState,
+        args: &serde_json::Value,
+    ) -> Result<AgentToolOutcome> {
+        let limit = args
+            .get("limit")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(10)
+            .clamp(1, 20) as usize;
+        let mut mid = args.get("mid").and_then(|value| value.as_i64()).unwrap_or(0);
+        let bvid = args
+            .get("bvid")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if mid <= 0 && !bvid.is_empty() {
+            if let Some(opened) = state.opened.as_ref() {
+                if opened.bvid == bvid {
+                    mid = opened.up_mid as i64;
+                }
+            }
+            if mid <= 0 {
+                mid = runtime().block_on(session.fish_meta(&bvid))?.up_mid as i64;
+            }
+        }
+        let mut candidates = Vec::new();
+        if mid <= 0 {
+            let keyword = args
+                .get("keyword")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            if keyword.is_empty() {
+                bail!("open_up 需要 mid、keyword 或当前视频");
+            }
+            let page = runtime().block_on(session.search_user(&keyword, 1, 6))?;
+            candidates = page
+                .items
+                .iter()
+                .map(|user| {
+                    serde_json::json!({
+                        "mid": user.mid,
+                        "name": user.uname,
+                        "fans": user.fans,
+                    })
+                })
+                .collect();
+            let Some(first) = page.items.first() else {
+                bail!("没有找到 UP 主：{keyword}");
+            };
+            mid = first.mid;
+        }
+        let info = runtime().block_on(session.space_info(mid))?;
+        let videos = runtime().block_on(session.space_videos(mid, 1, limit as i64))?;
+        let relation = runtime().block_on(session.relation_state(mid)).unwrap_or(0);
+        let video_count = videos.items.len();
+        let name = info.name.clone();
+        let fans = info.fans;
+        let output = serde_json::json!({
+            "mid": mid,
+            "name": info.name,
+            "sign": clip(&info.sign, 240),
+            "level": info.level,
+            "fans": fans,
+            "friend": info.friend,
+            "official": info.official,
+            "vip": info.vip,
+            "following": relation != 0,
+            "relation_state": relation,
+            "candidates": candidates,
+            "videos": videos.items.into_iter().map(|video| {
+                serde_json::json!({
+                    "bvid": video.bvid,
+                    "title": clip(&video.title, 120),
+                    "duration": video.length,
+                    "play": video.play,
+                    "danmaku": video.danmaku,
+                })
+            }).collect::<Vec<_>>(),
+        });
+        Ok(plain_tool_outcome(
+            output,
+            format!("{} · {} 粉丝 · {} 条投稿", name, fans, video_count),
+        ))
+    }
+
+    fn tool_related_videos(
+        &self,
+        session: &Arc<Session>,
+        state: &mut AgentRunState,
+        args: &serde_json::Value,
+    ) -> Result<AgentToolOutcome> {
+        let limit = args
+            .get("limit")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(10)
+            .clamp(1, 20) as usize;
+        let mut bvid = args
+            .get("bvid")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if bvid.is_empty() {
+            bvid = state
+                .opened
+                .as_ref()
+                .map(|opened| opened.bvid.clone())
+                .ok_or_else(|| anyhow!("related_videos 需要 bvid 或先打开一个视频"))?;
+        }
+        let rows = runtime().block_on(session.related(&bvid))?;
+        let items: Vec<serde_json::Value> = rows
+            .into_iter()
+            .take(limit)
+            .map(|video| {
+                serde_json::json!({
+                    "bvid": video.bvid,
+                    "title": clip(&video.title, 120),
+                    "up_name": video.owner,
+                    "up_mid": video.owner_mid,
+                    "view": video.view,
+                    "duration_s": video.duration,
+                })
+            })
+            .collect();
+        let count = items.len();
+        let output = serde_json::json!({
+            "bvid": bvid.clone(),
+            "count": count,
+            "items": items,
+        });
+        Ok(plain_tool_outcome(
+            output,
+            format!("{} 的相关推荐 · {} 条", bvid, count),
+        ))
+    }
+
+    fn tool_search_in_video(
+        &self,
+        session: &Arc<Session>,
+        state: &mut AgentRunState,
+        args: &serde_json::Value,
+    ) -> Result<AgentToolOutcome> {
+        let opened = state
+            .opened
+            .as_ref()
+            .ok_or_else(|| anyhow!("先用 open_video 打开一个视频"))?;
+        let query = args
+            .get("query")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if query.is_empty() {
+            bail!("search_in_video 需要 query");
+        }
+        let scope = args
+            .get("scope")
+            .and_then(|value| value.as_str())
+            .unwrap_or("all");
+        let limit = args
+            .get("limit")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(20)
+            .clamp(1, 30) as usize;
+        let needle = query.to_lowercase();
+        let mut subtitles = Vec::new();
+        let mut comments = Vec::new();
+        let mut danmaku = Vec::new();
+        if scope == "all" || scope == "subtitle" {
+            for cue in &opened.cues {
+                if cue.text.to_lowercase().contains(&needle) {
+                    subtitles.push(serde_json::json!({
+                        "at": mmss(cue.start_s.max(0.0) as u64),
+                        "start_s": cue.start_s,
+                        "text": clip(&cue.text, 220),
+                    }));
+                    if subtitles.len() >= limit {
+                        break;
+                    }
+                }
+            }
+        }
+        if scope == "all" || scope == "comment" {
+            for comment in &opened.comments {
+                if comment.text.to_lowercase().contains(&needle) {
+                    comments.push(serde_json::json!({
+                        "user": comment.user,
+                        "like": comment.like,
+                        "text": clip(&comment.text, 240),
+                    }));
+                    if comments.len() >= limit {
+                        break;
+                    }
+                }
+            }
+        }
+        if scope == "all" || scope == "danmaku" {
+            let rows = runtime().block_on(session.danmaku_range(
+                opened.cid,
+                0,
+                opened.duration_s,
+            ));
+            for item in rows {
+                if item.text.to_lowercase().contains(&needle) {
+                    danmaku.push(serde_json::json!({
+                        "at": mmss((item.progress_ms / 1000) as u64),
+                        "at_s": item.progress_ms as f64 / 1000.0,
+                        "text": clip(&item.text, 160),
+                    }));
+                    if danmaku.len() >= limit {
+                        break;
+                    }
+                }
+            }
+        }
+        let subtitle_count = subtitles.len();
+        let comment_count = comments.len();
+        let danmaku_count = danmaku.len();
+        let output = serde_json::json!({
+            "bvid": opened.bvid,
+            "query": query.clone(),
+            "scope": scope,
+            "subtitles": subtitles,
+            "comments": comments,
+            "danmaku": danmaku,
+        });
+        Ok(plain_tool_outcome(
+            output,
+            format!(
+                "「{}」· 字幕 {} · 评论 {} · 弹幕 {}",
+                query, subtitle_count, comment_count, danmaku_count
+            ),
+        ))
+    }
+
+    fn tool_video_peaks(
+        &self,
+        session: &Arc<Session>,
+        state: &mut AgentRunState,
+        args: &serde_json::Value,
+    ) -> Result<AgentToolOutcome> {
+        let opened = state
+            .opened
+            .as_ref()
+            .ok_or_else(|| anyhow!("先用 open_video 打开一个视频"))?;
+        let window_s = args
+            .get("window_s")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(30)
+            .clamp(10, 120);
+        let limit = args
+            .get("limit")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(5)
+            .clamp(1, 10) as usize;
+        let rows = runtime().block_on(session.danmaku_range(
+            opened.cid,
+            0,
+            opened.duration_s,
+        ));
+        let mut buckets: HashMap<u64, (usize, Vec<String>)> = HashMap::new();
+        for item in rows {
+            let at_s = (item.progress_ms / 1000) as u64;
+            let bucket = at_s / window_s;
+            let entry = buckets.entry(bucket).or_insert((0, Vec::new()));
+            entry.0 += 1;
+            if entry.1.len() < 3 && !item.text.trim().is_empty() {
+                entry.1.push(clip(&item.text, 90));
+            }
+        }
+        let mut peaks: Vec<(u64, usize, Vec<String>)> = buckets
+            .into_iter()
+            .map(|(bucket, (count, samples))| (bucket, count, samples))
+            .collect();
+        peaks.sort_by(|a, b| b.1.cmp(&a.1));
+        let items: Vec<serde_json::Value> = peaks
+            .into_iter()
+            .take(limit)
+            .map(|(bucket, count, samples)| {
+                let start_s = bucket * window_s;
+                serde_json::json!({
+                    "at": format!("{}–{}", mmss(start_s), mmss(start_s + window_s)),
+                    "start_s": start_s,
+                    "danmaku_count": count,
+                    "samples": samples,
+                })
+            })
+            .collect();
+        let count = items.len();
+        let output = serde_json::json!({
+            "bvid": opened.bvid,
+            "window_s": window_s,
+            "peaks": items,
+        });
+        Ok(plain_tool_outcome(
+            output,
+            format!("{} 的弹幕峰值 · 前 {} 段", opened.title.chars().take(18).collect::<String>(), count),
+        ))
+    }
+
+    fn tool_my_bilibili(
+        &self,
+        session: &Arc<Session>,
+        args: &serde_json::Value,
+    ) -> Result<AgentToolOutcome> {
+        let section = args
+            .get("section")
+            .and_then(|value| value.as_str())
+            .unwrap_or("history");
+        let limit = args
+            .get("limit")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(10)
+            .clamp(1, 30) as usize;
+        let folder_id = args
+            .get("folder_id")
+            .and_then(|value| value.as_i64())
+            .unwrap_or(0);
+        let offset = args
+            .get("offset")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        let (label, items) = match section {
+            "history" => {
+                let page = runtime().block_on(session.history(0, 0, ""))?;
+                let items: Vec<serde_json::Value> = page
+                    .items
+                    .into_iter()
+                    .take(limit)
+                    .map(|row| {
+                        serde_json::json!({
+                            "bvid": row.bvid,
+                            "title": clip(&row.title, 120),
+                            "up_name": row.author,
+                            "duration_s": row.duration,
+                            "progress_s": row.progress,
+                            "cid": row.cid,
+                        })
+                    })
+                    .collect();
+                ("观看历史".to_string(), items)
+            }
+            "watch_later" => {
+                let page = runtime().block_on(session.toview())?;
+                let items: Vec<serde_json::Value> = page
+                    .items
+                    .into_iter()
+                    .take(limit)
+                    .map(|row| {
+                        serde_json::json!({
+                            "bvid": row.bvid,
+                            "aid": row.aid,
+                            "title": clip(&row.title, 120),
+                            "up_name": row.owner,
+                            "duration_s": row.duration,
+                            "view": row.view,
+                        })
+                    })
+                    .collect();
+                ("稍后再看".to_string(), items)
+            }
+            "favorites" => {
+                if folder_id > 0 {
+                    let (rows, _) = runtime().block_on(session.fav_items(folder_id, 1))?;
+                    let items: Vec<serde_json::Value> = rows
+                        .into_iter()
+                        .take(limit)
+                        .map(|row| {
+                            serde_json::json!({
+                                "bvid": row.bvid,
+                                "title": clip(&row.title, 120),
+                                "up_name": row.owner,
+                                "duration_s": row.duration,
+                                "view": row.view,
+                            })
+                        })
+                        .collect();
+                    (format!("收藏夹 {folder_id}"), items)
+                } else {
+                    let folders = runtime().block_on(session.fav_folders())?;
+                    let items: Vec<serde_json::Value> = folders
+                        .into_iter()
+                        .take(limit)
+                        .map(|folder| {
+                            serde_json::json!({
+                                "folder_id": folder.id,
+                                "name": folder.name,
+                                "count": folder.count,
+                            })
+                        })
+                        .collect();
+                    ("收藏夹".to_string(), items)
+                }
+            }
+            "dynamic" => {
+                let page = runtime().block_on(session.dynamic_feed(offset, "all"))?;
+                let items: Vec<serde_json::Value> = page
+                    .items
+                    .into_iter()
+                    .take(limit)
+                    .map(|row| {
+                        serde_json::json!({
+                            "author": row.author_name,
+                            "author_mid": row.author_mid,
+                            "time": row.pub_time,
+                            "text": clip(&row.text, 220),
+                            "bvid": row.archive_bvid,
+                            "title": clip(&row.archive_title, 120),
+                            "likes": row.like_count,
+                            "comments": row.comment_count,
+                        })
+                    })
+                    .collect();
+                ("关注动态".to_string(), items)
+            }
+            "unread" => {
+                let unread = runtime().block_on(session.msg_unread())?;
+                let items = vec![serde_json::json!({
+                    "total": unread.total,
+                    "reply": unread.reply,
+                    "at": unread.at,
+                    "like": unread.like,
+                })];
+                ("未读消息".to_string(), items)
+            }
+            other => bail!("my_bilibili 不支持 section={other}"),
+        };
+        let count = items.len();
+        let output = serde_json::json!({
+            "section": section,
+            "label": label.clone(),
+            "count": count,
+            "items": items,
+        });
+        Ok(plain_tool_outcome(
+            output,
+            format!("{} · {} 条", label, count),
+        ))
+    }
+
+    fn tool_collect(
+        &self,
+        session: &Arc<Session>,
+        state: &mut AgentRunState,
+        args: &serde_json::Value,
+    ) -> Result<AgentToolOutcome> {
+        let action = args
+            .get("action")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if action.is_empty() {
+            bail!("collect 需要 action");
+        }
+        let mut bvid = args
+            .get("bvid")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if bvid.is_empty() {
+            if let Some(opened) = state.opened.as_ref() {
+                bvid = opened.bvid.clone();
+            }
+        }
+        let mut folder_id = args
+            .get("folder_id")
+            .and_then(|value| value.as_i64())
+            .unwrap_or(0);
+        let mut mid = args.get("mid").and_then(|value| value.as_i64()).unwrap_or(0);
+        let mut aid = 0i64;
+        if matches!(action.as_str(), "like" | "unlike" | "coin" | "favorite" | "unfavorite") {
+            if bvid.is_empty() {
+                bail!("{action} 需要 bvid 或当前打开的视频");
+            }
+            aid = match state.opened.as_ref() {
+                Some(opened) if opened.bvid == bvid => opened.aid,
+                _ => runtime().block_on(session.fish_meta(&bvid))?.aid,
+            };
+        }
+        if matches!(action.as_str(), "follow" | "unfollow") && mid <= 0 && !bvid.is_empty() {
+            mid = runtime().block_on(session.fish_meta(&bvid))?.up_mid as i64;
+        }
+        match action.as_str() {
+            "like" | "unlike" => {
+                runtime().block_on(session.like(&bvid, action == "like"))?;
+            }
+            "coin" => {
+                let multiply = args
+                    .get("multiply")
+                    .and_then(|value| value.as_i64())
+                    .unwrap_or(1)
+                    .clamp(1, 2);
+                let select_like = args
+                    .get("select_like")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false);
+                runtime().block_on(session.add_coin(&bvid, multiply, select_like))?;
+            }
+            "favorite" | "unfavorite" => {
+                if aid <= 0 {
+                    bail!("收藏需要有效的 aid");
+                }
+                if folder_id <= 0 {
+                    folder_id = runtime()
+                        .block_on(session.fav_folders())?
+                        .into_iter()
+                        .next()
+                        .map(|folder| folder.id)
+                        .ok_or_else(|| anyhow!("没有可用的收藏夹"))?;
+                }
+                let add: &[i64] = if action == "favorite" { &[folder_id] } else { &[] };
+                let del: &[i64] = if action == "favorite" { &[] } else { &[folder_id] };
+                runtime().block_on(session.fav_deal(aid, add, del))?;
+            }
+            "follow" | "unfollow" => {
+                if mid <= 0 {
+                    bail!("关注/取关需要 mid");
+                }
+                let act = if action == "follow" { 1 } else { 2 };
+                runtime().block_on(session.relation_modify(mid, act))?;
+            }
+            other => bail!("collect 不支持 action={other}"),
+        }
+        let summary = format!("已{}", match action.as_str() {
+            "like" => "点赞",
+            "unlike" => "取消点赞",
+            "coin" => "投币",
+            "favorite" => "收藏",
+            "unfavorite" => "取消收藏",
+            "follow" => "关注",
+            "unfollow" => "取关",
+            _ => "完成",
+        });
+        let output = serde_json::json!({
+            "accepted": true,
+            "action": action,
+            "bvid": bvid,
+            "aid": aid,
+            "mid": mid,
+            "folder_id": folder_id,
+        });
+        Ok(plain_tool_outcome(output, summary))
+    }
+
+    fn tool_compare_videos(
+        &self,
+        session: &Arc<Session>,
+        args: &serde_json::Value,
+    ) -> Result<AgentToolOutcome> {
+        let bvids = args
+            .get("bvids")
+            .and_then(|value| value.as_array())
+            .ok_or_else(|| anyhow!("compare_videos 需要 bvids"))?;
+        if bvids.len() < 2 || bvids.len() > 4 {
+            bail!("compare_videos 需要 2-4 个 bvid");
+        }
+        let mut items = Vec::new();
+        for bvid in bvids.iter().filter_map(|value| value.as_str()) {
+            let meta = runtime().block_on(session.fish_meta(bvid))?;
+            items.push(serde_json::json!({
+                "bvid": bvid,
+                "title": clip(&meta.title, 140),
+                "up_name": meta.up_name,
+                "duration_s": meta.duration_s,
+                "view": meta.view,
+                "pub_ts": meta.pub_ts,
+                "tname": meta.tname,
+                "desc": clip(&meta.desc, 220),
+            }));
+        }
+        let count = items.len();
+        let output = serde_json::json!({ "count": count, "items": items });
+        Ok(plain_tool_outcome(
+            output,
+            format!("对比 {} 个视频", count),
+        ))
     }
 
     fn enqueue_candidates(&self, videos: &[Candidate]) -> Result<()> {

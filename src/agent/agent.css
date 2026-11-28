@@ -1,8 +1,8 @@
-/* Standalone Agent debugging window. This file is only imported by
-   src/agent/main.tsx, so none of it ships in the normal renderer bundle. */
+/* Standalone Agent window. Only the flat conversation column ships here:
+   one titlebar, one transcript, one composer. No helper copy, no cards. */
 
 .agent-dev-app {
-  -webkit-app-region: drag;
+  -webkit-app-region: no-drag;
   color: var(--text);
 }
 
@@ -13,101 +13,293 @@
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  padding: 12px 24px 0;
+  padding: 0 30px;
+  -webkit-app-region: no-drag;
 }
 
 .agent-dev-titlebar {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   flex: none;
-  height: 42px;
-  padding: 0 0 0 4px;
-}
-
-.agent-dev-brand {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  color: var(--text);
-}
-
-.agent-dev-brand-suffix {
-  color: var(--text-dim);
-  font-weight: 500;
+  height: 56px;
+  -webkit-app-region: no-drag;
 }
 
 .agent-dev-dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
+  flex: none;
   border-radius: 50%;
+  background: var(--text-faint);
+  transition: background 0.2s var(--ease), box-shadow 0.2s var(--ease);
+}
+.agent-dev-dot.running {
   background: var(--accent);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 14%, transparent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 13%, transparent);
+  animation: agent-pulse 1.7s var(--ease) infinite;
+}
+.agent-dev-dot.waiting { background: var(--warning); }
+.agent-dev-dot.live { background: var(--success); }
+
+.agent-dev-brand {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-dim);
 }
 
-.agent-dev-titlebar .window-controls {
-  margin-left: auto;
-  -webkit-app-region: no-drag;
-}
-
-.agent-dev-actions {
+.agent-dev-controls {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 8px;
-  flex: none;
-  width: 100%;
-  padding-bottom: 8px;
+  gap: 2px;
+  margin-left: auto;
 }
 
-.agent-dev-actions .btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.agent-dev-actions .window-controls { margin-left: 9px; }
-
-.agent-dev-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 4px 4px 28px;
-  overscroll-behavior: contain;
+.agent-dev-icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-faint);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
   -webkit-app-region: no-drag;
 }
+.agent-dev-icon:hover { background: var(--surface-2); color: var(--text); }
+.agent-dev-icon:disabled { opacity: 0.35; cursor: default; }
+.agent-dev-icon.close:hover { background: #d64545; color: #fff; }
 
-.agent-dev-body .agent-page {
+.agent-dev-main {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.agent-dev-thread {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 760px;
+  min-height: 0;
+  -webkit-app-region: no-drag;
+}
+.agent-dev-thread .agent-chat.full {
+  flex: 1;
+  min-height: 0;
   height: 100%;
-  min-height: 0;
+  margin: 0;
 }
-
-.agent-dev-body .agent-thread {
+.agent-dev-thread .agent-thread {
+  flex: 1;
+  min-height: 0;
   max-height: none;
-  min-height: 0;
+  padding: 6px 0 18px;
 }
-
-.agent-dev-empty {
-  padding: 48px 20px;
-  color: var(--text-faint);
-  font-size: 12.5px;
-  text-align: center;
+.agent-dev-thread .agent-waiting {
+  justify-content: center;
+  min-height: 30px;
+  border: 0;
 }
-
-.agent-dev-empty code {
-  padding: 2px 6px;
+.agent-dev-thread .agent-waiting-text,
+.agent-dev-thread .agent-cursor,
+.agent-dev-thread .agent-prompts,
+.agent-dev-thread .agent-badge,
+.agent-dev-thread .agent-meta,
+.agent-dev-thread .agent-timing,
+.agent-dev-thread .agent-usage,
+.agent-dev-thread .agent-tail,
+.agent-dev-thread .agent-chevron,
+.agent-dev-thread .agent-head {
+  display: none;
+}
+.agent-dev-thread .agent-card.agent-step {
+  border-bottom: 0;
+}
+/* Reasoning rows are debug detail. The standalone conversation keeps the
+   answer and the tool evidence, not the model's private working notes. */
+.agent-dev-thread .agent-card.thinking { display: none; }
+.agent-dev-thread .agent-card-head {
+  min-height: 30px;
+  padding: 0 2px;
   border-radius: 6px;
-  background: var(--surface-3);
-  color: var(--text-dim);
-  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
 }
+.agent-dev-thread .agent-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-faint);
+}
+.agent-dev-thread .agent-preview {
+  font-size: 12px;
+  color: var(--text-faint);
+}
+.agent-dev-thread .agent-card-body,
+.agent-dev-thread .agent-thinking-body,
+.agent-dev-thread .agent-tool-body {
+  padding-left: 15px;
+}
+.agent-dev-thread .agent-rich {
+  font-size: 13.5px;
+  line-height: 1.75;
+}
+.agent-dev-thread .agent-chat-msg {
+  padding: 5px 0;
+}
+.agent-dev-thread .agent-chat-bubble {
+  max-width: 86%;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: transparent;
+  font-size: 13px;
+  line-height: 1.7;
+}
+.agent-dev-thread .agent-chat-msg.user .agent-chat-bubble {
+  background: var(--surface-2);
+  color: var(--text);
+  border-radius: 14px;
+}
+.agent-dev-thread .agent-chat-msg.assistant .agent-chat-bubble {
+  padding-left: 0;
+  padding-right: 0;
+  border-radius: 0;
+}
+.agent-dev-thread .agent-chat-msg.assistant .agent-chat-bubble .agent-rich {
+  color: var(--text);
+  font-size: 13.5px;
+}
+.agent-dev-thread .agent-card.reply {
+  border-top: 0;
+}
+.agent-dev-thread .agent-reply-body {
+  padding: 0 2px 8px 15px;
+}
+
+.agent-dev-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 100%;
+}
+.agent-dev-loading i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--text-faint);
+  animation: loading-dot 1.1s ease-in-out infinite;
+}
+.agent-dev-loading i:nth-child(2) { animation-delay: 0.14s; }
+.agent-dev-loading i:nth-child(3) { animation-delay: 0.28s; }
+
+.agent-dev-error {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px auto 0;
+  max-width: 760px;
+  padding: 10px 12px;
+  border-left: 2px solid var(--danger);
+  color: var(--text-dim);
+  font-size: 12px;
+  line-height: 1.6;
+  -webkit-app-region: no-drag;
+}
+.agent-dev-error span {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+.agent-dev-composer {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  gap: 7px;
+  flex: none;
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto 22px;
+  padding: 7px 8px 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--card) 72%, transparent);
+  -webkit-app-region: no-drag;
+}
+.agent-dev-composer:focus-within { border-color: var(--line-strong); }
+.agent-dev-input {
+  flex: 1;
+  min-height: 28px;
+  max-height: 148px;
+  padding: 5px 2px;
+  border: 0;
+  outline: 0;
+  resize: none;
+  overflow-y: auto;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+.agent-dev-input::-webkit-scrollbar { display: none; }
+.agent-dev-send {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-ink);
+  cursor: pointer;
+}
+.agent-dev-send:disabled { background: var(--surface-3); color: var(--text-faint); cursor: default; }
+.agent-dev-send:not(:disabled):hover { filter: brightness(1.05); }
+.composer-plus { width: 30px; height: 34px; flex: none; }
+
+.agent-dev-menu {
+  position: absolute;
+  left: 8px;
+  bottom: 58px;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 142px;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--card);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.18);
+  -webkit-app-region: no-drag;
+}
+.agent-dev-menu button {
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.agent-dev-menu button:hover { background: var(--surface-2); color: var(--text); }
 
 @media (max-width: 760px) {
-  .agent-dev-shell { padding: 10px 16px 0; }
-  .agent-dev-actions { width: 100%; justify-content: flex-start; }
-  .agent-dev-actions .window-controls { margin-left: auto; }
+  .agent-dev-shell { padding: 0 16px; }
+  .agent-dev-composer { margin-bottom: 16px; }
 }

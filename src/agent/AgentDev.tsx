@@ -1,8 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { call } from '../api';
-import { AgentPanel } from './AgentPanel';
-import { ErrorBox, Spinner } from '../components/Common';
-import { IconClose, IconMax, IconMin, IconRefresh } from '../components/Icons';
+import { AgentTrace } from '../components/AgentTrace';
+import { IconClose, IconMax, IconMin, IconRestore } from '../components/Icons';
 import { WindowResizeGrip } from '../components/WindowResizeGrip';
 import { useToast } from '../hooks';
 import { createDemoState } from './demo';
@@ -29,12 +28,38 @@ function stateError(value: any): string {
   return String(value.Error || '');
 }
 
+function SendIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 19V5" />
+      <path d="M6 11l6-6 6 6" />
+    </svg>
+  );
+}
+
+function PlusIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+      <path d="M12 5v14" />
+      <path d="M5 12h14" />
+    </svg>
+  );
+}
+
+function StopIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <rect x="6" y="6" width="12" height="12" rx="2" />
+    </svg>
+  );
+}
+
 /// Standalone Agent view used by `agent.html` and the `O11A1 Agent` shortcut.
 ///
-/// This is the same AgentPanel and AgentTrace the main Fish page renders. It
-/// talks to the running sidecar through the normal preload bridge, so a Vite
-/// edit hot-reloads the transcript without rebuilding the renderer or packaging
-/// the app.
+/// The window is intentionally a single flat conversation column: no page
+/// chrome, no helper copy, no empty-state instructions. The titlebar drag is
+/// forwarded to the main process instead of using a native app region, which
+/// is what previously swallowed the window buttons.
 export default function AgentDev() {
   const { toast, show } = useToast();
   const demoMode = new URLSearchParams(window.location.search).has('demo');
@@ -46,7 +71,9 @@ export default function AgentDev() {
   const [maximized, setMaximized] = useState(false);
   const [chatText, setChatText] = useState('');
   const [sending, setSending] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const themeApplied = useRef(false);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
 
   const load = useCallback(async (quiet = false) => {
     if (demoMode) {
@@ -128,6 +155,20 @@ export default function AgentDev() {
     return () => clearInterval(timer);
   }, [load, state?.snapshot?.state]);
 
+  useEffect(() => {
+    const node = inputRef.current;
+    if (!node) return;
+    node.style.height = '0px';
+    node.style.height = `${Math.min(node.scrollHeight, 148)}px`;
+  }, [chatText]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const close = () => setMenuOpen(false);
+    window.addEventListener('pointerdown', close);
+    return () => window.removeEventListener('pointerdown', close);
+  }, [menuOpen]);
+
   const snapshot = state?.snapshot;
   const agent = (snapshot?.agent || null) as FishAgent | null;
   const name = stateLabel(snapshot?.state);
@@ -136,10 +177,11 @@ export default function AgentDev() {
   const agentWaiting = Boolean(snapshot?.agent_waiting);
   const agentBusy = Boolean(snapshot?.chat_busy || agent?.state === 'running');
   const errorText = stateError(snapshot?.state) || (agent?.state === 'error' ? agent?.note || '' : '');
+  const status = agentBusy ? 'running' : agentWaiting ? 'waiting' : isLive ? 'live' : 'idle';
 
   const sendChat = async () => {
     const text = chatText.trim();
-    if (!text || sending) return;
+    if (!text || sending || agentBusy) return;
     setSending(true);
     try {
       await call('fish.agent.chat', { text });
@@ -171,95 +213,145 @@ export default function AgentDev() {
     }
   };
 
-  const next = async () => {
+  const shellPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    const target = event.target as Element | null;
+    if (!target) return;
+    if (target.closest('button, a, input, textarea, select, option, [role="button"], [contenteditable="true"], .agent-dev-thread, .agent-dev-composer')) return;
+    event.preventDefault();
+    window.o11a1?.window?.startDrag?.().catch?.(() => {});
+  };
+
+  const toggleMaximize = async () => {
     try {
-      await call('fish.agent.step');
-      await load(true);
-      show('已推进一步');
-    } catch (reason: any) {
-      show(reason?.message || String(reason), true);
+      setMaximized(await window.o11a1.window.maximize());
+    } catch {
+      /* window bridge unavailable in a plain browser preview */
     }
   };
 
   return (
     <>
-      <div className={`app agent-dev-app${maximized ? ' maximized' : ''}`}>
+      <div
+        className={`app agent-dev-app${maximized ? ' maximized' : ''}`}
+        onPointerDown={shellPointerDown}
+      >
         <div className="agent-dev-shell">
           <header className="agent-dev-titlebar">
-            <span className="agent-dev-brand">
-              <span className="agent-dev-dot" aria-hidden="true" />
-              O11A1 <span className="agent-dev-brand-suffix">Agent</span>
-            </span>
-            <div className="window-controls no-drag">
-              <button className="icon-btn" title="最小化" onClick={() => window.o11a1.window.minimize()}>
+            <span className={`agent-dev-dot ${status}`} aria-hidden="true" />
+            <span className="agent-dev-brand">Agent</span>
+            <div className="agent-dev-controls">
+              <button
+                type="button"
+                className="agent-dev-icon"
+                title="新对话"
+                onClick={resetChat}
+                disabled={agentBusy}
+              >
+                <PlusIcon />
+              </button>
+              <button type="button" className="agent-dev-icon" title="最小化" onClick={() => window.o11a1.window.minimize()}>
                 <IconMin />
               </button>
               <button
-                className="icon-btn"
+                type="button"
+                className="agent-dev-icon"
                 title={maximized ? '还原' : '最大化'}
-                onClick={async () => setMaximized(await window.o11a1.window.maximize())}
+                onClick={toggleMaximize}
               >
-                <IconMax />
+                {maximized ? <IconRestore /> : <IconMax />}
               </button>
-              <button className="icon-btn close" title="关闭" onClick={() => window.o11a1.window.close()}>
+              <button type="button" className="agent-dev-icon close" title="关闭" onClick={() => window.o11a1.window.close()}>
                 <IconClose />
               </button>
             </div>
           </header>
 
-          <div className="agent-dev-actions no-drag">
-            <button className="btn sm" onClick={() => load()} disabled={loading}>
-              <IconRefresh size={13} />
-              刷新
-            </button>
-            <button className="btn sm" disabled={agentBusy || !agent?.steps?.length} onClick={resetChat}>
-              新对话
-            </button>
-            <button
-              className="btn sm primary"
-              disabled={demoMode || (isLive && !agentWaiting)}
-              onClick={next}
-              title={demoMode ? '演示数据不连接引擎' : isLive && !agentWaiting ? '当前这一轮还在运行' : '执行下一次 DeepSeek 请求'}
-            >
-              下一步
-            </button>
-          </div>
-
-          <div className="agent-dev-body">
-            {loading && !state ? <Spinner label="读取 Agent…" /> : error ? (
-              <ErrorBox error={error} onRetry={() => load()} />
-            ) : state ? (
-              <AgentPanel
-                agent={agent}
-                errorText={errorText}
-                parked={agentWaiting}
-                onCopyError={() => navigator.clipboard.writeText(errorText).then(() => show('错误已复制')).catch(() => show('复制失败', true))}
-              >
-                <div className="agent-composer">
-                  <textarea
-                    className="agent-composer-input"
-                    value={chatText}
-                    rows={2}
-                    placeholder={agentBusy ? 'Agent 正在回复…' : '跟 Agent 说你想看什么…（Enter 发送，Shift+Enter 换行）'}
-                    onChange={(event) => setChatText(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key !== 'Enter' || event.shiftKey) return;
-                      if (event.nativeEvent.isComposing) return;
-                      event.preventDefault();
-                      if (!agentBusy) void sendChat();
-                    }}
-                  />
-                  {agentBusy ? (
-                    <button className="btn sm" onClick={cancelChat}>停止</button>
-                  ) : (
-                    <button className="btn sm primary" disabled={!chatText.trim() || sending} onClick={sendChat}>发送</button>
-                  )}
+          <main className="agent-dev-main">
+            <div className="agent-dev-thread">
+              {loading && !state ? (
+                <div className="agent-dev-loading" role="status" aria-label="loading"><i /><i /><i /></div>
+              ) : error ? (
+                <div className="agent-dev-error">
+                  <span>{error}</span>
+                  <button type="button" className="agent-dev-icon" title="重试" onClick={() => load()}><PlusIcon /></button>
                 </div>
-              </AgentPanel>
+              ) : state ? (
+                <>
+                  <AgentTrace key={`agent-${demoMode ? 'demo' : 'live'}`} agent={agent} full parked={agentWaiting} />
+                  {errorText ? (
+                    <div className="agent-dev-error">
+                      <span>{errorText}</span>
+                      <button type="button" className="agent-dev-icon" title="复制" onClick={() => navigator.clipboard.writeText(errorText).then(() => show('已复制')).catch(() => show('复制失败', true))}>⧉</button>
+                    </div>
+                  ) : null}
+                </>
+              ) : null}
+            </div>
+          </main>
+
+          <footer className="agent-dev-composer">
+            <button
+              type="button"
+              className="agent-dev-icon composer-plus"
+              title="功能"
+              aria-expanded={menuOpen}
+              onClick={(event) => { event.stopPropagation(); setMenuOpen((open) => !open); }}
+            >
+              <PlusIcon />
+            </button>
+            {menuOpen ? (
+              <div className="agent-dev-menu" role="menu" onPointerDown={(event) => event.stopPropagation()}>
+                {[
+                  ['今日推荐', '从首页推荐里挑 3 个值得看的视频，各给一句话理由。'],
+                  ['全站排行', '看看全站排行榜，挑 3 个值得看的视频。'],
+                  ['热门直播', '列出当前热门直播，按人气排序。'],
+                  ['今日番剧', '看看今天更新的番剧，挑 3 部值得看的。'],
+                  ['稍后再看', '看看我的稍后再看，按值得看的顺序排列。'],
+                  ['我的动态', '看看我关注的人最近发了什么。'],
+                ].map(([label, prompt]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    role="menuitem"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setMenuOpen(false);
+                      if (agentBusy) return;
+                      setChatText(prompt);
+                      window.setTimeout(() => inputRef.current?.focus(), 0);
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            <textarea
+              ref={inputRef}
+              className="agent-dev-input"
+              rows={1}
+              value={chatText}
+              onChange={(event) => setChatText(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter' || event.shiftKey) return;
+                if (event.nativeEvent.isComposing) return;
+                event.preventDefault();
+                if (!agentBusy) void sendChat();
+              }}
+              onPointerDown={(event) => event.stopPropagation()}
+              spellCheck={false}
+            />
+            {agentBusy ? (
+              <button type="button" className="agent-dev-send" title="停止" onClick={cancelChat}>
+                <StopIcon />
+              </button>
             ) : (
-              <div className="agent-dev-empty">未连接到引擎，请稍后重试。</div>
+              <button type="button" className="agent-dev-send" title="发送" disabled={!chatText.trim() || sending} onClick={sendChat}>
+                <SendIcon />
+              </button>
             )}
-          </div>
+          </footer>
         </div>
 
         {toast ? <div className={`toast ${toast.error ? 'error' : ''}`}>{toast.text}</div> : null}

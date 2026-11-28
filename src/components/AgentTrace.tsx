@@ -506,7 +506,10 @@ function AgentStepRow({ step, index }: { step: FishAgentStep; index: number }) {
   const [open, setOpen] = useState(autoOpen);
 
   useEffect(() => {
-    if (autoOpen) setOpen(true);
+    // A live row opens while it runs; when it settles it folds back into the
+    // compact transcript. A row the owner opened manually has `autoOpen`
+    // false, so this never fights an explicit toggle.
+    setOpen(autoOpen);
   }, [autoOpen]);
 
   if (error) {

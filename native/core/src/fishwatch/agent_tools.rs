@@ -52,6 +52,66 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
             description: "给出这个视频的最终评分、结论和依据。",
             timeout_s: 10,
         },
+        AgentToolSpec {
+            name: "search_videos",
+            label: "搜索视频",
+            description: "按关键词搜索 B 站视频。",
+            timeout_s: 60,
+        },
+        AgentToolSpec {
+            name: "search_users",
+            label: "搜索 UP",
+            description: "按关键词搜索 UP 主。",
+            timeout_s: 60,
+        },
+        AgentToolSpec {
+            name: "browse",
+            label: "发现",
+            description: "排行榜、分区、直播、热搜、番剧。",
+            timeout_s: 60,
+        },
+        AgentToolSpec {
+            name: "open_up",
+            label: "UP 主页",
+            description: "UP 资料、粉丝数、最近投稿。",
+            timeout_s: 90,
+        },
+        AgentToolSpec {
+            name: "related_videos",
+            label: "相关推荐",
+            description: "取一个视频的相关推荐。",
+            timeout_s: 60,
+        },
+        AgentToolSpec {
+            name: "search_in_video",
+            label: "视频内搜索",
+            description: "在字幕、弹幕、评论里搜关键词。",
+            timeout_s: 60,
+        },
+        AgentToolSpec {
+            name: "video_peaks",
+            label: "高能时刻",
+            description: "按弹幕密度找视频高潮。",
+            timeout_s: 60,
+        },
+        AgentToolSpec {
+            name: "my_bilibili",
+            label: "我的 B 站",
+            description: "历史、稍后再看、收藏夹、动态、未读。",
+            timeout_s: 60,
+        },
+        AgentToolSpec {
+            name: "collect",
+            label: "互动",
+            description: "点赞、投币、收藏、关注；需用户明确要求。",
+            timeout_s: 30,
+        },
+        AgentToolSpec {
+            name: "compare_videos",
+            label: "对比视频",
+            description: "对比 2-4 个视频的基本信息。",
+            timeout_s: 90,
+        },
     ]
 }
 
@@ -61,6 +121,16 @@ pub fn tool_label(name: &str) -> &'static str {
         "open_video" => "视频与评论",
         "watch_clip" => "分段切片",
         "rate_video" => "点评打分",
+        "search_videos" => "搜索视频",
+        "search_users" => "搜索 UP",
+        "browse" => "发现",
+        "open_up" => "UP 主页",
+        "related_videos" => "相关推荐",
+        "search_in_video" => "视频内搜索",
+        "video_peaks" => "高能时刻",
+        "my_bilibili" => "我的 B 站",
+        "collect" => "互动",
+        "compare_videos" => "对比视频",
         _ => "工具",
     }
 }
@@ -230,20 +300,218 @@ pub fn chat_tool_definitions() -> serde_json::Value {
             }
         }
     }
+    if let Some(items) = tools.as_array_mut() {
+        if let Some(extra) = extra_chat_tools().as_array() {
+            items.extend(extra.iter().cloned());
+        }
+    }
     tools
+}
+
+/// Read-only discovery, inner-video search and explicit account actions.
+/// Appended only to the conversational schema: the legacy 养鱼 watch loop keeps
+/// its fixed four-step surface.
+fn extra_chat_tools() -> serde_json::Value {
+    serde_json::json!([
+        {
+            "type": "function",
+            "function": {
+                "name": "search_videos",
+                "description": "按关键词搜索 B 站视频。用户问某个主题、想看某类内容、找一个视频时先用它。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "keyword": { "type": "string", "description": "搜索词。" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 20 },
+                        "order": {
+                            "type": "string",
+                            "enum": ["totalrank", "click", "pubdate", "dm", "stow"],
+                            "description": "综合 / 播放 / 最新 / 弹幕 / 收藏，默认综合。"
+                        }
+                    },
+                    "required": ["keyword"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "search_users",
+                "description": "按关键词搜索 UP 主，返回 mid、昵称、粉丝数、简介。找到 mid 后可以调用 open_up。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "keyword": { "type": "string" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 20 }
+                    },
+                    "required": ["keyword"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "browse",
+                "description": "浏览 B 站公开榜单和栏目：全站/分区排行、分区最新、热门直播、热搜、番剧时间表、番剧索引。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "source": {
+                            "type": "string",
+                            "enum": ["ranking", "region", "live", "hot_search", "pgc_timeline", "pgc_index"]
+                        },
+                        "rid": { "type": "integer", "description": "排行榜/分区 id，0 为全站。" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 30 },
+                        "page": { "type": "integer", "minimum": 1 },
+                        "season_type": { "type": "integer", "description": "番剧索引类型，默认 1。" }
+                    },
+                    "required": ["source"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "open_up",
+                "description": "打开一个 UP 主的主页：资料、粉丝数、最近投稿、是否已关注。mid 或 keyword 二选一，也可以从当前打开视频的 UP 取。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "mid": { "type": "integer" },
+                        "keyword": { "type": "string" },
+                        "bvid": { "type": "string", "description": "用这个视频的 UP 主；省略时用当前打开的视频。" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 20 }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "related_videos",
+                "description": "取一个视频的相关推荐。用户说“还有类似的吗”时用。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "bvid": { "type": "string", "description": "省略时用当前打开的视频。" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 20 }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "search_in_video",
+                "description": "在当前视频的字幕、弹幕、评论里搜关键词，返回命中的时间点或评论。用于“有没有提到 X”“哪一段讲了 X”。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string" },
+                        "scope": { "type": "string", "enum": ["all", "subtitle", "danmaku", "comment"], "description": "默认 all。" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 30 }
+                    },
+                    "required": ["query"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "video_peaks",
+                "description": "统计当前视频弹幕密度最高的时间段，返回前几个高能时刻和代表弹幕。用于找高潮、名场面、观众反应最集中的地方。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "window_s": { "type": "integer", "minimum": 10, "maximum": 120, "description": "统计窗口，默认 30 秒。" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 10 }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "my_bilibili",
+                "description": "读取当前账号的 B 站数据：观看历史、稍后再看、收藏夹、关注动态、未读消息。folder_id 只在 favorites 时使用。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "section": { "type": "string", "enum": ["history", "watch_later", "favorites", "dynamic", "unread"] },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 30 },
+                        "folder_id": { "type": "integer" },
+                        "offset": { "type": "string" }
+                    },
+                    "required": ["section"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "collect",
+                "description": "对视频或 UP 执行明确要求的互动：点赞/取消点赞、投币、收藏/取消收藏、关注/取关。只有用户明确要求时才调用，不要主动做。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": { "type": "string", "enum": ["like", "unlike", "coin", "favorite", "unfavorite", "follow", "unfollow"] },
+                        "bvid": { "type": "string", "description": "省略时用当前打开的视频。" },
+                        "mid": { "type": "integer", "description": "关注/取关的 UP mid。" },
+                        "folder_id": { "type": "integer", "description": "收藏夹 id；省略时用默认收藏夹。" },
+                        "multiply": { "type": "integer", "minimum": 1, "maximum": 2, "description": "投币数，默认 1。" },
+                        "select_like": { "type": "boolean", "description": "投币时同时点赞，默认 false。" }
+                    },
+                    "required": ["action"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "compare_videos",
+                "description": "一次对比 2-4 个视频的基本信息、播放量、时长、分区和简介，用于帮用户选一个。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "bvids": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "minItems": 2,
+                            "maxItems": 4
+                        }
+                    },
+                    "required": ["bvids"]
+                }
+            }
+        }
+    ])
 }
 
 /// The conversational Agent prompt. Short on purpose: the owner speaks to the
 /// model directly, so the prompt explains the tools and the truthfulness rule
 /// and leaves the workflow to the user.
-pub const CHAT_SYSTEM_PROMPT: &str = "你是 O11A1 的视频助手，和用户直接聊天。\n\n\
-用户让你看什么、查什么，你就用工具去做；用户没让你做的事不要主动做。\n\n\
+pub const CHAT_SYSTEM_PROMPT: &str = "你是 O11A1 的 Bilibili Agent，和用户直接聊天。\n\n\
+用户让你看什么、查什么、做什么，就用工具完成；用户没让你做的不要主动做。\n\n\
 工具：\n\
-- list_videos：看首页推荐，拿一批候选视频。\n\
-- open_video：打开一个视频（BV 号），读标题、简介、评论、字幕和弹幕。\n\
-- watch_clip：看某一段的画面、字幕和弹幕，一次 5-120 秒，可以分多次看。\n\
-- rate_video：可选；用户要评分时，给一张评分卡。\n\n\
-回答简短、直接，像聊天。只依据工具返回的材料；不确定就说不确定，不要编造。";
+- search_videos / search_users：按关键词找视频或 UP 主。\n\
+- browse：全站/分区排行、分区最新、热门直播、热搜、番剧时间表/索引。\n\
+- list_videos：首页推荐。\n\
+- open_video：打开视频，读标题、UP、简介、评论、字幕和弹幕。\n\
+- watch_clip：看某一段的画面、字幕和弹幕（5-120 秒）。\n\
+- search_in_video：在当前视频的字幕、弹幕、评论里搜关键词和时间点。\n\
+- video_peaks：找弹幕密度最高的高能时刻。\n\
+- open_up / related_videos / compare_videos：UP 主页、相关推荐、多个视频对比。\n\
+- my_bilibili：观看历史、稍后再看、收藏夹、关注动态、未读消息。\n\
+- collect：点赞、投币、收藏、关注；只在用户明确要求时调用。\n\
+- rate_video：用户要评分时给一张评分卡。\n\n\
+规则：\n\
+- 只依据工具返回的材料回答，不编造数据、剧情或评论。\n\
+- 给出 BVID、UP 名、时间点或链接，让用户能核对。\n\
+- 只有用户明确说要点赞/投币/收藏/关注时才调用 collect，不要替用户做决定。\n\
+- 回答简短、直接，像聊天；需要展开时再用列表。";
 
 /// The stable system prompt. The owner's instruction is appended by `fish.rs`,
 /// so the transcript can show exactly what was sent.
@@ -607,4 +875,44 @@ fn clip(text: &str, max: usize) -> String {
         out.push(ch);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(value: &serde_json::Value) -> Vec<String> {
+        value
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|tool| tool.get("function")?.get("name")?.as_str())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn chat_schema_adds_discovery_without_widening_the_watch_loop() {
+        let chat = names(&chat_tool_definitions());
+        let watch = names(&tool_definitions());
+        for name in [
+            "search_videos",
+            "search_users",
+            "browse",
+            "open_up",
+            "related_videos",
+            "search_in_video",
+            "video_peaks",
+            "my_bilibili",
+            "collect",
+            "compare_videos",
+        ] {
+            assert!(chat.iter().any(|item| item == name), "chat schema misses {name}");
+            assert!(!watch.iter().any(|item| item == name), "watch schema gained {name}");
+        }
+        assert_eq!(tool_label("video_peaks"), "高能时刻");
+    }
 }

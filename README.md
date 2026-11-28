@@ -70,7 +70,7 @@ npm start
 npm run agent:dev
 ```
 
-它会让 Vite 只加载 `agent.html`，Electron 仍然带 preload 和真实 engine，所以 `fish.state` / `fish.agent.step` 都是真实数据；改 `src/agent/AgentPanel.tsx`、`src/components/AgentTrace.tsx` 会热更新，不需要重编 renderer 或重新打包。主界面的 Agent tab 也复用同一个 `AgentPanel`。
+它会让 Vite 只加载 `agent.html`，Electron 仍然带 preload 和真实 engine，所以 `fish.state` / `fish.agent.step` 都是真实数据；改 `src/agent/AgentDev.tsx`、`src/components/AgentTrace.tsx` 会热更新，不需要重编 renderer 或重新打包。主界面的 Agent tab 也复用同一个 `AgentTrace`。独立 Agent 窗口现在是极简单列：标题栏用自定义 pointerdown 拖动，不设 native app-region，关闭 / 最小化 / 最大化可用；没有提示文案和空状态说明，思考行默认不显示，对话列最宽 760px 居中。
 
 只想调 UI、不想等 Agent 跑一轮时用：
 
