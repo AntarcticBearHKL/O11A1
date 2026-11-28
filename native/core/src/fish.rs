@@ -2934,6 +2934,13 @@ impl FishEngine {
             if self.stale_or_cancelled(generation) {
                 bail!("已取消");
             }
+            // Single-step chat: park before every model turn so the owner can
+            // inspect the transcript and the tool results first. The first
+            // click of Next runs the first request, later clicks continue the
+            // loop after each tool batch.
+            if !self.wait_for_agent_step(generation) {
+                bail!("已取消");
+            }
             self.progress_note(format!("Agent 第 {} 轮思考…", turn + 1));
             self.agent_with(|agent| {
                 agent.note = format!("第 {} 轮 · 正在思考…", turn + 1);

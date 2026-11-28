@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { call } from '../api';
 import { AgentTrace } from '../components/AgentTrace';
-import { IconClose, IconMax, IconMin, IconRestore } from '../components/Icons';
+import { IconClose, IconList, IconMax, IconMin, IconRestore } from '../components/Icons';
 import { WindowResizeGrip } from '../components/WindowResizeGrip';
 import { useToast } from '../hooks';
 import { createDemoState } from './demo';
@@ -72,6 +72,10 @@ export default function AgentDev() {
   const [chatText, setChatText] = useState('');
   const [sending, setSending] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [info, setInfo] = useState<any>(null);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [debugStep, setDebugStep] = useState(false);
+  const [stepping, setStepping] = useState(false);
   const themeApplied = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -99,6 +103,15 @@ export default function AgentDev() {
       if (!quiet) setLoading(false);
     }
   }, []);
+
+  const loadInfo = useCallback(async () => {
+    if (demoMode) return;
+    try {
+      setInfo(await call('fish.agent.info'));
+    } catch {
+      /* engine may still be booting; the next load retries */
+    }
+  }, [demoMode]);
 
   useEffect(() => {
     let alive = true;
@@ -140,14 +153,17 @@ export default function AgentDev() {
       } catch {
         /* No preload bridge (plain browser preview); fall through to load. */
       }
-      if (alive) load();
+      if (alive) {
+        load();
+        loadInfo();
+      }
     };
     boot();
     return () => {
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [demoMode, load]);
+  }, [demoMode, load, loadInfo]);
 
   useEffect(() => {
     const running = state?.snapshot?.state === 'Running' || state?.snapshot?.state === 'Waiting';
@@ -178,19 +194,46 @@ export default function AgentDev() {
   const agentBusy = Boolean(snapshot?.chat_busy || agent?.state === 'running');
   const errorText = stateError(snapshot?.state) || (agent?.state === 'error' ? agent?.note || '' : '');
   const status = agentBusy ? 'running' : agentWaiting ? 'waiting' : isLive ? 'live' : 'idle';
+  const systemPrompt = String(agent?.system_prompt || info?.system_prompt || '');
+  const tools: any[] = Array.isArray(info?.tools) ? info.tools : [];
+  const schema: any[] = Array.isArray(info?.schema) ? info.schema : [];
+  const schemaFor = (name: string) => schema.find((item) => item?.function?.name === name)?.function;
 
   const sendChat = async () => {
     const text = chatText.trim();
     if (!text || sending || agentBusy) return;
     setSending(true);
     try {
-      await call('fish.agent.chat', { text });
+      await call('fish.agent.chat', { text, step: debugStep });
       setChatText('');
       await load(true);
     } catch (reason: any) {
       show(reason?.message || String(reason), true);
     } finally {
       setSending(false);
+    }
+  };
+
+  const nextStep = async () => {
+    if (stepping || !agentWaiting) return;
+    setStepping(true);
+    try {
+      await call('fish.agent.stepChat');
+      await load(true);
+    } catch (reason: any) {
+      show(reason?.message || String(reason), true);
+    } finally {
+      setStepping(false);
+    }
+  };
+
+  const toggleDebugStep = async (enabled: boolean) => {
+    setDebugStep(enabled);
+    try {
+      await call('fish.agent.debug', { enabled });
+      await load(true);
+    } catch (reason: any) {
+      show(reason?.message || String(reason), true);
     }
   };
 
@@ -217,7 +260,7 @@ export default function AgentDev() {
     if (event.button !== 0) return;
     const target = event.target as Element | null;
     if (!target) return;
-    if (target.closest('button, a, input, textarea, select, option, [role="button"], [contenteditable="true"], .agent-dev-thread, .agent-dev-composer')) return;
+    if (target.closest('button, a, input, textarea, select, option, [role="button"], [contenteditable="true"], .agent-dev-thread, .agent-dev-composer, .agent-dev-inspector')) return;
     event.preventDefault();
     window.o11a1?.window?.startDrag?.().catch?.(() => {});
   };
@@ -233,7 +276,7 @@ export default function AgentDev() {
   return (
     <>
       <div
-        className={`app agent-dev-app${maximized ? ' maximized' : ''}`}
+        className={`app agent-dev-app${maximized ? ' maximized' : ''}${inspectorOpen ? ' inspector-open' : ''}`}
         onPointerDown={shellPointerDown}
       >
         <div className="agent-dev-shell">
@@ -241,6 +284,25 @@ export default function AgentDev() {
             <span className={`agent-dev-dot ${status}`} aria-hidden="true" />
             <span className="agent-dev-brand">Agent</span>
             <div className="agent-dev-controls">
+              {debugStep || agentWaiting ? (
+                <button
+                  type="button"
+                  className="agent-dev-step"
+                  title="执行下一轮模型请求"
+                  onClick={nextStep}
+                  disabled={!agentWaiting || stepping}
+                >
+                  下一步
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className={`agent-dev-icon${inspectorOpen ? ' active' : ''}`}
+                title="检查器"
+                onClick={() => setInspectorOpen((open) => !open)}
+              >
+                <IconList />
+              </button>
               <button
                 type="button"
                 className="agent-dev-icon"
@@ -289,6 +351,57 @@ export default function AgentDev() {
               ) : null}
             </div>
           </main>
+
+          {inspectorOpen ? (
+            <aside className="agent-dev-inspector">
+              <div className="agent-dev-inspector-head">
+                <span>检查器</span>
+                <button type="button" className="agent-dev-icon" title="关闭检查器" onClick={() => setInspectorOpen(false)}>
+                  <IconClose size={13} />
+                </button>
+              </div>
+              <div className="agent-dev-debug">
+                <span>单步调试</span>
+                <button
+                  type="button"
+                  className={`agent-dev-switch${debugStep ? ' on' : ''}`}
+                  role="switch"
+                  aria-checked={debugStep}
+                  title="单步调试"
+                  onClick={() => toggleDebugStep(!debugStep)}
+                >
+                  <i />
+                </button>
+                <button type="button" className="agent-dev-step" onClick={nextStep} disabled={!agentWaiting || stepping}>
+                  下一步
+                </button>
+              </div>
+              <div className="agent-dev-inspector-scroll">
+                <section>
+                  <h4>系统提示词</h4>
+                  <pre className="agent-dev-prompt">{systemPrompt}</pre>
+                </section>
+                <section>
+                  <h4>工具 {tools.length}</h4>
+                  {tools.map((tool) => {
+                    const functionSchema = schemaFor(tool.name);
+                    return (
+                      <details className="agent-dev-tool" key={tool.name}>
+                        <summary>
+                          <span>{tool.label || tool.name}</span>
+                          <code>{tool.name}</code>
+                        </summary>
+                        <p>{tool.description}</p>
+                        {functionSchema ? (
+                          <pre>{JSON.stringify(functionSchema.parameters || {}, null, 2)}</pre>
+                        ) : null}
+                      </details>
+                    );
+                  })}
+                </section>
+              </div>
+            </aside>
+          ) : null}
 
           <footer className="agent-dev-composer">
             <button

@@ -1431,6 +1431,15 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
         }
         "fish.tools" => Ok(json!(o11a1::fishwatch::tool_catalog())),
         "fish.agent.tools" => Ok(json!(o11a1::fishwatch::agent_tools::tool_catalog())),
+        "fish.agent.info" => {
+            let settings = app.settings.lock().await;
+            Ok(json!({
+                "system_prompt": o11a1::fishwatch::agent_tools::CHAT_SYSTEM_PROMPT,
+                "tools": o11a1::fishwatch::agent_tools::tool_catalog(),
+                "schema": o11a1::fishwatch::agent_tools::chat_tool_definitions(),
+                "model": settings.fish_model,
+            }))
+        }
         "fish.agent.image" => {
             let engine = fish_engine(app).await?;
             let key = text(&params, "key");
@@ -1455,13 +1464,22 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             let approved = engine.approve_agent_step();
             Ok(json!({ "approved": approved, "snapshot": engine.snapshot() }))
         }
+        "fish.agent.stepChat" => {
+            let engine = fish_engine(app).await?;
+            let approved = engine.approve_agent_step();
+            Ok(json!({ "approved": approved, "snapshot": engine.snapshot() }))
+        }
         "fish.agent.chat" => {
             let engine = fish_engine(app).await?;
             let text = text(&params, "text");
             if text.trim().is_empty() {
                 return Err("消息不能为空".to_string());
             }
-            engine.set_agent_debug(false);
+            let step = params
+                .get("step")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            engine.set_agent_debug(step);
             engine
                 .chat(app.session().await?, text)
                 .map_err(|error| error.to_string())?;
