@@ -1691,8 +1691,8 @@ pub fn destroy_sidebar(events: &WindowEvents) {
     }
 }
 
-/// Whether a lane of the player's DPI width fits beside the player, either on
-/// the right or on the left of its work area.
+/// Whether a lane of the player's DPI width fits to the right of the player
+/// inside its work area. The lane never flips to the left.
 pub fn sidebar_has_room(owner: HWND) -> bool {
     unsafe {
         let mut client = RECT::default();
@@ -1719,12 +1719,13 @@ pub fn sidebar_has_room(owner: HWND) -> bool {
             return true;
         }
         let work = info.rcWork;
-        origin.x + width + lane <= work.right || origin.x - lane >= work.left
+        origin.x + width + lane <= work.right
     }
 }
 
-/// Keep the external lane beside the player: right when the work area has
-/// room, otherwise left, and clamped inside the monitor as a last resort.
+/// Keep the external lane on the player's right edge. It never flips to the
+/// left; when the right side no longer fits, the engine draws the lane inside
+/// the player instead.
 unsafe fn position_sidebar(owner: HWND, events: &WindowEvents) {
     let Some(sidebar) = events.sidebar_hwnd() else {
         return;
@@ -1762,20 +1763,10 @@ unsafe fn position_sidebar(owner: HWND, events: &WindowEvents) {
             bottom: 1080,
         }
     };
-    let right = origin.x + width;
-    let mut x = if right + lane <= work.right {
-        right
-    } else if origin.x - lane >= work.left {
-        origin.x - lane
-    } else {
-        (work.right - lane).max(work.left)
-    };
+    let x = origin.x + width;
     let mut y = origin.y;
     if y + height > work.bottom {
         y = (work.bottom - height).max(work.top);
-    }
-    if x < work.left {
-        x = work.left;
     }
     let after = if is_topmost(owner) {
         HWND_TOPMOST
