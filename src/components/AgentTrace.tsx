@@ -588,14 +588,15 @@ function AgentStepRow({ step, index }: { step: FishAgentStep; index: number }) {
   );
 }
 
-/// The exact prompt text, open by default so the full instructions stay
-/// visible, but the same foldable menu row as every other Agent section.
-function PromptBlock({ title, text }: { title: string; text: string }) {
+/// The exact prompt text in a foldable block. The standalone Agent opens it
+/// so the full instructions stay visible; the embedded panel keeps it folded.
+function PromptBlock({ title, text, defaultOpen = false }: { title: string; text: string; defaultOpen?: boolean }) {
   if (!text.trim()) return null;
   return (
     <AgentFold
       title={title}
       meta={`${text.length} 字符`}
+      defaultOpen={defaultOpen}
       className="agent-prompt-fold"
     >
       <div className="agent-prompt-text">{text}</div>
@@ -645,10 +646,16 @@ export function AgentTrace({
   agent,
   full = false,
   parked = false,
+  systemPrompt,
+  userPrompt,
+  promptsOpen = false,
 }: {
   agent: FishAgent | null;
   full?: boolean;
   parked?: boolean;
+  systemPrompt?: string;
+  userPrompt?: string;
+  promptsOpen?: boolean;
 }) {
   const threadRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -656,6 +663,8 @@ export function AgentTrace({
   const parkedAt = useRef(0);
 
   const steps = agent?.steps || [];
+  const systemText = agent?.system_prompt || systemPrompt || '';
+  const userText = agent?.user_prompt || userPrompt || '';
   const waiting = Boolean(agent && (agent.state === 'running' || agent.state === 'waiting'));
   // A cheap signature that changes when a row's state/detail moves, so the
   // tail keeps following even when several updates land in the same second.
@@ -691,10 +700,10 @@ export function AgentTrace({
 
   return (
     <div className={`agent-chat ${full ? 'full' : ''}`}>
-      {agent?.system_prompt || agent?.user_prompt ? (
+      {systemText || userText ? (
         <div className="agent-prompts">
-          <PromptBlock title="系统提示词" text={agent?.system_prompt || ''} />
-          <PromptBlock title="起始消息" text={agent?.user_prompt || ''} />
+          <PromptBlock title="系统提示词" text={systemText} defaultOpen={promptsOpen} />
+          <PromptBlock title="起始消息" text={userText} defaultOpen={promptsOpen} />
         </div>
       ) : null}
       <div

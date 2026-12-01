@@ -37,7 +37,7 @@ export function createDemoState(): FishState {
     cover: '',
     duration_s: 754,
     instruction: '看看这个视频值不值得看，重点看前五分钟。',
-    system_prompt: '你是一个看片 Agent。\n\n你需要先用 list_videos 选择候选，再 open_video 看视频信息，必要时 watch_clip 看片段，最后 rate_video 给出结论。\n\n输出要简洁，但证据必须可核对。',
+    system_prompt: '你是 O11A1 的 Bilibili Agent，和用户直接聊天。\n\n用户让你看什么、查什么、做什么，就完成；用户没让你做的不要主动做。\n\n规则：\n- 只依据实际获取到的材料回答，不编造数据、剧情或评论。\n- 给出 BVID、UP 名、时间点或链接，让用户能核对。\n- 只有用户明确要求点赞、投币、收藏或关注时，才执行对应操作，不要替用户做决定。\n- 用户要求评分时，按评分卡给出分数、看 / 不看、一句话结论和依据。\n- 回答简短、直接，像聊天；需要展开时再用列表。',
     user_prompt: '视频：BV1demo1\nUP主：测试UP\n指令：看看这个视频值不值得看，重点看前五分钟。',
     model: 'deepseek-flash',
     state: 'done',
