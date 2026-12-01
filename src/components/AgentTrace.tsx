@@ -540,9 +540,11 @@ function AgentStepRow({ step, index }: { step: FishAgentStep; index: number }) {
   const error = step.kind === 'error';
   const thought = String(step.thinking || (thinking ? step.detail : '') || '').trim();
   const errorText = step.thinking || step.detail || '未知错误';
-  // Errors and the live turn open themselves; completed history starts folded
-  // so the page reads as a menu.
-  const autoOpen = error || step.state === 'running' || step.state === 'failed' || step.state === 'error';
+  // Thinking is part of the transcript, not debug detail: open it by default
+  // so the reasoning between tool calls stays visible. Errors and live turns
+  // also open themselves; completed tool history starts folded so the page
+  // reads as a menu.
+  const autoOpen = thinking || error || step.state === 'running' || step.state === 'failed' || step.state === 'error';
   const [open, setOpen] = useState(autoOpen);
 
   useEffect(() => {
@@ -588,13 +590,15 @@ function AgentStepRow({ step, index }: { step: FishAgentStep; index: number }) {
         aria-expanded={open}
       >
         <span className={`agent-dot ${step.kind} ${step.state}`} />
-        <span className="agent-title">{step.title}</span>
+        <span className="agent-title">
+          {thinking ? '思考' : `工具调用：${step.tool || step.title}`}
+        </span>
         <span className={`agent-badge ${state.tone}`}>{state.label}</span>
         {thinking
           ? step.meta && step.meta !== state.label
             ? <span className="agent-meta">{step.meta}</span>
             : null
-          : <span className="agent-meta">{step.tool || step.id}</span>}
+          : <span className="agent-meta">{step.title || step.id}</span>}
         {!open ? (
           <span className="agent-preview">
             {thinking ? textOf(thought || '（这一轮没有文字）', 180) : step.detail}

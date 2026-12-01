@@ -183,9 +183,6 @@
 .agent-dev-thread .agent-card.agent-step {
   border-bottom: 0;
 }
-/* Reasoning rows are debug detail. The standalone conversation keeps the
-   answer and the tool evidence, not the model's private working notes. */
-.agent-dev-thread .agent-card.thinking { display: none; }
 .agent-dev-thread .agent-card-head {
   min-height: 30px;
   padding: 0 2px;
