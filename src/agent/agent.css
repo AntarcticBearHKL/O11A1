@@ -206,6 +206,28 @@
   font-size: 13.5px;
   line-height: 1.75;
 }
+.agent-dev-thread .agent-raw-output {
+  max-height: 360px;
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border-left: 2px solid var(--line);
+  border-radius: 0 8px 8px 0;
+  background: color-mix(in srgb, var(--surface-3) 42%, transparent);
+  color: var(--text-dim);
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 10.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+.agent-dev-thread .agent-raw-images {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
 .agent-dev-thread .agent-chat-msg {
   padding: 5px 0;
 }

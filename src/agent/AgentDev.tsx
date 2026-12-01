@@ -340,7 +340,7 @@ export default function AgentDev() {
                 </div>
               ) : state ? (
                 <>
-                  <AgentTrace key={`agent-${demoMode ? 'demo' : 'live'}`} agent={agent} full parked={agentWaiting} systemPrompt={systemPrompt} promptsOpen />
+                  <AgentTrace key={`agent-${demoMode ? 'demo' : 'live'}`} agent={agent} full parked={agentWaiting} systemPrompt={systemPrompt} promptsOpen rawTools />
                   {errorText ? (
                     <div className="agent-dev-error">
                       <span>{errorText}</span>

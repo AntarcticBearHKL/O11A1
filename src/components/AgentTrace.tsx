@@ -276,7 +276,40 @@ function RatePreview({ step }: { step: FishAgentStep }) {
 
 /// What a tool actually saw, painted inline instead of hiding it behind a JSON
 /// blob. This is the part the owner reads to audit the agent.
-function ToolPreview({ step, expanded }: { step: FishAgentStep; expanded: boolean }) {
+/// The raw tool response, pretty-printed just enough to scan. No cards, no
+/// per-tool layout: the exact JSON the model received.
+function RawToolResult({ step }: { step: FishAgentStep }) {
+  const text = String(step.output || '').trim();
+  let raw = text;
+  if (text) {
+    try {
+      raw = JSON.stringify(JSON.parse(text), null, 2);
+    } catch {
+      /* keep the original text */
+    }
+  }
+  return (
+    <div className="agent-tool-preview">
+      {raw ? (
+        <pre className="agent-raw-output">{raw}</pre>
+      ) : step.state === 'running' ? (
+        <div className="agent-tool-empty">等待工具返回…</div>
+      ) : (
+        <div className="agent-tool-empty">{step.detail || '工具没有返回内容'}</div>
+      )}
+      {step.images?.length ? (
+        <div className="agent-raw-images">
+          {step.images.map((image) => (
+            <AgentShot image={image} key={image.key} />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function ToolPreview({ step, expanded, raw = false }: { step: FishAgentStep; expanded: boolean; raw?: boolean }) {
+  if (raw) return <RawToolResult step={step} />;
   const data = parseJson(step.output);
 
   if (!data) {
@@ -534,17 +567,25 @@ function AgentReplyFold({ text, defaultOpen }: { text: string; defaultOpen: bool
 
 /// One thinking or tool row. Thinking is painted as prose; a tool shows its
 /// parsed result. Raw request/response JSON is never rendered.
-function AgentStepRow({ step, index }: { step: FishAgentStep; index: number }) {
+function AgentStepRow({
+  step,
+  index,
+  rawTools = false,
+}: {
+  step: FishAgentStep;
+  index: number;
+  rawTools?: boolean;
+}) {
   const state = STATE_LABEL[step.state] || STATE_LABEL.running;
   const thinking = step.kind === 'thinking';
   const error = step.kind === 'error';
   const thought = String(step.thinking || (thinking ? step.detail : '') || '').trim();
   const errorText = step.thinking || step.detail || '未知错误';
   // Thinking is part of the transcript, not debug detail: open it by default
-  // so the reasoning between tool calls stays visible. Errors and live turns
-  // also open themselves; completed tool history starts folded so the page
-  // reads as a menu.
-  const autoOpen = thinking || error || step.state === 'running' || step.state === 'failed' || step.state === 'error';
+  // so the reasoning between tool calls stays visible. In the standalone Agent
+  // the raw tool response is open too; completed rich previews (养鱼 panel)
+  // start folded so the page reads as a menu.
+  const autoOpen = thinking || rawTools || error || step.state === 'running' || step.state === 'failed' || step.state === 'error';
   const [open, setOpen] = useState(autoOpen);
 
   useEffect(() => {
@@ -619,7 +660,7 @@ function AgentStepRow({ step, index }: { step: FishAgentStep; index: number }) {
           </div>
         ) : (
           <>
-            <ToolPreview step={step} expanded />
+            <ToolPreview step={step} expanded raw={rawTools} />
             {step.tool !== 'rate_video' ? (
               <div className="agent-step-extra">
                 <AgentArgs step={step} />
@@ -693,6 +734,7 @@ export function AgentTrace({
   systemPrompt,
   userPrompt,
   promptsOpen = false,
+  rawTools = false,
 }: {
   agent: FishAgent | null;
   full?: boolean;
@@ -700,6 +742,7 @@ export function AgentTrace({
   systemPrompt?: string;
   userPrompt?: string;
   promptsOpen?: boolean;
+  rawTools?: boolean;
 }) {
   const threadRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -766,7 +809,7 @@ export function AgentTrace({
         {steps.map((step, index) => (
           step.kind === 'user' || step.kind === 'assistant'
             ? <ChatMessage key={step.id} step={step} index={index} defaultOpen={index === lastAssistant} />
-            : <AgentStepRow key={step.id} step={step} index={index} />
+            : <AgentStepRow key={step.id} step={step} index={index} rawTools={rawTools} />
         ))}
         {waiting ? (
           <div className="agent-waiting">
