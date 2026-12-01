@@ -489,6 +489,10 @@ export interface FishAgent {
   reply: FishAgentReply | null;
   tokens_in: number;
   tokens_out: number;
+  /// Input tokens served from the prompt cache.
+  tokens_cached: number;
+  /// Estimated DeepSeek official price in CNY for this transcript.
+  cost_cny: number;
   cost_ms: number;
   cost_bytes: number;
   cost_tokens: number;

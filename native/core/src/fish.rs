@@ -178,6 +178,39 @@ fn opencode_session(prefix: &str) -> String {
         SEQ.fetch_add(1, Ordering::Relaxed)
     )
 }
+
+/// DeepSeek V4.1 Flash's official peak window is Beijing time 09:00–12:00 and
+/// 14:00–18:00 on weekdays. Holidays are not modelled; the UI labels the price
+/// as an estimate.
+fn deepseek_is_peak(at: SystemTime) -> bool {
+    let secs = at
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let beijing = secs.saturating_add(8 * 3600);
+    let days = beijing / 86_400;
+    // 1970-01-01 was a Thursday; 0 = Sunday, 1 = Monday, ...
+    let weekday = (days + 4) % 7;
+    if weekday == 0 || weekday == 6 {
+        return false;
+    }
+    let hour = (beijing % 86_400) / 3_600;
+    (9..12).contains(&hour) || (14..18).contains(&hour)
+}
+
+/// Official DeepSeek V4.1 Flash CNY price for one request. Cache hit / miss
+/// prices differ between peak and off-peak; output is priced separately.
+fn deepseek_cost_cny(cached: u64, miss: u64, output: u64, peak: bool) -> f64 {
+    let (hit_price, miss_price, out_price) = if peak {
+        (0.04, 2.0, 8.0)
+    } else {
+        (0.02, 1.0, 4.0)
+    };
+    (cached as f64 * hit_price
+        + miss as f64 * miss_price
+        + output as f64 * out_price)
+        / 1_000_000.0
+}
 /// Bump when [`SCHEMA`] changes; stored in `kv('schema_version')`.
 const SCHEMA_VERSION: &str = "2";
 /// Front of a transcript that is always kept, in characters.
@@ -887,6 +920,8 @@ struct Asked {
     content: String,
     tokens_in: u64,
     tokens_out: u64,
+    tokens_cached: u64,
+    cost_cny: f64,
     /// The raw response body (pretty printed when it is valid JSON).
     response: String,
 }
@@ -898,6 +933,8 @@ struct AgentAsk {
     tool_calls: Vec<AgentToolCall>,
     tokens_in: u64,
     tokens_out: u64,
+    tokens_cached: u64,
+    cost_cny: f64,
     /// Pretty raw response for the transcript.
     response: String,
 }
@@ -2601,14 +2638,18 @@ impl FishEngine {
         });
     }
 
-    fn agent_add_usage(&self, tokens_in: u64, tokens_out: u64) {
+    fn agent_add_usage(&self, tokens_in: u64, tokens_cached: u64, tokens_out: u64, cost_cny: f64) {
         self.agent_with(|agent| {
             agent.tokens_in = agent.tokens_in.saturating_add(tokens_in);
+            agent.tokens_cached = agent
+                .tokens_cached
+                .saturating_add(tokens_cached.min(tokens_in));
             agent.tokens_out = agent.tokens_out.saturating_add(tokens_out);
             agent.cost_tokens = agent
                 .cost_tokens
                 .saturating_add(tokens_in)
                 .saturating_add(tokens_out);
+            agent.cost_cny += cost_cny;
         });
     }
 
@@ -2720,7 +2761,12 @@ impl FishEngine {
             let ask_ms = ask_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
             state.total_in = state.total_in.saturating_add(asked.tokens_in);
             state.total_out = state.total_out.saturating_add(asked.tokens_out);
-            self.agent_add_usage(asked.tokens_in, asked.tokens_out);
+            self.agent_add_usage(
+                asked.tokens_in,
+                asked.tokens_cached,
+                asked.tokens_out,
+                asked.cost_cny,
+            );
 
             // Keep both the reasoning and the visible reply when the model
             // writes both; the transcript renders this as one readable turn.
@@ -2982,7 +3028,12 @@ impl FishEngine {
             let ask_ms = ask_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
             chat.tools.total_in = chat.tools.total_in.saturating_add(asked.tokens_in);
             chat.tools.total_out = chat.tools.total_out.saturating_add(asked.tokens_out);
-            self.agent_add_usage(asked.tokens_in, asked.tokens_out);
+            self.agent_add_usage(
+                asked.tokens_in,
+                asked.tokens_cached,
+                asked.tokens_out,
+                asked.cost_cny,
+            );
 
             if !asked.reasoning.trim().is_empty() {
                 self.agent_push(AgentStepView {
@@ -3180,6 +3231,7 @@ impl FishEngine {
             "search_in_video" => self.tool_search_in_video(session, state, &args),
             "video_peaks" => self.tool_video_peaks(session, state, &args),
             "my_bilibili" => self.tool_my_bilibili(session, &args),
+            "my_followings" => self.tool_my_followings(session, &args),
             "collect" => self.tool_collect(session, state, &args),
             "compare_videos" => self.tool_compare_videos(session, &args),
             other => Err(anyhow!("未知工具：{other}")),
@@ -4297,6 +4349,46 @@ impl FishEngine {
         ))
     }
 
+    fn tool_my_followings(
+        &self,
+        session: &Arc<Session>,
+        args: &serde_json::Value,
+    ) -> Result<AgentToolOutcome> {
+        let page_no = args
+            .get("page")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(1)
+            .max(1) as i64;
+        let mid = runtime().block_on(session.account_mid())?;
+        let page = runtime().block_on(session.followings(mid, page_no))?;
+        let total = page.total.max(0);
+        let items: Vec<serde_json::Value> = page
+            .items
+            .into_iter()
+            .map(|user| {
+                serde_json::json!({
+                    "mid": user.mid,
+                    "uname": user.uname,
+                    "face": user.face,
+                    "sign": clip(&user.sign, 120),
+                    "official": user.official,
+                })
+            })
+            .collect();
+        let count = items.len();
+        let output = serde_json::json!({
+            "total": total,
+            "page": page.page,
+            "page_size": 20,
+            "has_more": page.has_more,
+            "items": items,
+        });
+        Ok(plain_tool_outcome(
+            output,
+            format!("关注 {total} 个 UP 主 · 第 {} 页 · {} 个", page.page, count),
+        ))
+    }
+
     fn tool_collect(
         &self,
         session: &Arc<Session>,
@@ -4705,6 +4797,13 @@ impl FishEngine {
         let parsed: ChatResp =
             serde_json::from_str(&text).map_err(|err| anyhow!("模型 API 响应解析失败：{err}"))?;
         let usage = parsed.usage.unwrap_or_default();
+        let tokens_cached = usage.cached_tokens();
+        let cost_cny = deepseek_cost_cny(
+            tokens_cached,
+            usage.prompt_tokens.saturating_sub(tokens_cached),
+            usage.completion_tokens,
+            deepseek_is_peak(SystemTime::now()),
+        );
         let message = parsed
             .choices
             .into_iter()
@@ -4734,6 +4833,8 @@ impl FishEngine {
             tool_calls,
             tokens_in: usage.prompt_tokens,
             tokens_out: usage.completion_tokens,
+            tokens_cached,
+            cost_cny,
             response,
         })
     }
@@ -4811,6 +4912,13 @@ impl FishEngine {
             return Err(anyhow!("DeepSeek 返回了空内容"));
         }
         let usage = parsed.usage.unwrap_or_default();
+        let tokens_cached = usage.cached_tokens();
+        let cost_cny = deepseek_cost_cny(
+            tokens_cached,
+            usage.prompt_tokens.saturating_sub(tokens_cached),
+            usage.completion_tokens,
+            deepseek_is_peak(SystemTime::now()),
+        );
         let response = serde_json::from_str::<serde_json::Value>(&text)
             .ok()
             .and_then(|value| serde_json::to_string_pretty(&value).ok())
@@ -4819,6 +4927,8 @@ impl FishEngine {
             content,
             tokens_in: usage.prompt_tokens,
             tokens_out: usage.completion_tokens,
+            tokens_cached,
+            cost_cny,
             response,
         })
     }
@@ -6488,6 +6598,44 @@ struct ChatUsage {
     prompt_tokens: u64,
     #[serde(default)]
     completion_tokens: u64,
+    /// Official DeepSeek cache-hit input count.
+    #[serde(default)]
+    prompt_cache_hit_tokens: u64,
+    /// OpenCode Go / OpenAI-compatible cache-hit input count.
+    #[serde(default)]
+    prompt_tokens_details: PromptTokensDetails,
+    /// OpenCode Go's own per-request token breakdown (fallback cache count).
+    #[serde(default)]
+    opencode: OpenCodeUsage,
+}
+
+#[derive(Deserialize, Default)]
+struct PromptTokensDetails {
+    #[serde(default)]
+    cached_tokens: u64,
+}
+
+#[derive(Deserialize, Default)]
+struct OpenCodeUsage {
+    #[serde(default)]
+    tokens: OpenCodeTokens,
+}
+
+#[derive(Deserialize, Default)]
+struct OpenCodeTokens {
+    #[serde(default)]
+    cache_read: u64,
+}
+
+impl ChatUsage {
+    /// Best available cached-input count across the three response shapes.
+    fn cached_tokens(&self) -> u64 {
+        self.prompt_tokens_details
+            .cached_tokens
+            .max(self.prompt_cache_hit_tokens)
+            .max(self.opencode.tokens.cache_read)
+            .min(self.prompt_tokens)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -6833,6 +6981,27 @@ mod tests {
         let (_, user) = build_prompt(&materials, TEST_INSTRUCTION);
         assert!(user.contains('…'));
         assert!(user.contains("结尾标记"));
+    }
+
+    #[test]
+    fn deepseek_flash_cost_uses_cache_and_peak_prices() {
+        assert!(
+            (deepseek_cost_cny(1_000_000, 1_000_000, 1_000_000, false) - 5.02).abs() < 1e-9
+        );
+        assert!(
+            (deepseek_cost_cny(1_000_000, 1_000_000, 1_000_000, true) - 10.04).abs() < 1e-9
+        );
+        assert!((deepseek_cost_cny(0, 2_000_000, 500_000, false) - 4.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn deepseek_peak_window_uses_beijing_weekdays() {
+        let at = |secs| UNIX_EPOCH + Duration::from_secs(secs);
+        assert!(deepseek_is_peak(at(1_796_176_800))); // Wed 10:00 Beijing
+        assert!(!deepseek_is_peak(at(1_796_187_600))); // Wed 13:00 lunch
+        assert!(deepseek_is_peak(at(1_796_191_200))); // Wed 14:00
+        assert!(!deepseek_is_peak(at(1_796_205_600))); // Wed 18:00
+        assert!(!deepseek_is_peak(at(1_796_436_000))); // Sat 10:00
     }
 
     // -- verdict parsing ---------------------------------------------------

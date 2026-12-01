@@ -114,6 +114,8 @@ export function createDemoState(): FishState {
     reply: null,
     tokens_in: 1200,
     tokens_out: 340,
+    tokens_cached: 0,
+    cost_cny: 0.00256,
     cost_ms: 4200,
     cost_bytes: 4500000,
     cost_tokens: 1540,

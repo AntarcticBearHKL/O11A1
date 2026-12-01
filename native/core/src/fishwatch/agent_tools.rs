@@ -101,6 +101,12 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
             timeout_s: 60,
         },
         AgentToolSpec {
+            name: "my_followings",
+            label: "我的关注",
+            description: "关注了多少个 UP 主，并按页返回关注列表（每页 20 个）。",
+            timeout_s: 60,
+        },
+        AgentToolSpec {
             name: "collect",
             label: "互动",
             description: "点赞、投币、收藏、关注；需用户明确要求。",
@@ -129,6 +135,7 @@ pub fn tool_label(name: &str) -> &'static str {
         "search_in_video" => "视频内搜索",
         "video_peaks" => "高能时刻",
         "my_bilibili" => "我的 B 站",
+        "my_followings" => "我的关注",
         "collect" => "互动",
         "compare_videos" => "对比视频",
         _ => "工具",
@@ -446,6 +453,20 @@ fn extra_chat_tools() -> serde_json::Value {
                         "offset": { "type": "string" }
                     },
                     "required": ["section"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "my_followings",
+                "description": "读取当前账号关注了多少个 UP 主，并按页返回关注列表。page 从 1 开始，每页 20 个。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "page": { "type": "integer", "minimum": 1, "description": "页码，从 1 开始，每页 20 个。" }
+                    },
+                    "required": []
                 }
             }
         },
@@ -896,6 +917,7 @@ mod tests {
             "search_in_video",
             "video_peaks",
             "my_bilibili",
+            "my_followings",
             "collect",
             "compare_videos",
         ] {

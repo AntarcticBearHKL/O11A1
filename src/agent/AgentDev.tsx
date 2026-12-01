@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { call } from '../api';
+import { call, formatCount } from '../api';
 import { AgentTrace } from '../components/AgentTrace';
 import { IconClose, IconList, IconMax, IconMin, IconRestore } from '../components/Icons';
 import { WindowResizeGrip } from '../components/WindowResizeGrip';
@@ -187,6 +187,14 @@ export default function AgentDev() {
 
   const snapshot = state?.snapshot;
   const agent = (snapshot?.agent || null) as FishAgent | null;
+  const tokensIn = Number(agent?.tokens_in || 0);
+  const tokensOut = Number(agent?.tokens_out || 0);
+  const tokensCached = Number(agent?.tokens_cached || 0);
+  const tokensTotal = tokensIn + tokensOut;
+  const costCny = Number(agent?.cost_cny || 0);
+  const usageTitle = tokensTotal > 0
+    ? `本对话累计：输入 ${tokensIn}（缓存命中 ${tokensCached} / 未命中 ${Math.max(0, tokensIn - tokensCached)}） · 输出 ${tokensOut} · 合计 ${tokensTotal} tokens\n按 DeepSeek V4.1 Flash 官网价（峰/闲）估算，未扣法定节假日。`
+    : '';
   const name = stateLabel(snapshot?.state);
   const workerAlive = Boolean(snapshot?.worker_alive);
   const isLive = workerAlive && (name === 'Running' || name === 'Waiting');
@@ -283,6 +291,11 @@ export default function AgentDev() {
           <header className="agent-dev-titlebar">
             <span className={`agent-dev-dot ${status}`} aria-hidden="true" />
             <span className="agent-dev-brand">Agent</span>
+            {tokensTotal > 0 ? (
+              <span className="agent-dev-usage" title={usageTitle}>
+                {formatCount(tokensTotal)} tok · ¥{costCny.toFixed(4)}
+              </span>
+            ) : null}
             <div className="agent-dev-controls">
               {debugStep || agentWaiting ? (
                 <button

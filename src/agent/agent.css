@@ -50,6 +50,14 @@
   text-transform: uppercase;
   color: var(--text-dim);
 }
+.agent-dev-usage {
+  margin-left: 10px;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: default;
+}
 
 .agent-dev-controls {
   display: flex;

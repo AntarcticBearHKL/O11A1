@@ -1966,6 +1966,23 @@ impl Session {
 }
 
 impl Session {
+    /// The active account's mid, for endpoints that take `vmid` (relations).
+    pub async fn account_mid(&self) -> Result<i64> {
+        if let Some(mid) = self
+            .cookie_value("DedeUserID")
+            .and_then(|value| value.trim().parse::<i64>().ok())
+            .filter(|mid| *mid > 0)
+        {
+            return Ok(mid);
+        }
+        match self.nav().await? {
+            NavOutcome::LoggedIn(user) => Ok(user.mid),
+            NavOutcome::NotLoggedIn { code, message } => {
+                bail!("未登录，无法获取关注列表（{code}: {message}）")
+            }
+        }
+    }
+
     /// One page (`pn` 1-based, 20 per page) of an account's 关注 list.
     pub async fn followings(&self, mid: i64, pn: i64) -> Result<RelationPage> {
         let pn = pn.max(1);

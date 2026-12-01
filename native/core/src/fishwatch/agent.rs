@@ -101,6 +101,10 @@ pub struct AgentView {
     pub reply: Option<AgentReplyView>,
     pub tokens_in: u64,
     pub tokens_out: u64,
+    /// Input tokens served from the model's prompt cache.
+    pub tokens_cached: u64,
+    /// Estimated DeepSeek official price in CNY for this transcript.
+    pub cost_cny: f64,
     /// Watch-plan totals accumulated from the step events.
     pub cost_ms: u64,
     pub cost_bytes: u64,
