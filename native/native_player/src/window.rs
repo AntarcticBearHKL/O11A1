@@ -15,8 +15,8 @@ use anyhow::{anyhow, Result};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DWMWCP_DONOTROUND, DWM_WINDOW_CORNER_PREFERENCE,
+    DwmFlush, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWM_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, CreateRectRgn, CreateRoundRectRgn,
@@ -2268,11 +2268,17 @@ pub fn drag_window_native(hwnd: HWND) {
             hwnd.0, rect
         ));
         let origin = (rect.left, rect.top);
+        let mut last = origin;
         let mut moves = 0u32;
         // Native cursor-follow loop. Unlike the old Node timer this runs in the
         // engine process with no renderer/IPC per frame, and it ends on the
         // physical button state instead of a pointerup callback that can be
         // lost when the gesture crosses a window boundary.
+        //
+        // Move only when the cursor actually changed, then wait for the next
+        // DWM composition. The old fixed 8 ms loop sent several moves per
+        // display frame and the cross-thread `SetWindowPos` calls backed up,
+        // which showed up as a stuttering window drag.
         loop {
             if GetAsyncKeyState(VK_LBUTTON.0 as i32) >= 0 {
                 break;
@@ -2281,17 +2287,25 @@ pub fn drag_window_native(hwnd: HWND) {
             if GetCursorPos(&mut cursor).is_err() {
                 break;
             }
+            let x = origin.0 + cursor.x - start.x;
+            let y = origin.1 + cursor.y - start.y;
+            if (x, y) == last {
+                std::thread::sleep(Duration::from_millis(4));
+                continue;
+            }
             let _ = SetWindowPos(
                 hwnd,
                 None,
-                origin.0 + cursor.x - start.x,
-                origin.1 + cursor.y - start.y,
+                x,
+                y,
                 0,
                 0,
                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
             );
+            last = (x, y);
             moves = moves.saturating_add(1);
-            std::thread::sleep(Duration::from_millis(8));
+            // Pace to the display instead of flooding DWM between frames.
+            let _ = DwmFlush();
         }
         crate::log::line(&format!("native drag end moves={moves}"));
     }
