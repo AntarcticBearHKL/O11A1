@@ -2994,7 +2994,7 @@ impl FishEngine {
         session: &Arc<Session>,
     ) -> Result<()> {
         let tools = agent_tools::chat_tool_definitions();
-        let max_turns = 12usize;
+        let max_turns = 64usize;
         for turn in 0..max_turns {
             if self.stale_or_cancelled(generation) {
                 bail!("已取消");
@@ -3203,10 +3203,13 @@ impl FishEngine {
             // after the whole batch of tool results exists.
             chat.messages.extend(image_messages);
         }
+        let message = format!(
+            "本轮工具调用超过 {max_turns} 轮，已停止；请拆小任务或再发一条消息继续。"
+        );
         self.agent_with(|agent| {
-            agent.note = "这一轮工具调用太多，先停在这里。".to_string();
+            agent.note = message.clone();
         });
-        Ok(())
+        Err(anyhow!(message))
     }
 
     fn execute_agent_tool(
@@ -3218,7 +3221,7 @@ impl FishEngine {
         _step_id: &str,
     ) -> Result<AgentToolOutcome> {
         let args = parse_tool_arguments(&call.arguments)?;
-        match call.name.as_str() {
+        let outcome = match call.name.as_str() {
             "list_videos" => self.tool_list_videos(config, session, state, &args),
             "open_video" => self.tool_open_video(session, state, &args),
             "watch_clip" => self.tool_watch_clip(config, session, state, &args),
@@ -3235,7 +3238,14 @@ impl FishEngine {
             "collect" => self.tool_collect(session, state, &args),
             "compare_videos" => self.tool_compare_videos(session, &args),
             other => Err(anyhow!("未知工具：{other}")),
+        }?;
+        if outcome.content.trim().is_empty() {
+            return Err(anyhow!(
+                "{} 返回了空内容（工具返回出错）",
+                agent_tools::tool_label(&call.name)
+            ));
         }
+        Ok(outcome)
     }
 
     fn tool_list_videos(
@@ -5759,7 +5769,7 @@ fn agent_request(
         "tools": tools,
         "tool_choice": "auto",
         "temperature": 0.4,
-        "max_tokens": 16_000,
+        "max_tokens": 384_000,
         "stream": false,
     })
 }

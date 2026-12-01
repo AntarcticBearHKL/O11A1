@@ -581,9 +581,8 @@ function AgentStepRow({
   const error = step.kind === 'error';
   const thought = String(step.thinking || (thinking ? step.detail : '') || '').trim();
   const errorText = step.thinking || step.detail || '未知错误';
-  // Tool calls never open themselves. Thinking rows stay open because they are
-  // part of the transcript; error rows open so the failure is visible.
-  const autoOpen = thinking || error;
+  // Both thinking and tool rows start folded; only an error row opens itself.
+  const autoOpen = error;
   const [open, setOpen] = useState(autoOpen);
 
   useEffect(() => {
