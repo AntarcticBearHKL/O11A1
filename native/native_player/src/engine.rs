@@ -2727,6 +2727,46 @@ impl Engine {
         Some(target)
     }
 
+    /// The comment rows are measured by whichever overlay actually paints the
+    /// lane: the player overlay when the sidebar is internal, the separate
+    /// sidebar overlay when the windowed lane lives outside the player.
+    fn comments_list_height_active(&self) -> f32 {
+        if self.sidebar_external {
+            self.sidebar_window
+                .as_ref()
+                .map(|window| window.overlay.comments_list_height())
+                .unwrap_or(0.0)
+        } else {
+            self.overlay.comments_list_height()
+        }
+    }
+
+    fn comments_layout_ready_active(&self, generation: u64) -> bool {
+        if self.sidebar_external {
+            self.sidebar_window
+                .as_ref()
+                .map(|window| window.overlay.comments_layout_ready(generation))
+                .unwrap_or(false)
+        } else {
+            self.overlay.comments_layout_ready(generation)
+        }
+    }
+
+    fn comment_hit_active(
+        &self,
+        x: f32,
+        y: f32,
+        scroll: f32,
+    ) -> Option<crate::overlay::CommentHit> {
+        if self.sidebar_external {
+            self.sidebar_window
+                .as_ref()
+                .and_then(|window| window.overlay.comment_hit(x, y, scroll))
+        } else {
+            self.overlay.comment_hit(x, y, scroll)
+        }
+    }
+
     fn sidebar_max_scroll(&mut self) -> f32 {
         let layout = self.overlay.layout;
         let s = layout.scale;
@@ -2734,7 +2774,7 @@ impl Engine {
         let viewport = content.height().max(1.0);
         match self.sidebar_tab {
             SidebarTab::Comments => {
-                let list_h = self.overlay.comments_list_height();
+                let list_h = self.comments_list_height_active();
                 let list_viewport = (viewport - layout.comments_header.height()).max(1.0);
                 (list_h - list_viewport).max(0.0)
             }
@@ -4211,7 +4251,7 @@ impl Engine {
             || self.comments_loading
             || self.comments_end
             || self.comments.is_empty()
-            || !self.overlay.comments_layout_ready(self.comments_generation)
+            || !self.comments_layout_ready_active(self.comments_generation)
         {
             return;
         }
@@ -7543,7 +7583,7 @@ impl Engine {
                     self.set_comments_sort(false);
                     return true;
                 }
-                if let Some(hit) = self.overlay.comment_hit(x, y, self.sidebar_scroll) {
+                if let Some(hit) = self.comment_hit_active(x, y, self.sidebar_scroll) {
                     self.toggle_comment_thread(hit.rpid, hit.action);
                     return true;
                 }

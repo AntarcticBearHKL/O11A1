@@ -297,6 +297,9 @@ struct CommentRowLayout {
     body_lines: Vec<String>,
     replies: Vec<ReplyRowLayout>,
     links: Vec<CommentLinkLayout>,
+    /// Header + body area. A click anywhere here toggles the thread when the
+    /// comment has replies; the reply rows and bottom links stay excluded.
+    toggle: Rect,
 }
 
 #[derive(Clone, Default)]
@@ -3259,6 +3262,7 @@ impl Overlay {
                 body_lines,
                 replies: Vec::new(),
                 links: Vec::new(),
+                toggle: Rect::default(),
             };
             // Collapsed rows show no replies at all; expanding reveals the
             // thread. This keeps the top-level list compact and makes the
@@ -3287,7 +3291,15 @@ impl Overlay {
                 reply_y += 20.0 * s;
             }
             let total_replies = comment.reply_count.max(comment.replies.len() as i64);
-            if comment.expanded || total_replies > 0 {
+            if total_replies > 0 {
+                row.toggle = Rect {
+                    left: content.left,
+                    top: y,
+                    right: content.right,
+                    bottom: y + pad_top + header_h + body_h + 6.0 * s,
+                };
+            }
+            if comment.expanded {
                 let link_h = 24.0 * s;
                 row.links.push(CommentLinkLayout {
                     rect: Rect {
@@ -3395,6 +3407,19 @@ impl Overlay {
                     });
                 }
             }
+            if row.toggle.right > row.toggle.left {
+                let toggle = Rect {
+                    top: list_top + row.toggle.top - scroll,
+                    bottom: list_top + row.toggle.bottom - scroll,
+                    ..row.toggle
+                };
+                if toggle.contains(x, y) {
+                    return Some(CommentHit {
+                        rpid: row.rpid,
+                        action: CommentAction::Toggle,
+                    });
+                }
+            }
         }
         None
     }
@@ -3483,6 +3508,33 @@ impl Overlay {
             &self.small_format,
             &self.sidebar_text_faint,
             0,
+        );
+    }
+
+    /// Comment header reply counter: a small speech bubble + number, placed
+    /// immediately left of the like count.
+    unsafe fn draw_reply_icon(&self, rect: Rect, brush: &ID2D1SolidColorBrush, s: f32) {
+        let bubble = D2D1_ROUNDED_RECT {
+            rect: to_d2d(rect),
+            radiusX: 3.0 * s,
+            radiusY: 3.0 * s,
+        };
+        self.d2d.DrawRoundedRectangle(&bubble, brush, 1.0 * s, None);
+        self.line(
+            rect.left + 3.0 * s,
+            rect.bottom - 0.5 * s,
+            rect.left + 2.0 * s,
+            rect.bottom + 2.5 * s,
+            1.0 * s,
+            brush,
+        );
+        self.line(
+            rect.left + 2.0 * s,
+            rect.bottom + 2.5 * s,
+            rect.left + 6.0 * s,
+            rect.bottom - 0.5 * s,
+            1.0 * s,
+            brush,
         );
     }
 
@@ -3620,7 +3672,7 @@ impl Overlay {
                 Rect {
                     left: text_left,
                     top: row_top + pad_top,
-                    right: text_left + text_width - 64.0 * s,
+                    right: text_left + text_width - 132.0 * s,
                     bottom: row_top + pad_top + 18.0 * s,
                 },
                 &self.comment_author_format,
@@ -3638,7 +3690,7 @@ impl Overlay {
                 Rect {
                     left: text_left,
                     top: row_top + pad_top + 18.0 * s,
-                    right: text_left + text_width - 64.0 * s,
+                    right: text_left + text_width - 132.0 * s,
                     bottom: row_top + pad_top + 38.0 * s,
                 },
                 &self.small_format,
@@ -3649,6 +3701,28 @@ impl Overlay {
                 },
                 0,
             );
+            let total_replies = comment.reply_count.max(comment.replies.len() as i64);
+            if total_replies > 0 {
+                let icon = Rect {
+                    left: content.right - 126.0 * s,
+                    top: row_top + pad_top + 4.0 * s,
+                    right: content.right - 114.0 * s,
+                    bottom: row_top + pad_top + 13.0 * s,
+                };
+                self.draw_reply_icon(icon, &self.sidebar_text_faint, s);
+                self.text_box(
+                    &compact_number(total_replies.max(0) as u64),
+                    Rect {
+                        left: content.right - 111.0 * s,
+                        top: row_top + pad_top,
+                        right: content.right - 66.0 * s,
+                        bottom: row_top + pad_top + 20.0 * s,
+                    },
+                    &self.small_format,
+                    &self.sidebar_text_faint,
+                    0,
+                );
+            }
             self.text_box(
                 &format!("赞 {}", compact_number(comment.likes)),
                 Rect {
