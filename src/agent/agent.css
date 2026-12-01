@@ -353,6 +353,31 @@
   word-break: break-word;
   user-select: text;
 }
+.agent-dev-tools-note {
+  margin: 8px 0 0;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  line-height: 1.6;
+}
+.agent-dev-api-tools {
+  margin-top: 18px;
+  border-top: 1px solid var(--line);
+}
+.agent-dev-api-tools > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--text-faint);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.agent-dev-api-tools > summary::-webkit-details-marker { display: none; }
+.agent-dev-api-tools[open] > summary { color: var(--text-dim); }
 .agent-dev-tool {
   border-bottom: 1px solid var(--line);
 }

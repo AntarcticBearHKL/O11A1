@@ -2770,7 +2770,7 @@ impl FishEngine {
                 }
                 messages.push(serde_json::json!({
                     "role": "user",
-                    "content": "请调用 rate_video 给出这个视频的最终评分和结论。只有调用工具才算结束，不要用普通文本回答。"
+                    "content": "请完成这个视频的最终评分和结论，并给出评分卡。只完成评分才算结束，不要用普通文本回答。"
                 }));
                 continue;
             }
@@ -5601,8 +5601,8 @@ fn agent_initial_prompt(config: &EngineConfig) -> (String, String) {
     system.push_str(&instruction);
     let user =
         "开始一轮看片。候选来源是「首页视频流」。\n\
-         先调用 list_videos 拿候选，按标题挑一个，再调用 open_video 读视频信息和评论。\n\
-         觉得值得看就分段 watch_clip，觉得没意思就随时 rate_video 结束。"
+         先获取候选，按标题挑一个，再打开视频读视频信息和评论。\n\
+         觉得值得看就分段看，觉得没意思就随时给出评分结束。"
             .to_string();
     (system, user)
 }
@@ -5645,7 +5645,7 @@ fn compact_image_messages(messages: &mut [serde_json::Value]) {
         };
         if content.is_array() {
             *content = serde_json::Value::String(
-                "[之前看过的画面拼图已从上下文移除；需要时重新调用 watch_clip。]".to_string(),
+                "[之前看过的画面拼图已从上下文移除；需要时重新请求分段画面。]".to_string(),
             );
         }
     }
