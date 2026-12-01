@@ -581,11 +581,9 @@ function AgentStepRow({
   const error = step.kind === 'error';
   const thought = String(step.thinking || (thinking ? step.detail : '') || '').trim();
   const errorText = step.thinking || step.detail || '未知错误';
-  // Thinking is part of the transcript, not debug detail: open it by default
-  // so the reasoning between tool calls stays visible. In the standalone Agent
-  // the raw tool response is open too; completed rich previews (养鱼 panel)
-  // start folded so the page reads as a menu.
-  const autoOpen = thinking || rawTools || error || step.state === 'running' || step.state === 'failed' || step.state === 'error';
+  // Tool calls never open themselves. Thinking rows stay open because they are
+  // part of the transcript; error rows open so the failure is visible.
+  const autoOpen = thinking || error;
   const [open, setOpen] = useState(autoOpen);
 
   useEffect(() => {

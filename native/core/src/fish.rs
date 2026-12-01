@@ -4804,12 +4804,16 @@ impl FishEngine {
             usage.completion_tokens,
             deepseek_is_peak(SystemTime::now()),
         );
-        let message = parsed
+        let choice = parsed
             .choices
             .into_iter()
             .next()
-            .and_then(|choice| choice.message)
-            .ok_or_else(|| anyhow!("DeepSeek 没有返回 message"))?;
+            .ok_or_else(|| anyhow!("模型没有返回 choice"))?;
+        let finish_reason = choice.finish_reason;
+        let message = choice
+            .message
+            .ok_or_else(|| anyhow!("模型没有返回 message"))?;
+        let reasoning_chars = message.reasoning_content.chars().count();
         let tool_calls = message
             .tool_calls
             .into_iter()
@@ -4821,7 +4825,12 @@ impl FishEngine {
             .collect::<Vec<_>>();
         let content = message.content.unwrap_or_default();
         if content.trim().is_empty() && tool_calls.is_empty() {
-            return Err(anyhow!("DeepSeek 返回了空内容"));
+            crate::debug_log(&format!(
+                "model empty response finish_reason={finish_reason} reasoning_chars={reasoning_chars}"
+            ));
+            return Err(anyhow!(
+                "模型返回了空内容（finish_reason={finish_reason}，reasoning {reasoning_chars} 字符）。可能是输出上限用尽，请重试或把任务拆小。"
+            ));
         }
         let response = serde_json::from_str::<serde_json::Value>(&text)
             .ok()
@@ -4909,7 +4918,7 @@ impl FishEngine {
             .and_then(|message| message.content)
             .unwrap_or_default();
         if content.trim().is_empty() {
-            return Err(anyhow!("DeepSeek 返回了空内容"));
+            return Err(anyhow!("模型返回了空内容"));
         }
         let usage = parsed.usage.unwrap_or_default();
         let tokens_cached = usage.cached_tokens();
@@ -5750,7 +5759,7 @@ fn agent_request(
         "tools": tools,
         "tool_choice": "auto",
         "temperature": 0.4,
-        "max_tokens": 3_000,
+        "max_tokens": 16_000,
         "stream": false,
     })
 }
@@ -6564,6 +6573,8 @@ struct ChatResp {
 struct ChatChoice {
     #[serde(default)]
     message: Option<ChatMessage>,
+    #[serde(default)]
+    finish_reason: String,
 }
 
 #[derive(Deserialize)]
