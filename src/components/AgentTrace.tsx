@@ -475,20 +475,60 @@ function AgentArgs({ step }: { step: FishAgentStep }) {
   );
 }
 
-/// One conversational bubble. User text stays plain; the Agent's answer keeps
-/// the same lightweight Markdown renderer used by thinking rows.
-function ChatMessage({ step, index }: { step: FishAgentStep; index: number }) {
+/// One conversational bubble. User text stays plain; the Agent's answer is a
+/// foldable card so long replies collapse into the same header style as the
+/// system prompt.
+function ChatMessage({
+  step,
+  index,
+  defaultOpen = false,
+}: {
+  step: FishAgentStep;
+  index: number;
+  defaultOpen?: boolean;
+}) {
   const user = step.kind === 'user';
   const text = String(step.thinking || step.detail || '').trim();
-  return (
-    <div
-      className={`agent-chat-msg ${user ? 'user' : 'assistant'}`}
-      data-step-index={index}
-    >
-      <div className="agent-chat-bubble">
-        {user ? text : <RichText text={text || '（空回复）'} />}
+  if (!user) {
+    return (
+      <div className="agent-chat-msg assistant" data-step-index={index}>
+        <AgentReplyFold text={text || '（空回复）'} defaultOpen={defaultOpen} />
       </div>
+    );
+  }
+  return (
+    <div className="agent-chat-msg user" data-step-index={index}>
+      <div className="agent-chat-bubble">{text}</div>
     </div>
+  );
+}
+
+/// The Agent's reply as a fold: dot, title, character count and chevron. The
+/// latest reply opens; older replies fold when a newer answer arrives.
+function AgentReplyFold({ text, defaultOpen }: { text: string; defaultOpen: boolean }) {
+  const [open, setOpen] = useState(defaultOpen);
+  useEffect(() => {
+    setOpen(defaultOpen);
+  }, [defaultOpen]);
+  return (
+    <section className={`agent-fold agent-reply-fold ${open ? 'open' : ''}`}>
+      <button
+        className="agent-fold-head"
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <span className="agent-fold-dot" />
+        <span className="agent-fold-title">Agent</span>
+        <span className="agent-fold-meta">{text.length} 字符</span>
+        <Chevron open={open} />
+      </button>
+      {open ? (
+        <div className="agent-fold-body">
+          <RichText text={text} />
+        </div>
+      ) : null}
+    </section>
   );
 }
 
@@ -663,6 +703,10 @@ export function AgentTrace({
   const parkedAt = useRef(0);
 
   const steps = agent?.steps || [];
+  const lastAssistant = steps.reduce(
+    (last, step, index) => (step.kind === 'assistant' ? index : last),
+    -1,
+  );
   const systemText = agent?.system_prompt || systemPrompt || '';
   const userText = agent?.user_prompt || userPrompt || '';
   const waiting = Boolean(agent && (agent.state === 'running' || agent.state === 'waiting'));
@@ -700,12 +744,6 @@ export function AgentTrace({
 
   return (
     <div className={`agent-chat ${full ? 'full' : ''}`}>
-      {systemText || userText ? (
-        <div className="agent-prompts">
-          <PromptBlock title="系统提示词" text={systemText} defaultOpen={promptsOpen} />
-          <PromptBlock title="起始消息" text={userText} defaultOpen={promptsOpen} />
-        </div>
-      ) : null}
       <div
         className="agent-thread"
         ref={threadRef}
@@ -715,9 +753,15 @@ export function AgentTrace({
           stick.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
         }}
       >
+        {systemText || userText ? (
+          <div className="agent-prompts">
+            <PromptBlock title="系统提示词" text={systemText} defaultOpen={promptsOpen} />
+            <PromptBlock title="起始消息" text={userText} defaultOpen={promptsOpen} />
+          </div>
+        ) : null}
         {steps.map((step, index) => (
           step.kind === 'user' || step.kind === 'assistant'
-            ? <ChatMessage key={step.id} step={step} index={index} />
+            ? <ChatMessage key={step.id} step={step} index={index} defaultOpen={index === lastAssistant} />
             : <AgentStepRow key={step.id} step={step} index={index} />
         ))}
         {waiting ? (

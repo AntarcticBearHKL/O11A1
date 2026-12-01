@@ -145,6 +145,25 @@
   line-height: 1.75;
   color: var(--text-dim);
 }
+.agent-dev-thread .agent-chat-msg.assistant {
+  display: block;
+  padding: 0;
+}
+.agent-dev-thread .agent-reply-fold {
+  border-bottom: 1px solid var(--line);
+}
+.agent-dev-thread .agent-reply-fold .agent-fold-head {
+  min-height: 30px;
+  padding: 0 2px;
+}
+.agent-dev-thread .agent-reply-fold .agent-fold-body {
+  padding: 0 2px 8px;
+}
+.agent-dev-thread .agent-reply-fold .agent-rich {
+  color: var(--text);
+  font-size: 13.5px;
+  line-height: 1.7;
+}
 .agent-dev-thread .agent-waiting {
   justify-content: center;
   min-height: 30px;
