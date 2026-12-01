@@ -1691,41 +1691,10 @@ pub fn destroy_sidebar(events: &WindowEvents) {
     }
 }
 
-/// Whether a lane of the player's DPI width fits to the right of the player
-/// inside its work area. The lane never flips to the left.
-pub fn sidebar_has_room(owner: HWND) -> bool {
-    unsafe {
-        let mut client = RECT::default();
-        if GetClientRect(owner, &mut client).is_err() {
-            return false;
-        }
-        let width = client.right - client.left;
-        let height = client.bottom - client.top;
-        if width <= 1 || height <= 1 {
-            return false;
-        }
-        let mut origin = POINT { x: 0, y: 0 };
-        if !ClientToScreen(owner, &mut origin).as_bool() {
-            return false;
-        }
-        let dpi = GetDpiForWindow(owner) as f32 / 96.0;
-        let lane = (360.0 * dpi.max(0.75)).round().max(240.0) as i32;
-        let monitor = MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST);
-        let mut info = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
-            return true;
-        }
-        let work = info.rcWork;
-        origin.x + width + lane <= work.right
-    }
-}
-
-/// Keep the external lane on the player's right edge. It never flips to the
-/// left; when the right side no longer fits, the engine draws the lane inside
-/// the player instead.
+/// Keep the external lane on the player's right edge. Windowed mode never
+/// falls back to the in-player overlay: it stays external even when the lane
+/// extends past the work area. The in-player overlay is reserved for
+/// fullscreen.
 unsafe fn position_sidebar(owner: HWND, events: &WindowEvents) {
     let Some(sidebar) = events.sidebar_hwnd() else {
         return;

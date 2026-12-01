@@ -7363,11 +7363,7 @@ impl Engine {
     }
 
     fn sidebar_should_external(&self) -> bool {
-        self.sidebar_open
-            && !self.fullscreen
-            && !self.mini
-            && !self.external
-            && window::sidebar_has_room(self.hwnd)
+        self.sidebar_open && !self.fullscreen && !self.mini && !self.external
     }
 
     fn ensure_sidebar_window(&mut self) -> Result<()> {
