@@ -109,7 +109,7 @@
   - 独立 Agent 窗口重做：移除 native app-region，标题栏用 React pointerdown 调 `window.startDrag`，关闭 / 最小化 / 最大化恢复；窗口改成极简扁平单列，760px 居中，无提示文案和空状态说明，思考行默认隐藏，工具完成后自动折叠。
   - Agent 检查器：右上角列表按钮打开右侧面板，显示完整系统提示词、14 个工具及参数 schema；打开时对话列自动让出面板宽度。单步调试开关在每轮模型请求前停住，顶部或面板里的「下一步」放行一轮，工具返回保留在 transcript，确认后再继续；`fish.agent.info` 提供提示词 / 工具 / schema，`fish.agent.stepChat` 只放行 chat 的 gate。
   - Agent 工具面扩到 14 个：原有候选 / 打开 / 切片 / 评分，加上搜索视频 / UP、榜单 / 分区 / 直播 / 热搜 / 番剧、视频内字幕/弹幕/评论搜索、弹幕高能时刻、UP 主页、相关推荐、我的 B 站、点赞/投币/收藏/关注、视频对比。带图工具同一轮先补齐所有 `tool` 消息再追加图片 `user` 消息，修复 DeepSeek 400 `tool_call_id` 顺序错误。
-  - Bilibili Agent 对话页直接显示完整系统提示词并默认展开；Bilibili Agent 与养鱼看片 Agent 的系统提示词都只保留身份、流程与事实规则，不再出现工具名称、参数或工具清单，工具定义继续由 API `tools` 字段下发。检查器里的工具列表改名为「API 工具」并默认折叠。
+  - Bilibili Agent 对话页直接显示完整系统提示词并默认展开；Bilibili Agent 与养鱼看片 Agent 的系统提示词都只保留身份、流程与事实规则，不再出现工具名称、参数或工具清单，工具定义继续由 API `tools` 字段下发。检查器里删除系统提示词（只在对话框显示），工具列表改名为「API 工具」并默认折叠。
   - 养鱼 / Bilibili Agent 模型切换为 OpenCode Go 的 `deepseek-v4.1-flash`：端点 `https://opencode.ai/zen/go/v1/chat/completions`，每次请求带 `x-opencode-session`；设置页 Key 改为 OpenCode Go API Key，旧 `deepseek-flash` / `deepseek-chat` / `deepseek-reasoner` 自动迁移到新模型。
   - Agent 对话页：系统提示词移入消息列表并随列表一起滚动；所有 Agent 回复改为与系统提示词一致的折叠行（圆点 + 标题 + 字符数 + 箭头），历史回复自动折叠，最新回复默认展开，点击标题可展开 / 收起。
   - Agent 对话页工具与思考：工具行标题固定为「工具调用：工具名」；思考过程（包括工具调用之间的思考）默认展开，标题固定为「思考」，不再在独立窗口中隐藏。
@@ -442,7 +442,7 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
-- 产物：`release/O11A1 Setup 0.9.68.exe`（219,012,166 字节，SHA-256 `6d2eee95f5bd05031f32362e8796dcb77cb15d38d1067421ff2e87e12c632183`；含 FFmpeg 与 Chill Round Gothic 三个字重）。
+- 产物：`release/O11A1 Setup 0.9.68.exe`（219,012,956 字节，SHA-256 `332ba31611cabb681ffac3330a6c3ebae57f767236d92e57a01985e9d103b636`；含 FFmpeg 与 Chill Round Gothic 三个字重）。
 - `release-0.9.68/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 指向这里，`O11A1 Agent.lnk` 用 `--agent` 打开独立 Agent 窗口。
 - 0.9.68 实测：窗口化 1000×700 播放器打开信息侧栏后仍为 1000×700，独立的 `O11A1PlayerSidebar` 360×700 窗口贴在视频右侧，主画面和补边不变，底部工具条保持整窗居中；点击侧栏「评论」tab 和右键关闭都通过输入转发生效，拖动缩放时侧栏窗口同步跟随。F11 全屏 1920×1080 时侧栏切回画面内覆盖右侧 360px，工具条仍居中、右上角关闭按钮消失。竖屏源补边为同帧模糊副本，弹幕 band 每 8–20ms 重排、`dm_fps=118.8–123.0`，视频 `pos_ms` 持续推进。精准定位面板在打包应用 1046×588 窗口内实测 760×112，播放时 5 秒标签随刻度连续左移，长/中/短刻度分别为全高、2/3、1/3。0.9.67 的 UP 页首屏骨架与独立 Agent 验收继续保留。
 - 独立 Agent 实测：快捷方式启动后只有 Agent 窗口可见，主壳隐藏；再点普通快捷方式会显示主壳；引擎、账号与主壳共用同一进程；空会话有提示和输入框，可直接对话。

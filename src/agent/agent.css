@@ -376,27 +376,6 @@
   letter-spacing: 0.12em;
   text-transform: uppercase;
 }
-.agent-dev-prompt {
-  max-height: 240px;
-  margin: 0;
-  padding: 10px;
-  overflow: auto;
-  border-radius: 10px;
-  background: var(--surface-2);
-  color: var(--text-dim);
-  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
-  font-size: 10.5px;
-  line-height: 1.65;
-  white-space: pre-wrap;
-  word-break: break-word;
-  user-select: text;
-}
-.agent-dev-tools-note {
-  margin: 8px 0 0;
-  color: var(--text-faint);
-  font-size: 10.5px;
-  line-height: 1.6;
-}
 .agent-dev-api-tools {
   margin-top: 18px;
   border-top: 1px solid var(--line);

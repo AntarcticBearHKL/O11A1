@@ -377,11 +377,6 @@ export default function AgentDev() {
                 </button>
               </div>
               <div className="agent-dev-inspector-scroll">
-                <section>
-                  <h4>系统提示词</h4>
-                  <pre className="agent-dev-prompt">{systemPrompt}</pre>
-                  <p className="agent-dev-tools-note">提示词本身不包含工具清单；工具定义随 API 请求的 tools 字段单独下发。</p>
-                </section>
                 <details className="agent-dev-api-tools">
                   <summary>API 工具 {tools.length}</summary>
                   {tools.map((tool) => {
