@@ -232,8 +232,8 @@ impl Default for DeepseekOptions {
     fn default() -> Self {
         DeepseekOptions {
             key: String::new(),
-            model: "deepseek-flash".to_string(),
-            endpoint: "https://api.deepseek.com/chat/completions".to_string(),
+            model: "deepseek-v4.1-flash".to_string(),
+            endpoint: "https://opencode.ai/zen/go/v1/chat/completions".to_string(),
         }
     }
 }

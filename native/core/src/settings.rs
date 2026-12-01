@@ -314,7 +314,7 @@ pub struct Settings {
     /// [`mask_key`] 的脱敏结果。
     #[serde(default)]
     pub deepseek_key: String,
-    /// 养鱼使用的 DeepSeek 模型（默认 `deepseek-flash`）。空串在加载时回落到
+    /// 养鱼使用的 OpenCode Go 模型（默认 `deepseek-v4.1-flash`）。空串在加载时回落到
     /// [`default_fish_model`]。
     #[serde(default = "default_fish_model")]
     pub fish_model: String,
@@ -979,10 +979,10 @@ pub fn migrate_interp_mode(value: u8) -> (u8, Option<(u8, u8)>) {
 }
 
 fn default_fish_model() -> String {
-    // The model the API docs serve for `deepseek-flash` (text + vision). The
-    // legacy `deepseek-chat` name is an alias for the same model and is folded
-    // into this one so the field never has to be typed by hand.
-    "deepseek-flash".to_string()
+    // OpenCode Go's DeepSeek 4.1 Flash: text + tool calling, served through
+    // the OpenAI-compatible gateway. Legacy DeepSeek model names are folded
+    // into this one so old settings files keep working.
+    "deepseek-v4.1-flash".to_string()
 }
 
 /// 默认的鱼主人指令：只说材料里有的内容。
@@ -1128,13 +1128,17 @@ fn default_fish_interval_ms() -> u64 {
 /// Normalise the 养鱼 model name.
 ///
 /// A blank value (hand-edited or older file) falls back to
-/// [`default_fish_model`]; anything else is kept verbatim, so a newer model
-/// name typed into `settings.json` is never silently replaced.
+/// [`default_fish_model`]; legacy DeepSeek names migrate to the OpenCode Go
+/// model. Any other name is kept verbatim, so a newer model typed into
+/// `settings.json` is never silently replaced.
 pub fn normalise_fish_model(value: &str) -> String {
     let trimmed = value.trim();
-    // `deepseek-chat` is the retired alias for the same model the docs now
-    // call `deepseek-flash`; fold it in so old settings.json files migrate.
-    if trimmed.is_empty() || trimmed == "deepseek-chat" {
+    if trimmed.is_empty()
+        || matches!(
+            trimmed,
+            "deepseek-chat" | "deepseek-flash" | "deepseek-reasoner"
+        )
+    {
         default_fish_model()
     } else {
         trimmed.to_string()
@@ -2754,13 +2758,13 @@ mod tests {
         let defaults = Settings::default();
         assert!(defaults.deepseek_key.is_empty());
         assert!(!defaults.fish_enabled);
-        assert_eq!(defaults.fish_model, "deepseek-flash");
+        assert_eq!(defaults.fish_model, "deepseek-v4.1-flash");
         assert_eq!(defaults.fish_instruction, default_fish_instruction());
         assert_eq!(defaults.fish_budget_videos, 40);
         assert_eq!(defaults.fish_interval_ms, 1500);
         let legacy = r#"{ "page_size": 36 }"#;
         let decoded = serde_json::from_str::<Settings>(legacy).expect("legacy file parses");
-        assert_eq!(decoded.fish_model, "deepseek-flash");
+        assert_eq!(decoded.fish_model, "deepseek-v4.1-flash");
         assert_eq!(decoded.fish_instruction, default_fish_instruction());
         assert_eq!(decoded.fish_budget_videos, 40);
         assert_eq!(decoded.fish_interval_ms, 1500);
@@ -2782,11 +2786,22 @@ mod tests {
 
     #[test]
     fn fish_model_and_instruction_never_stay_blank() {
-        assert_eq!(normalise_fish_model("  "), "deepseek-flash");
-        assert_eq!(normalise_fish_model("deepseek-chat"), "deepseek-flash");
+        assert_eq!(normalise_fish_model("  "), "deepseek-v4.1-flash");
+        assert_eq!(
+            normalise_fish_model("deepseek-chat"),
+            "deepseek-v4.1-flash"
+        );
+        assert_eq!(
+            normalise_fish_model("deepseek-flash"),
+            "deepseek-v4.1-flash"
+        );
         assert_eq!(
             normalise_fish_model("deepseek-reasoner"),
-            "deepseek-reasoner"
+            "deepseek-v4.1-flash"
+        );
+        assert_eq!(
+            normalise_fish_model("deepseek-v4.1-pro"),
+            "deepseek-v4.1-pro"
         );
         assert_eq!(
             normalise_fish_instruction("   "),

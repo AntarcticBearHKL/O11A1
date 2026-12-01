@@ -197,16 +197,15 @@ export default function Fish() {
           {tab === 2 ? (
             <div className="fish-settings">
               <div className="field">
-                <label>DeepSeek API Key</label>
+                <label>OpenCode Go API Key</label>
                 <div style={{ display: 'flex', gap: 8 }}>
-                  <input className="input" style={{ flex: 1 }} value={key} type="password" placeholder={state.settings.deepseek_key_set ? '已设置（留空保持）' : 'sk-…'} onChange={(event) => setKey(event.target.value)} />
+                  <input className="input" style={{ flex: 1 }} value={key} type="password" placeholder={state.settings.deepseek_key_set ? '已设置（留空保持）' : 'oc_s…'} onChange={(event) => setKey(event.target.value)} />
                   <button className="btn sm primary" disabled={!key.trim()} onClick={async () => { await saveFish({ deepseek_key: key.trim() }); setKey(''); toast('Key 已保存'); load(true); }}>保存</button>
                 </div>
               </div>
               <div className="field"><label>模型</label>
                 <select className="select" value={settings.fish_model} onChange={(event) => saveFish({ fish_model: event.target.value })}>
-                  <option value="deepseek-flash">deepseek-flash</option>
-                  <option value="deepseek-reasoner">deepseek-reasoner</option>
+                  <option value="deepseek-v4.1-flash">deepseek-v4.1-flash</option>
                 </select>
               </div>
               <div className="settings-row">

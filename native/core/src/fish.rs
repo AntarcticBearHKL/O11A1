@@ -161,8 +161,23 @@ pub fn active_preset(instruction: &str) -> Option<&'static FishPreset> {
     PRESETS.iter().find(|preset| preset.body == wanted)
 }
 
-/// OpenAI-compatible chat completions endpoint.
-const DEEPSEEK_URL: &str = "https://api.deepseek.com/chat/completions";
+/// OpenCode Go's OpenAI-compatible chat completions endpoint. Every request
+/// carries an `x-opencode-session` header for gateway routing.
+const OPENCODE_GO_URL: &str = "https://opencode.ai/zen/go/v1/chat/completions";
+
+/// A per-conversation routing id for OpenCode Go. The gateway only requires a
+/// non-empty value; keeping it stable lets related turns share a route.
+fn opencode_session(prefix: &str) -> String {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    format!(
+        "o11a1-{prefix}-{stamp}-{}",
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    )
+}
 /// Bump when [`SCHEMA`] changes; stored in `kv('schema_version')`.
 const SCHEMA_VERSION: &str = "2";
 /// Front of a transcript that is always kept, in characters.
@@ -524,7 +539,7 @@ impl EngineConfig {
     fn from_settings(settings: &Settings) -> Self {
         let model = settings::normalise_fish_model(&settings.fish_model);
         let key = settings.deepseek_key.trim().to_string();
-        let endpoint = DEEPSEEK_URL.to_string();
+        let endpoint = OPENCODE_GO_URL.to_string();
         EngineConfig {
             key: key.clone(),
             model: model.clone(),
@@ -626,7 +641,7 @@ fn watch_config_from_settings(
 /// opening a session. Kept beside the engine's own expansion so both agree.
 pub fn watch_config(prefs: &Settings) -> WatchConfig {
     let model = settings::normalise_fish_model(&prefs.fish_model);
-    watch_config_from_settings(prefs, prefs.deepseek_key.trim(), &model, DEEPSEEK_URL)
+    watch_config_from_settings(prefs, prefs.deepseek_key.trim(), &model, OPENCODE_GO_URL)
 }
 
 /// One manual tool invocation, as the 养鱼 工具台 renders it.
@@ -931,6 +946,8 @@ struct ChatSession {
     messages: Vec<serde_json::Value>,
     tools: AgentRunState,
     work_dir: PathBuf,
+    /// Stable OpenCode Go routing id for every turn of this conversation.
+    session: String,
 }
 
 /// What one tool call produced for the transcript and the model.
@@ -1849,6 +1866,7 @@ impl FishEngine {
                     chat: true,
                 },
                 work_dir,
+                session: opencode_session("chat"),
             });
         }
         let Some(mut chat) = guard.take() else {
@@ -2655,6 +2673,7 @@ impl FishEngine {
             serde_json::json!({ "role": "user", "content": user }),
         ];
         let tools = agent_tools::tool_definitions();
+        let gateway_session = opencode_session("watch");
         let max_turns = 10usize;
 
         for turn in 0..max_turns {
@@ -2686,7 +2705,7 @@ impl FishEngine {
 
             let ask_started = Instant::now();
             let asked = runtime().block_on(async {
-                let ask = self.ask_agent(config, &messages, &tools);
+                let ask = self.ask_agent(config, &messages, &tools, &gateway_session);
                 let cancel = wait_cancel(self.cancel_current.clone());
                 tokio::pin!(ask);
                 tokio::pin!(cancel);
@@ -2948,7 +2967,7 @@ impl FishEngine {
 
             let ask_started = Instant::now();
             let asked = runtime().block_on(async {
-                let ask = self.ask_agent(config, &chat.messages, &tools);
+                let ask = self.ask_agent(config, &chat.messages, &tools, &chat.session);
                 let cancel = wait_cancel(self.cancel_current.clone());
                 tokio::pin!(ask);
                 tokio::pin!(cancel);
@@ -4662,27 +4681,29 @@ impl FishEngine {
         config: &EngineConfig,
         messages: &[serde_json::Value],
         tools: &serde_json::Value,
+        session: &str,
     ) -> Result<AgentAsk> {
         let body = agent_request(config, messages, tools);
         let response = self
             .http
             .post(&config.endpoint)
             .bearer_auth(config.key.trim())
+            .header("x-opencode-session", session)
             .json(&body)
             .send()
             .await
-            .context("请求 DeepSeek 失败")?;
+            .context("请求模型 API 失败")?;
         let status = response.status();
-        let text = response.text().await.context("读取 DeepSeek 响应失败")?;
+        let text = response.text().await.context("读取模型 API 响应失败")?;
         if !status.is_success() {
             return Err(anyhow!(
-                "DeepSeek 返回 HTTP {}：{}",
+                "模型 API 返回 HTTP {}：{}",
                 status.as_u16(),
                 clip(&text, 300)
             ));
         }
         let parsed: ChatResp =
-            serde_json::from_str(&text).map_err(|err| anyhow!("DeepSeek 响应解析失败：{err}"))?;
+            serde_json::from_str(&text).map_err(|err| anyhow!("模型 API 响应解析失败：{err}"))?;
         let usage = parsed.usage.unwrap_or_default();
         let message = parsed
             .choices
@@ -4763,21 +4784,22 @@ impl FishEngine {
             .http
             .post(&config.endpoint)
             .bearer_auth(config.key.trim())
+            .header("x-opencode-session", opencode_session("fish"))
             .json(&body)
             .send()
             .await
-            .context("请求 DeepSeek 失败")?;
+            .context("请求模型 API 失败")?;
         let status = response.status();
-        let text = response.text().await.context("读取 DeepSeek 响应失败")?;
+        let text = response.text().await.context("读取模型 API 响应失败")?;
         if !status.is_success() {
             return Err(anyhow!(
-                "DeepSeek 返回 HTTP {}：{}",
+                "模型 API 返回 HTTP {}：{}",
                 status.as_u16(),
                 clip(&text, 300)
             ));
         }
         let parsed: ChatResp =
-            serde_json::from_str(&text).map_err(|err| anyhow!("DeepSeek 响应解析失败：{err}"))?;
+            serde_json::from_str(&text).map_err(|err| anyhow!("模型 API 响应解析失败：{err}"))?;
         let content = parsed
             .choices
             .into_iter()
@@ -7837,7 +7859,7 @@ mod tests {
             .and_then(|value| value.parse::<u32>().ok())
             .unwrap_or(1);
         let prefs = settings::load();
-        let mut watch = watch_config_from_settings(&prefs, &key, "deepseek-flash", DEEPSEEK_URL);
+        let mut watch = watch_config_from_settings(&prefs, &key, "deepseek-v4.1-flash", OPENCODE_GO_URL);
         watch.online = true;
         watch.selection = StepSelection::for_tier(tier);
         watch.asr.enabled = std::env::var("BILI_FISH_ASR").as_deref() == Ok("1");
@@ -7891,12 +7913,12 @@ mod tests {
             Signals::Live(Arc::new(session)),
             EngineConfig {
                 key: key.clone(),
-                model: "deepseek-flash".to_string(),
+                model: "deepseek-v4.1-flash".to_string(),
                 instruction: settings::default_fish_instruction(),
                 budget_videos: 1,
                 interval_ms: 500,
                 autofill: false,
-                endpoint: DEEPSEEK_URL.to_string(),
+                endpoint: OPENCODE_GO_URL.to_string(),
                 watch,
             },
         );
@@ -7992,7 +8014,7 @@ mod tests {
                 budget_videos: 1,
                 interval_ms: 1_500,
                 autofill: false,
-                endpoint: DEEPSEEK_URL.to_string(),
+                endpoint: OPENCODE_GO_URL.to_string(),
                 watch: WatchConfig::default(),
             },
         );
