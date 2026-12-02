@@ -8,13 +8,15 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
+use serde::{Deserialize, Serialize};
 
 use crate::bilibili::{Conclusion, Session};
 use crate::fishwatch::steps::{SkipReason, Step, StepFuture, StepId, StepOutput};
 use crate::fishwatch::{Gathered, WatchConfig, WatchCtx};
 
 /// One timestamped piece of speech, from either the official transcript or ASR.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Segment {
     pub start_s: f64,
     pub end_s: f64,

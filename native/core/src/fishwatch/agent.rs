@@ -12,7 +12,7 @@
 //! (`running` / `ok` / `skipped` / `failed`), a one-line detail, and the cost
 //! numbers the card footer prints.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::steps::{StepId, StepProgress};
 
@@ -21,7 +21,8 @@ pub const THINK_STEP_ID: &str = "deepseek";
 
 /// One contact-sheet image produced by a tool. The bytes stay on disk; the
 /// transcript only carries this descriptor and loads the image on demand.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AgentImageView {
     pub key: String,
     pub label: String,
@@ -31,7 +32,8 @@ pub struct AgentImageView {
 }
 
 /// One row of the agent transcript.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AgentStepView {
     pub id: String,
     /// `tool`, `thinking` or `note`.
@@ -61,7 +63,8 @@ pub struct AgentStepView {
 }
 
 /// The final answer card.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AgentReplyView {
     pub score: f64,
     pub verdict: String,
@@ -76,7 +79,8 @@ pub struct AgentReplyView {
 }
 
 /// One watched video, as the chat panel shows it.
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AgentView {
     pub bvid: String,
     pub title: String,

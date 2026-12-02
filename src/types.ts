@@ -498,6 +498,19 @@ export interface FishAgent {
   cost_tokens: number;
 }
 
+/// One persisted conversation in the standalone Agent window (`fish.agent.chats`).
+export interface FishChatMeta {
+  id: string;
+  title: string;
+  updated_at: number;
+  message_count: number;
+}
+
+export interface FishChatList {
+  current: string | null;
+  items: FishChatMeta[];
+}
+
 /// One tool exposed to the continuous 养鱼 agent (`fish.agent.tools`).
 export interface FishAgentTool {
   name: string;

@@ -1440,6 +1440,21 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 "model": settings.fish_model,
             }))
         }
+        "fish.agent.chats" => {
+            let engine = fish_engine(app).await?;
+            engine.chat_list().map_err(e)
+        }
+        "fish.agent.chat.select" => {
+            let engine = fish_engine(app).await?;
+            let id = text(&params, "id");
+            engine.select_chat(&id).map_err(e)?;
+            Ok(json!({ "snapshot": engine.snapshot() }))
+        }
+        "fish.agent.chat.new" => {
+            let engine = fish_engine(app).await?;
+            engine.reset_chat().map_err(e)?;
+            Ok(json!({ "snapshot": engine.snapshot() }))
+        }
         "fish.agent.image" => {
             let engine = fish_engine(app).await?;
             let key = text(&params, "key");

@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 use anyhow::{bail, Context, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::frames::lab::{self, BuiltSheet, MovieSource};
 use super::transcript::{ConclusionGate, Segment};
@@ -677,7 +677,8 @@ fn dedupe_candidates(videos: &mut Vec<Candidate>) {
     videos.retain(|item| !item.title.trim().is_empty());
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AgentComment {
     pub user: String,
     pub like: u64,
@@ -685,7 +686,8 @@ pub struct AgentComment {
     pub text: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct OpenedVideo {
     pub bvid: String,
     pub cid: u64,

@@ -36,6 +36,7 @@ if (process.env.O11A1_USER_DATA) {
 
 let mainWindow = null;
 let agentWindow = null;
+let agentToolsWindow = null;
 let tray = null;
 let playerSeq = 0;
 /** playerId -> { window, playerId, options, cssRect, opened, lastFocused } */
@@ -792,9 +793,55 @@ function createAgentWindow() {
   agentWindow.once('ready-to-show', () => agentWindow.show());
   agentWindow.on('closed', () => {
     agentWindow = null;
+    if (agentToolsWindow && !agentToolsWindow.isDestroyed()) agentToolsWindow.close();
   });
   loadAgentRenderer(agentWindow);
   return agentWindow;
+}
+
+function loadAgentToolsRenderer(win) {
+  if (process.env.O11A1_DEV_URL) {
+    const url = new URL('agent.html', process.env.O11A1_DEV_URL);
+    url.searchParams.set('tools', '1');
+    win.loadURL(url.toString());
+  } else {
+    win.loadFile(path.join(ROOT, 'dist', 'agent.html'), { query: { tools: '1' } });
+  }
+}
+
+/// The tool catalogue lives in its own small window. It shares the Agent
+/// preload/engine, but has no composer or transcript.
+function createAgentToolsWindow() {
+  if (agentToolsWindow && !agentToolsWindow.isDestroyed()) {
+    agentToolsWindow.show();
+    agentToolsWindow.focus();
+    return agentToolsWindow;
+  }
+  agentToolsWindow = new BrowserWindow({
+    width: 520,
+    height: 700,
+    minWidth: 360,
+    minHeight: 420,
+    frame: false,
+    show: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    icon: fs.existsSync(ICON) ? ICON : undefined,
+    parent: agentWindow && !agentWindow.isDestroyed() ? agentWindow : undefined,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      spellcheck: false,
+    },
+  });
+  agentToolsWindow.once('ready-to-show', () => agentToolsWindow.show());
+  agentToolsWindow.on('closed', () => {
+    agentToolsWindow = null;
+  });
+  loadAgentToolsRenderer(agentToolsWindow);
+  return agentToolsWindow;
 }
 
 function createPlayerWindow(options) {
@@ -1265,6 +1312,11 @@ ipcMain.handle('window:begin-resize', (event) => {
 
 ipcMain.handle('window:end-resize', () => {
   stopWindowResize();
+  return true;
+});
+
+ipcMain.handle('window:open-agent-tools', () => {
+  createAgentToolsWindow();
   return true;
 });
 

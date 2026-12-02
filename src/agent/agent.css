@@ -5,8 +5,6 @@
   -webkit-app-region: no-drag;
   color: var(--text);
 }
-.agent-dev-app.inspector-open .agent-dev-shell { padding-right: 352px; }
-
 .agent-dev-shell {
   position: relative;
   z-index: 1;
@@ -86,22 +84,6 @@
 .agent-dev-icon:disabled { opacity: 0.35; cursor: default; }
 .agent-dev-icon.active { background: var(--surface-2); color: var(--text); }
 .agent-dev-icon.close:hover { background: #d64545; color: #fff; }
-
-.agent-dev-step {
-  height: 28px;
-  padding: 0 11px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: transparent;
-  color: var(--text-dim);
-  font: inherit;
-  font-size: 11.5px;
-  line-height: 1;
-  cursor: pointer;
-  -webkit-app-region: no-drag;
-}
-.agent-dev-step:hover:not(:disabled) { border-color: var(--line-strong); color: var(--text); }
-.agent-dev-step:disabled { opacity: 0.35; cursor: default; }
 
 .agent-dev-main {
   display: flex;
@@ -306,103 +288,142 @@
   user-select: text;
 }
 
-.agent-dev-inspector {
+.agent-dev-chats {
   position: absolute;
-  top: 64px;
+  top: 52px;
   right: 30px;
-  bottom: 96px;
-  z-index: 15;
+  z-index: 25;
   display: flex;
   flex-direction: column;
-  width: 322px;
+  width: 296px;
+  max-height: min(60vh, 480px);
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: 14px;
   background: var(--card);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.18);
   -webkit-app-region: no-drag;
 }
-.agent-dev-inspector-head {
+.agent-dev-chats-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex: none;
-  height: 42px;
-  padding: 0 8px 0 14px;
+  height: 40px;
+  padding: 0 8px 0 13px;
   border-bottom: 1px solid var(--line);
+  color: var(--text-faint);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+.agent-dev-chats-new {
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.agent-dev-chats-new:hover:not(:disabled) { border-color: var(--line-strong); color: var(--text); }
+.agent-dev-chats-new:disabled { opacity: 0.35; cursor: default; }
+.agent-dev-chats-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 5px;
+}
+.agent-dev-chat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 9px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.agent-dev-chat:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
+.agent-dev-chat.active { background: var(--surface-2); color: var(--text); }
+.agent-dev-chat:disabled { opacity: 0.45; cursor: default; }
+.agent-dev-chat-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+}
+.agent-dev-chat-meta {
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.agent-dev-chats-empty {
+  padding: 18px 10px;
+  color: var(--text-faint);
+  font-size: 11.5px;
+  text-align: center;
+}
+
+.agent-tools-app {
+  height: 100%;
+  color: var(--text);
+}
+.agent-tools-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding: 0 14px 14px;
+  -webkit-app-region: no-drag;
+}
+.agent-tools-titlebar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  height: 48px;
+  -webkit-app-region: no-drag;
+}
+.agent-tools-brand {
   color: var(--text-dim);
   font-size: 11px;
   font-weight: 700;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.14em;
 }
-.agent-dev-debug {
+.agent-tools-controls {
   display: flex;
   align-items: center;
-  gap: 10px;
-  flex: none;
-  padding: 11px 14px;
-  border-bottom: 1px solid var(--line);
-  color: var(--text-dim);
-  font-size: 12px;
+  gap: 2px;
+  margin-left: auto;
 }
-.agent-dev-debug .agent-dev-step { margin-left: auto; }
-.agent-dev-switch {
-  position: relative;
-  width: 34px;
-  height: 20px;
-  flex: none;
-  padding: 0;
-  border: 0;
-  border-radius: 999px;
-  background: var(--surface-3);
-  cursor: pointer;
-}
-.agent-dev-switch i {
-  position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: var(--text-faint);
-  transition: transform 0.16s var(--ease), background 0.16s var(--ease);
-}
-.agent-dev-switch.on { background: var(--accent); }
-.agent-dev-switch.on i { transform: translateX(14px); background: var(--accent-ink); }
-.agent-dev-inspector-scroll {
+.agent-tools-body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--card);
   overscroll-behavior: contain;
 }
-.agent-dev-inspector-scroll section + section { margin-top: 18px; }
-.agent-dev-inspector-scroll h4 {
-  margin: 0 0 8px;
+.agent-tools-status {
+  padding: 14px 2px;
   color: var(--text-faint);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  font-size: 11.5px;
+  line-height: 1.6;
+  user-select: text;
 }
-.agent-dev-api-tools {
-  margin-top: 18px;
-  border-top: 1px solid var(--line);
-}
-.agent-dev-api-tools > summary {
+.agent-dev-tool-list {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 34px;
-  cursor: pointer;
-  list-style: none;
-  color: var(--text-faint);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  flex-direction: column;
 }
-.agent-dev-api-tools > summary::-webkit-details-marker { display: none; }
-.agent-dev-api-tools[open] > summary { color: var(--text-dim); }
 .agent-dev-tool {
   border-bottom: 1px solid var(--line);
 }
@@ -442,6 +463,11 @@
   line-height: 1.55;
   white-space: pre-wrap;
   word-break: break-word;
+}
+.agent-dev-tools-empty {
+  padding: 14px 2px;
+  color: var(--text-faint);
+  font-size: 11.5px;
 }
 
 .agent-dev-composer {
@@ -523,8 +549,8 @@
 .agent-dev-menu button:hover { background: var(--surface-2); color: var(--text); }
 
 @media (max-width: 900px) {
-  .agent-dev-app.inspector-open .agent-dev-shell { padding-right: 16px; }
-  .agent-dev-inspector { top: 60px; left: 16px; right: 16px; bottom: 88px; width: auto; }
+  .agent-dev-chats { right: 16px; }
+  .agent-tools-body { padding: 12px; }
 }
 
 @media (max-width: 760px) {

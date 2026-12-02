@@ -5,7 +5,7 @@ import { IconClose, IconList, IconMax, IconMin, IconRestore } from '../component
 import { WindowResizeGrip } from '../components/WindowResizeGrip';
 import { useToast } from '../hooks';
 import { createDemoState } from './demo';
-import type { FishAgent, FishState } from '../types';
+import type { FishAgent, FishChatList, FishChatMeta, FishState } from '../types';
 
 function applyTheme(settings: any) {
   const dark = settings?.theme === 2;
@@ -54,13 +54,40 @@ function StopIcon() {
   );
 }
 
+function HistoryIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+      <path d="M3 3v5h5" />
+      <path d="M12 7v5l3 2" />
+    </svg>
+  );
+}
+
+function chatTime(ts: number): string {
+  if (!ts) return '';
+  const date = new Date(ts * 1000);
+  const now = new Date();
+  const sameDay = date.toDateString() === now.toDateString();
+  return sameDay
+    ? date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+    : date.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
+}
+
+/// The standalone Agent entry. `?tools=1` opens the tool catalogue in its own
+/// window; everything else is the conversation column.
+export default function AgentDev() {
+  const toolsMode = new URLSearchParams(window.location.search).has('tools');
+  return toolsMode ? <AgentTools /> : <AgentChat />;
+}
+
 /// Standalone Agent view used by `agent.html` and the `O11A1 Agent` shortcut.
 ///
 /// The window is intentionally a single flat conversation column: no page
 /// chrome, no helper copy, no empty-state instructions. The titlebar drag is
 /// forwarded to the main process instead of using a native app region, which
 /// is what previously swallowed the window buttons.
-export default function AgentDev() {
+function AgentChat() {
   const { toast, show } = useToast();
   const demoMode = new URLSearchParams(window.location.search).has('demo');
   const demoRef = useRef<FishState | null>(null);
@@ -73,9 +100,11 @@ export default function AgentDev() {
   const [sending, setSending] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [info, setInfo] = useState<any>(null);
-  const [inspectorOpen, setInspectorOpen] = useState(false);
-  const [debugStep, setDebugStep] = useState(false);
-  const [stepping, setStepping] = useState(false);
+  const [chats, setChats] = useState<FishChatMeta[]>([]);
+  const [currentChatId, setCurrentChatId] = useState('');
+  const [chatsOpen, setChatsOpen] = useState(false);
+  const [switchingChat, setSwitchingChat] = useState(false);
+  const autoSelected = useRef(false);
   const themeApplied = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -112,6 +141,24 @@ export default function AgentDev() {
       /* engine may still be booting; the next load retries */
     }
   }, [demoMode]);
+
+  const loadChats = useCallback(async () => {
+    if (demoMode) return;
+    try {
+      const data = await call<FishChatList>('fish.agent.chats');
+      const items = Array.isArray(data?.items) ? data.items : [];
+      setChats(items);
+      setCurrentChatId(String(data?.current || ''));
+      if (!data?.current && items.length > 0 && !autoSelected.current) {
+        autoSelected.current = true;
+        await call('fish.agent.chat.select', { id: items[0].id });
+        await load(true);
+        setCurrentChatId(items[0].id);
+      }
+    } catch {
+      /* engine may still be booting; the next load retries */
+    }
+  }, [demoMode, load]);
 
   useEffect(() => {
     let alive = true;
@@ -156,6 +203,7 @@ export default function AgentDev() {
       if (alive) {
         load();
         loadInfo();
+        loadChats();
       }
     };
     boot();
@@ -163,7 +211,7 @@ export default function AgentDev() {
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [demoMode, load, loadInfo]);
+  }, [demoMode, load, loadChats, loadInfo]);
 
   useEffect(() => {
     const running = state?.snapshot?.state === 'Running' || state?.snapshot?.state === 'Waiting';
@@ -185,6 +233,13 @@ export default function AgentDev() {
     return () => window.removeEventListener('pointerdown', close);
   }, [menuOpen]);
 
+  useEffect(() => {
+    if (!chatsOpen) return;
+    const close = () => setChatsOpen(false);
+    window.addEventListener('pointerdown', close);
+    return () => window.removeEventListener('pointerdown', close);
+  }, [chatsOpen]);
+
   const snapshot = state?.snapshot;
   const agent = (snapshot?.agent || null) as FishAgent | null;
   const tokensIn = Number(agent?.tokens_in || 0);
@@ -203,18 +258,22 @@ export default function AgentDev() {
   const errorText = stateError(snapshot?.state) || (agent?.state === 'error' ? agent?.note || '' : '');
   const status = agentBusy ? 'running' : agentWaiting ? 'waiting' : isLive ? 'live' : 'idle';
   const systemPrompt = String(agent?.system_prompt || info?.system_prompt || '');
-  const tools: any[] = Array.isArray(info?.tools) ? info.tools : [];
-  const schema: any[] = Array.isArray(info?.schema) ? info.schema : [];
-  const schemaFor = (name: string) => schema.find((item) => item?.function?.name === name)?.function;
+
+  const wasBusy = useRef(false);
+  useEffect(() => {
+    if (wasBusy.current && !agentBusy) void loadChats();
+    wasBusy.current = agentBusy;
+  }, [agentBusy, loadChats]);
 
   const sendChat = async () => {
     const text = chatText.trim();
     if (!text || sending || agentBusy) return;
     setSending(true);
     try {
-      await call('fish.agent.chat', { text, step: debugStep });
+      await call('fish.agent.chat', { text });
       setChatText('');
       await load(true);
+      await loadChats();
     } catch (reason: any) {
       show(reason?.message || String(reason), true);
     } finally {
@@ -222,36 +281,38 @@ export default function AgentDev() {
     }
   };
 
-  const nextStep = async () => {
-    if (stepping || !agentWaiting) return;
-    setStepping(true);
+  const resetChat = async () => {
+    if (agentBusy || switchingChat) return;
     try {
-      await call('fish.agent.stepChat');
+      autoSelected.current = true;
+      setChatsOpen(false);
+      await call('fish.agent.chat.new');
+      setChatText('');
       await load(true);
+      await loadChats();
+    } catch (reason: any) {
+      show(reason?.message || String(reason), true);
+    }
+  };
+
+  const selectChat = async (id: string) => {
+    if (!id || agentBusy || switchingChat) return;
+    if (id === currentChatId) {
+      setChatsOpen(false);
+      return;
+    }
+    setSwitchingChat(true);
+    try {
+      await call('fish.agent.chat.select', { id });
+      setChatsOpen(false);
+      setChatText('');
+      setMenuOpen(false);
+      await load(true);
+      await loadChats();
     } catch (reason: any) {
       show(reason?.message || String(reason), true);
     } finally {
-      setStepping(false);
-    }
-  };
-
-  const toggleDebugStep = async (enabled: boolean) => {
-    setDebugStep(enabled);
-    try {
-      await call('fish.agent.debug', { enabled });
-      await load(true);
-    } catch (reason: any) {
-      show(reason?.message || String(reason), true);
-    }
-  };
-
-  const resetChat = async () => {
-    try {
-      await call('fish.agent.reset');
-      setChatText('');
-      await load(true);
-    } catch (reason: any) {
-      show(reason?.message || String(reason), true);
+      setSwitchingChat(false);
     }
   };
 
@@ -268,7 +329,7 @@ export default function AgentDev() {
     if (event.button !== 0) return;
     const target = event.target as Element | null;
     if (!target) return;
-    if (target.closest('button, a, input, textarea, select, option, [role="button"], [contenteditable="true"], .agent-dev-thread, .agent-dev-composer, .agent-dev-inspector')) return;
+    if (target.closest('button, a, input, textarea, select, option, [role="button"], [contenteditable="true"], .agent-dev-thread, .agent-dev-composer, .agent-dev-chats')) return;
     event.preventDefault();
     window.o11a1?.window?.startDrag?.().catch?.(() => {});
   };
@@ -284,7 +345,7 @@ export default function AgentDev() {
   return (
     <>
       <div
-        className={`app agent-dev-app${maximized ? ' maximized' : ''}${inspectorOpen ? ' inspector-open' : ''}`}
+        className={`app agent-dev-app${maximized ? ' maximized' : ''}`}
         onPointerDown={shellPointerDown}
       >
         <div className="agent-dev-shell">
@@ -297,22 +358,28 @@ export default function AgentDev() {
               </span>
             ) : null}
             <div className="agent-dev-controls">
-              {debugStep || agentWaiting ? (
-                <button
-                  type="button"
-                  className="agent-dev-step"
-                  title="执行下一轮模型请求"
-                  onClick={nextStep}
-                  disabled={!agentWaiting || stepping}
-                >
-                  下一步
-                </button>
-              ) : null}
               <button
                 type="button"
-                className={`agent-dev-icon${inspectorOpen ? ' active' : ''}`}
-                title="检查器"
-                onClick={() => setInspectorOpen((open) => !open)}
+                className={`agent-dev-icon${chatsOpen ? ' active' : ''}`}
+                title="对话记录"
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setMenuOpen(false);
+                  setChatsOpen((open) => !open);
+                }}
+                disabled={switchingChat}
+              >
+                <HistoryIcon />
+              </button>
+              <button
+                type="button"
+                className="agent-dev-icon"
+                title="工具"
+                onClick={() => {
+                  setChatsOpen(false);
+                  window.o11a1?.window?.openAgentTools?.()?.catch?.(() => {});
+                }}
               >
                 <IconList />
               </button>
@@ -321,7 +388,7 @@ export default function AgentDev() {
                 className="agent-dev-icon"
                 title="新对话"
                 onClick={resetChat}
-                disabled={agentBusy}
+                disabled={agentBusy || switchingChat}
               >
                 <PlusIcon />
               </button>
@@ -342,6 +409,42 @@ export default function AgentDev() {
             </div>
           </header>
 
+          {chatsOpen ? (
+            <div className="agent-dev-chats" onPointerDown={(event) => event.stopPropagation()}>
+              <div className="agent-dev-chats-head">
+                <span>对话</span>
+                <button
+                  type="button"
+                  className="agent-dev-chats-new"
+                  onClick={resetChat}
+                  disabled={agentBusy || switchingChat}
+                >
+                  新对话
+                </button>
+              </div>
+              <div className="agent-dev-chats-list">
+                {chats.length ? (
+                  chats.map((chat) => (
+                    <button
+                      key={chat.id}
+                      type="button"
+                      className={`agent-dev-chat${chat.id === currentChatId ? ' active' : ''}`}
+                      onClick={() => selectChat(chat.id)}
+                      disabled={agentBusy || switchingChat}
+                    >
+                      <span className="agent-dev-chat-title">{chat.title || '新对话'}</span>
+                      <span className="agent-dev-chat-meta">
+                        {chat.message_count} 条 · {chatTime(chat.updated_at)}
+                      </span>
+                    </button>
+                  ))
+                ) : (
+                  <div className="agent-dev-chats-empty">还没有对话记录</div>
+                )}
+              </div>
+            </div>
+          ) : null}
+
           <main className="agent-dev-main">
             <div className="agent-dev-thread">
               {loading && !state ? (
@@ -353,7 +456,7 @@ export default function AgentDev() {
                 </div>
               ) : state ? (
                 <>
-                  <AgentTrace key={`agent-${demoMode ? 'demo' : 'live'}`} agent={agent} full parked={agentWaiting} systemPrompt={systemPrompt} promptsOpen rawTools />
+                  <AgentTrace key={`agent-${demoMode ? 'demo' : currentChatId || 'live'}`} agent={agent} full parked={agentWaiting} systemPrompt={systemPrompt} promptsOpen rawTools />
                   {errorText ? (
                     <div className="agent-dev-error">
                       <span>{errorText}</span>
@@ -364,53 +467,6 @@ export default function AgentDev() {
               ) : null}
             </div>
           </main>
-
-          {inspectorOpen ? (
-            <aside className="agent-dev-inspector">
-              <div className="agent-dev-inspector-head">
-                <span>检查器</span>
-                <button type="button" className="agent-dev-icon" title="关闭检查器" onClick={() => setInspectorOpen(false)}>
-                  <IconClose size={13} />
-                </button>
-              </div>
-              <div className="agent-dev-debug">
-                <span>单步调试</span>
-                <button
-                  type="button"
-                  className={`agent-dev-switch${debugStep ? ' on' : ''}`}
-                  role="switch"
-                  aria-checked={debugStep}
-                  title="单步调试"
-                  onClick={() => toggleDebugStep(!debugStep)}
-                >
-                  <i />
-                </button>
-                <button type="button" className="agent-dev-step" onClick={nextStep} disabled={!agentWaiting || stepping}>
-                  下一步
-                </button>
-              </div>
-              <div className="agent-dev-inspector-scroll">
-                <details className="agent-dev-api-tools">
-                  <summary>API 工具 {tools.length}</summary>
-                  {tools.map((tool) => {
-                    const functionSchema = schemaFor(tool.name);
-                    return (
-                      <details className="agent-dev-tool" key={tool.name}>
-                        <summary>
-                          <span>{tool.label || tool.name}</span>
-                          <code>{tool.name}</code>
-                        </summary>
-                        <p>{tool.description}</p>
-                        {functionSchema ? (
-                          <pre>{JSON.stringify(functionSchema.parameters || {}, null, 2)}</pre>
-                        ) : null}
-                      </details>
-                    );
-                  })}
-                </details>
-              </div>
-            </aside>
-          ) : null}
 
           <footer className="agent-dev-composer">
             <button
@@ -477,6 +533,128 @@ export default function AgentDev() {
         </div>
 
         {toast ? <div className={`toast ${toast.error ? 'error' : ''}`}>{toast.text}</div> : null}
+      </div>
+      <WindowResizeGrip hidden={maximized} />
+    </>
+  );
+}
+
+/// The tool catalogue in its own window (`agent.html?tools=1`). It has no
+/// chat state and no composer: just the current API tools and their schemas.
+function AgentTools() {
+  const [info, setInfo] = useState<any>(null);
+  const [error, setError] = useState('');
+  const [maximized, setMaximized] = useState(false);
+
+  useEffect(() => {
+    document.title = 'O11A1 · 工具';
+    call<any>('settings.get').then(applyTheme).catch(() => {});
+    let alive = true;
+    let timer = 0;
+    const load = async () => {
+      try {
+        const data = await call('fish.agent.info');
+        if (!alive) return;
+        setInfo(data);
+        setError('');
+      } catch (reason: any) {
+        if (!alive) return;
+        setError(reason?.message || String(reason));
+        timer = window.setTimeout(load, 600);
+      }
+    };
+    load();
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    const sync = () => {
+      window.o11a1?.window
+        ?.isMaximized?.()
+        .then((value: boolean) => {
+          if (alive) setMaximized(!!value);
+        })
+        .catch(() => {});
+    };
+    sync();
+    window.addEventListener('resize', sync);
+    return () => {
+      alive = false;
+      window.removeEventListener('resize', sync);
+    };
+  }, []);
+
+  const tools: any[] = Array.isArray(info?.tools) ? info.tools : [];
+  const schema: any[] = Array.isArray(info?.schema) ? info.schema : [];
+  const schemaFor = (name: string) => schema.find((item) => item?.function?.name === name)?.function;
+
+  const titlebarPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    const target = event.target as Element | null;
+    if (target?.closest('button, a, input, textarea, select, option, [role="button"]')) return;
+    event.preventDefault();
+    window.o11a1?.window?.startDrag?.().catch?.(() => {});
+  };
+
+  const toggleMaximize = async () => {
+    try {
+      setMaximized(await window.o11a1.window.maximize());
+    } catch {
+      /* window bridge unavailable in a plain browser preview */
+    }
+  };
+
+  return (
+    <>
+      <div className={`app agent-tools-app${maximized ? ' maximized' : ''}`}>
+        <div className="agent-tools-shell">
+          <header className="agent-tools-titlebar" onPointerDown={titlebarPointerDown}>
+            <span className="agent-tools-brand">工具</span>
+            <div className="agent-tools-controls">
+              <button type="button" className="agent-dev-icon" title="最小化" onClick={() => window.o11a1.window.minimize()}>
+                <IconMin />
+              </button>
+              <button
+                type="button"
+                className="agent-dev-icon"
+                title={maximized ? '还原' : '最大化'}
+                onClick={toggleMaximize}
+              >
+                {maximized ? <IconRestore /> : <IconMax />}
+              </button>
+              <button type="button" className="agent-dev-icon close" title="关闭" onClick={() => window.o11a1.window.close()}>
+                <IconClose />
+              </button>
+            </div>
+          </header>
+          <main className="agent-tools-body">
+            {tools.length ? (
+              <div className="agent-dev-tool-list">
+                {tools.map((tool) => {
+                  const functionSchema = schemaFor(tool.name);
+                  return (
+                    <details className="agent-dev-tool" key={tool.name}>
+                      <summary>
+                        <span>{tool.label || tool.name}</span>
+                        <code>{tool.name}</code>
+                      </summary>
+                      <p>{tool.description}</p>
+                      {functionSchema ? (
+                        <pre>{JSON.stringify(functionSchema.parameters || {}, null, 2)}</pre>
+                      ) : null}
+                    </details>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="agent-tools-status">{error || '正在读取工具…'}</div>
+            )}
+          </main>
+        </div>
       </div>
       <WindowResizeGrip hidden={maximized} />
     </>

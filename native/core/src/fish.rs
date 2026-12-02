@@ -297,9 +297,18 @@ CREATE TABLE IF NOT EXISTS watched (
     at     INTEGER NOT NULL,
     source TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS chats (
+    id            TEXT PRIMARY KEY,
+    title         TEXT NOT NULL DEFAULT '',
+    created_at    INTEGER NOT NULL DEFAULT 0,
+    updated_at    INTEGER NOT NULL DEFAULT 0,
+    message_count INTEGER NOT NULL DEFAULT 0,
+    data          TEXT NOT NULL DEFAULT '{}'
+);
 CREATE INDEX IF NOT EXISTS idx_verdicts_at ON verdicts(at DESC);
 CREATE INDEX IF NOT EXISTS idx_queue_state ON queue(state, priority DESC);
 CREATE INDEX IF NOT EXISTS idx_watched_at ON watched(at DESC);
+CREATE INDEX IF NOT EXISTS idx_chats_updated ON chats(updated_at DESC);
 INSERT INTO kv (k, v) VALUES ('schema_version', '2') ON CONFLICT(k) DO UPDATE SET v = excluded.v;
 "#;
 
@@ -980,11 +989,43 @@ struct AgentRunState {
 /// kept across user turns, so "open that video" then "watch the first minute"
 /// works without repeating the context.
 struct ChatSession {
+    /// Stable id of this conversation in the `chats` table.
+    id: String,
+    /// First user line, shown in the standalone Agent conversation list.
+    title: String,
     messages: Vec<serde_json::Value>,
     tools: AgentRunState,
     work_dir: PathBuf,
     /// Stable OpenCode Go routing id for every turn of this conversation.
     session: String,
+}
+
+/// One persisted conversation. The API messages and the visible transcript
+/// travel together so switching back restores both what the model remembers
+/// and what the owner sees.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct SavedChat {
+    id: String,
+    title: String,
+    agent: AgentView,
+    messages: Vec<serde_json::Value>,
+    opened: Option<OpenedVideo>,
+    work_dir: String,
+    session: String,
+    tokens_in: u64,
+    tokens_out: u64,
+    /// Contact-sheet key -> file path, so a restored transcript can still load
+    /// the images its tool rows reference.
+    images: HashMap<String, String>,
+}
+
+#[derive(Serialize)]
+struct ChatMeta {
+    id: String,
+    title: String,
+    updated_at: i64,
+    message_count: i64,
 }
 
 /// What one tool call produced for the transcript and the model.
@@ -1885,7 +1926,10 @@ impl FishEngine {
             if let Ok(mut slot) = self.agent_work_dir.lock() {
                 *slot = Some(work_dir.clone());
             }
+            let session = opencode_session("chat");
             *guard = Some(ChatSession {
+                id: session.clone(),
+                title: String::new(),
                 messages: vec![serde_json::json!({ "role": "system", "content": system })],
                 tools: AgentRunState {
                     opened: None,
@@ -1903,7 +1947,7 @@ impl FishEngine {
                     chat: true,
                 },
                 work_dir,
-                session: opencode_session("chat"),
+                session,
             });
         }
         let Some(mut chat) = guard.take() else {
@@ -1922,7 +1966,7 @@ impl FishEngine {
             title: "你".to_string(),
             state: "ok".to_string(),
             detail: clip(&collapse_ws(&text), 180),
-            thinking: text,
+            thinking: text.clone(),
             tool: "user".to_string(),
             ..AgentStepView::default()
         });
@@ -1930,6 +1974,12 @@ impl FishEngine {
             agent.state = "running".to_string();
             agent.note = "正在回复…".to_string();
         });
+        if chat.title.trim().is_empty() {
+            chat.title = chat_title(&text);
+        }
+        if let Err(error) = self.persist_chat(&chat) {
+            crate::debug_log(&format!("agent chat persist failed: {error:#}"));
+        }
         self.set_state(FishState::Running);
         self.publish();
 
@@ -1944,6 +1994,9 @@ impl FishEngine {
                 let (chat, result) = engine.run_chat_turn(&config, generation, chat, session);
                 if let Ok(mut slot) = engine.chat.lock() {
                     *slot = Some(chat);
+                }
+                if let Err(error) = engine.persist_current_chat() {
+                    crate::debug_log(&format!("agent chat persist failed: {error:#}"));
                 }
                 engine.cancel_current.store(false, Ordering::SeqCst);
                 match result {
@@ -2002,6 +2055,183 @@ impl FishEngine {
         self.publish();
     }
 
+    /// Conversations persisted for the standalone Agent window, newest first.
+    pub fn chat_list(&self) -> Result<serde_json::Value> {
+        let current = self
+            .chat
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|chat| chat.id.clone()));
+        let db = self.db.lock().map_err(|_| anyhow!("对话数据库不可用"))?;
+        let mut statement = db.prepare(
+            "SELECT id, title, updated_at, message_count FROM chats \
+             ORDER BY updated_at DESC LIMIT 100",
+        )?;
+        let items = statement
+            .query_map([], |row| {
+                Ok(ChatMeta {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    updated_at: row.get(2)?,
+                    message_count: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(serde_json::json!({ "current": current, "items": items }))
+    }
+
+    /// Restore one persisted conversation into the live chat slot.
+    pub fn select_chat(&self, id: &str) -> Result<()> {
+        if self.chat_busy.load(Ordering::SeqCst) {
+            bail!("Agent 正在回复，等它说完");
+        }
+        let id = id.trim();
+        if id.is_empty() {
+            bail!("需要对话 id");
+        }
+        self.persist_current_chat()?;
+        let data: Option<String> = {
+            let db = self.db.lock().map_err(|_| anyhow!("对话数据库不可用"))?;
+            db.query_row(
+                "SELECT data FROM chats WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?
+        };
+        let Some(data) = data else {
+            bail!("对话不存在");
+        };
+        let saved: SavedChat = serde_json::from_str(&data).context("读取对话失败")?;
+        let work_dir = PathBuf::from(&saved.work_dir);
+        std::fs::create_dir_all(&work_dir)
+            .with_context(|| format!("创建对话工作目录失败：{}", work_dir.display()))?;
+        let mut agent = saved.agent;
+        agent.state = "idle".to_string();
+        agent.note = "等你说话。".to_string();
+        let current = saved
+            .opened
+            .as_ref()
+            .map(|opened| (opened.bvid.clone(), opened.title.clone()));
+        let system = if agent.system_prompt.trim().is_empty() {
+            agent_tools::CHAT_SYSTEM_PROMPT.to_string()
+        } else {
+            agent.system_prompt.clone()
+        };
+        let chat = ChatSession {
+            id: saved.id,
+            title: saved.title,
+            messages: saved.messages,
+            tools: AgentRunState {
+                opened: saved.opened,
+                movie: None,
+                work_dir: work_dir.clone(),
+                clip_count: 0,
+                clips: Vec::new(),
+                network_bytes: 0,
+                system_prompt: system,
+                user_prompt: String::new(),
+                total_in: saved.tokens_in,
+                total_out: saved.tokens_out,
+                rate: None,
+                no_candidates: false,
+                chat: true,
+            },
+            work_dir: work_dir.clone(),
+            session: saved.session,
+        };
+        if let Ok(mut slot) = self.chat.lock() {
+            *slot = Some(chat);
+        }
+        if let Ok(mut slot) = self.agent.lock() {
+            *slot = Some(agent);
+        }
+        if let Ok(mut slot) = self.agent_work_dir.lock() {
+            *slot = Some(work_dir);
+        }
+        self.clear_agent_images();
+        if let Ok(mut map) = self.agent_images.lock() {
+            for (key, path) in saved.images {
+                map.insert(key, PathBuf::from(path));
+            }
+        }
+        self.set_current(current);
+        self.set_state(FishState::Idle);
+        self.publish();
+        Ok(())
+    }
+
+    fn persist_current_chat(&self) -> Result<()> {
+        let guard = self
+            .chat
+            .lock()
+            .map_err(|_| anyhow!("Agent 会话状态不可用"))?;
+        if let Some(chat) = guard.as_ref() {
+            self.persist_chat(chat)?;
+        }
+        Ok(())
+    }
+
+    fn persist_chat(&self, chat: &ChatSession) -> Result<()> {
+        let has_user = chat
+            .messages
+            .iter()
+            .any(|message| message.get("role").and_then(|value| value.as_str()) == Some("user"));
+        if !has_user {
+            return Ok(());
+        }
+        let agent = self
+            .agent
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+            .unwrap_or_default();
+        let mut images = HashMap::new();
+        if let Ok(map) = self.agent_images.lock() {
+            for step in &agent.steps {
+                for image in &step.images {
+                    if let Some(path) = map.get(&image.key) {
+                        images.insert(image.key.clone(), path.to_string_lossy().to_string());
+                    }
+                }
+            }
+        }
+        let messages = chat
+            .messages
+            .iter()
+            .filter_map(strip_chat_images)
+            .collect::<Vec<_>>();
+        let saved = SavedChat {
+            id: chat.id.clone(),
+            title: chat.title.clone(),
+            agent,
+            messages,
+            opened: chat.tools.opened.clone(),
+            work_dir: chat.work_dir.to_string_lossy().to_string(),
+            session: chat.session.clone(),
+            tokens_in: chat.tools.total_in,
+            tokens_out: chat.tools.total_out,
+            images,
+        };
+        let data = serde_json::to_string(&saved)?;
+        let db = self.db.lock().map_err(|_| anyhow!("对话数据库不可用"))?;
+        db.execute(
+            "INSERT INTO chats (id, title, created_at, updated_at, message_count, data) \
+             VALUES (?1, ?2, ?3, ?3, ?4, ?5) \
+             ON CONFLICT(id) DO UPDATE SET title = excluded.title, \
+             updated_at = excluded.updated_at, message_count = excluded.message_count, \
+             data = excluded.data",
+            params![
+                chat.id,
+                chat.title,
+                now(),
+                chat.messages.len() as i64,
+                data
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Start a fresh conversation and release the old contact sheets.
     pub fn reset_chat(&self) -> Result<()> {
         if self.chat_busy.load(Ordering::SeqCst) {
@@ -2009,7 +2239,17 @@ impl FishEngine {
         }
         let previous = self.chat.lock().ok().and_then(|mut guard| guard.take());
         if let Some(session) = previous {
-            let _ = std::fs::remove_dir_all(&session.work_dir);
+            let has_user = session
+                .messages
+                .iter()
+                .any(|message| message.get("role").and_then(|value| value.as_str()) == Some("user"));
+            if has_user {
+                if let Err(error) = self.persist_chat(&session) {
+                    crate::debug_log(&format!("agent chat persist failed: {error:#}"));
+                }
+            } else {
+                let _ = std::fs::remove_dir_all(&session.work_dir);
+            }
         }
         self.clear_agent_images();
         if let Ok(mut slot) = self.agent_work_dir.lock() {
@@ -6369,6 +6609,42 @@ fn collapse_ws(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The first user line, trimmed for the standalone Agent conversation list.
+fn chat_title(text: &str) -> String {
+    let title = clip(&collapse_ws(text), 32);
+    if title.trim().is_empty() {
+        "新对话".to_string()
+    } else {
+        title
+    }
+}
+
+/// Contact-sheet data URLs only live on the live request. Persisting them
+/// would fill the database with base64; the transcript keeps the image
+/// descriptors and loads the files from the conversation work directory.
+fn strip_chat_images(message: &serde_json::Value) -> Option<serde_json::Value> {
+    let Some(parts) = message.get("content").and_then(|value| value.as_array()) else {
+        return Some(message.clone());
+    };
+    if !parts
+        .iter()
+        .any(|part| part.get("type").and_then(|value| value.as_str()) == Some("image_url"))
+    {
+        return Some(message.clone());
+    }
+    let kept = parts
+        .iter()
+        .filter(|part| part.get("type").and_then(|value| value.as_str()) != Some("image_url"))
+        .cloned()
+        .collect::<Vec<_>>();
+    if kept.is_empty() {
+        return None;
+    }
+    let mut message = message.clone();
+    message["content"] = serde_json::Value::Array(kept);
+    Some(message)
+}
+
 /// `754` → `12:34`, `3725` → `1:02:05`.
 /// Keep a `watch_clip` request inside the 5–120 s window and the video. A
 /// model that asks for 130 s gets a 120 s clip plus a note, not a failed tool
@@ -6844,6 +7120,95 @@ mod tests {
                 .expect("version count");
             assert_eq!(versions, 1, "re-open must not duplicate the version row");
         }
+        drop(engine);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn chat_storage_drops_image_payloads() {
+        let message = serde_json::json!({
+            "role": "user",
+            "content": [
+                { "type": "text", "text": "画面拼图" },
+                { "type": "image_url", "image_url": { "url": "data:image/jpeg;base64,AAAA" } }
+            ]
+        });
+        let stored = strip_chat_images(&message).expect("text kept");
+        let parts = stored["content"].as_array().expect("parts");
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0]["type"], "text");
+
+        let only_image = serde_json::json!({
+            "role": "user",
+            "content": [{ "type": "image_url", "image_url": { "url": "data:image/jpeg;base64,AAAA" } }]
+        });
+        assert!(strip_chat_images(&only_image).is_none());
+    }
+
+    #[test]
+    fn chat_sessions_persist_and_restore() {
+        let path = temp_db("chats");
+        let engine = FishEngine::open_at(&path).expect("open");
+        let work_dir = path.parent().expect("dir").join("chat-work");
+        std::fs::create_dir_all(&work_dir).expect("work dir");
+        let chat = ChatSession {
+            id: "chat-test".to_string(),
+            title: "测试对话".to_string(),
+            messages: vec![
+                serde_json::json!({ "role": "system", "content": "system" }),
+                serde_json::json!({ "role": "user", "content": "你好" }),
+            ],
+            tools: AgentRunState {
+                opened: None,
+                movie: None,
+                work_dir: work_dir.clone(),
+                clip_count: 0,
+                clips: Vec::new(),
+                network_bytes: 0,
+                system_prompt: "system".to_string(),
+                user_prompt: String::new(),
+                total_in: 12,
+                total_out: 34,
+                rate: None,
+                no_candidates: false,
+                chat: true,
+            },
+            work_dir: work_dir.clone(),
+            session: "chat-session".to_string(),
+        };
+        {
+            let mut agent = engine.agent.lock().expect("agent");
+            let mut view = AgentView::begin_chat("test-model");
+            view.system_prompt = "system".to_string();
+            view.push_step(AgentStepView {
+                id: "msg-1".to_string(),
+                kind: "user".to_string(),
+                title: "你".to_string(),
+                state: "ok".to_string(),
+                thinking: "你好".to_string(),
+                tool: "user".to_string(),
+                ..AgentStepView::default()
+            });
+            *agent = Some(view);
+        }
+        engine.persist_chat(&chat).expect("persist");
+        let list = engine.chat_list().expect("list");
+        assert_eq!(list["items"].as_array().expect("items").len(), 1);
+        assert_eq!(list["items"][0]["title"], "测试对话");
+
+        *engine.chat.lock().expect("chat") = None;
+        *engine.agent.lock().expect("agent") = None;
+        engine.select_chat("chat-test").expect("select");
+        {
+            let guard = engine.chat.lock().expect("chat");
+            let restored = guard.as_ref().expect("restored");
+            assert_eq!(restored.id, "chat-test");
+            assert_eq!(restored.tools.total_in, 12);
+            assert_eq!(restored.tools.total_out, 34);
+            assert_eq!(restored.messages.len(), 2);
+        }
+        let snapshot = engine.snapshot();
+        assert_eq!(snapshot.agent.expect("agent").state, "idle");
         drop(engine);
         cleanup(&path);
     }

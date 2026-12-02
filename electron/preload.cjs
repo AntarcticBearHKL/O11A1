@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld('o11a1', {
     show: () => ipcRenderer.invoke('window:show'),
     quit: () => ipcRenderer.invoke('app:quit'),
     startDrag: () => ipcRenderer.invoke('window:start-drag'),
+    openAgentTools: () => ipcRenderer.invoke('window:open-agent-tools'),
     beginDrag: () => ipcRenderer.invoke('window:begin-drag'),
     endDrag: () => ipcRenderer.invoke('window:end-drag'),
     beginResize: () => ipcRenderer.invoke('window:begin-resize'),
