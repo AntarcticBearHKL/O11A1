@@ -47,12 +47,6 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
             timeout_s: 600,
         },
         AgentToolSpec {
-            name: "rate_video",
-            label: "点评打分",
-            description: "给出这个视频的最终评分、结论和依据。",
-            timeout_s: 10,
-        },
-        AgentToolSpec {
             name: "search_videos",
             label: "搜索视频",
             description: "按关键词搜索 B 站视频。",
@@ -95,9 +89,27 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
             timeout_s: 60,
         },
         AgentToolSpec {
-            name: "my_bilibili",
-            label: "我的 B 站",
-            description: "历史、稍后再看、收藏夹、动态、未读。",
+            name: "history",
+            label: "历史",
+            description: "观看历史和稍后再看。",
+            timeout_s: 60,
+        },
+        AgentToolSpec {
+            name: "favorites",
+            label: "收藏夹",
+            description: "收藏夹分类，以及每个分类里的视频。",
+            timeout_s: 60,
+        },
+        AgentToolSpec {
+            name: "dynamic",
+            label: "动态",
+            description: "关注动态，按游标翻页。",
+            timeout_s: 60,
+        },
+        AgentToolSpec {
+            name: "messages",
+            label: "消息",
+            description: "未读回复、@、点赞和总数。",
             timeout_s: 60,
         },
         AgentToolSpec {
@@ -109,14 +121,14 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
         AgentToolSpec {
             name: "collect",
             label: "互动",
-            description: "点赞、投币、收藏、关注；需用户明确要求。",
+            description: "对视频点赞、投币、收藏；需用户明确要求。",
             timeout_s: 30,
         },
         AgentToolSpec {
-            name: "compare_videos",
-            label: "对比视频",
-            description: "对比 2-4 个视频的基本信息。",
-            timeout_s: 90,
+            name: "follow",
+            label: "关注",
+            description: "关注或取关 UP 主；可用 mid 或 bvid。",
+            timeout_s: 30,
         },
     ]
 }
@@ -134,10 +146,13 @@ pub fn tool_label(name: &str) -> &'static str {
         "related_videos" => "相关推荐",
         "search_in_video" => "视频内搜索",
         "video_peaks" => "高能时刻",
-        "my_bilibili" => "我的 B 站",
+        "history" => "历史",
+        "favorites" => "收藏夹",
+        "dynamic" => "动态",
+        "messages" => "消息",
         "my_followings" => "我的关注",
         "collect" => "互动",
-        "compare_videos" => "对比视频",
+        "follow" => "关注",
         _ => "工具",
     }
 }
@@ -267,12 +282,12 @@ pub fn tool_definitions() -> serde_json::Value {
 }
 
 /// The tool schemas used by the conversational Agent. The legacy one-shot
-/// watch loop keeps [`tool_definitions`]; chat tools only change the wording so
-/// the model does not treat `rate_video` as a mandatory end-of-run step.
+/// watch loop keeps [`tool_definitions`]; the chat surface drops the rating
+/// tool and appends the account / discovery tools below.
 pub fn chat_tool_definitions() -> serde_json::Value {
     let mut tools = tool_definitions();
     if let Some(items) = tools.as_array_mut() {
-        for tool in items {
+        for tool in items.iter_mut() {
             let Some(function) = tool.get_mut("function").and_then(|value| value.as_object_mut()) else {
                 continue;
             };
@@ -285,27 +300,19 @@ pub fn chat_tool_definitions() -> serde_json::Value {
                 "list_videos" => "读取一批首页推荐视频。用户也可以直接给 BV 号，不一定要用这个。",
                 "open_video" => "打开一个视频，读取标题、UP、时长、简介、评论、字幕和弹幕。可以随时换视频。",
                 "watch_clip" => "看一个视频的某一段：返回这一段的字幕、弹幕和按间隔抽取的画面拼图，一次 5-120 秒。",
-                "rate_video" => "可选：给当前打开的视频生成一张评分卡。不会结束对话或自动切换视频。",
                 _ => continue,
             };
             function.insert(
                 "description".to_string(),
                 serde_json::Value::String(description.to_string()),
             );
-            if name == "rate_video" {
-                if let Some(properties) = function
-                    .get_mut("parameters")
-                    .and_then(|value| value.get_mut("properties"))
-                    .and_then(|value| value.as_object_mut())
-                {
-                    for key in ["reasons", "tags"] {
-                        if let Some(slot) = properties.get_mut(key).and_then(|value| value.as_object_mut()) {
-                            slot.remove("maxItems");
-                        }
-                    }
-                }
-            }
         }
+        items.retain(|tool| {
+            tool.get("function")
+                .and_then(|value| value.get("name"))
+                .and_then(|value| value.as_str())
+                != Some("rate_video")
+        });
     }
     if let Some(items) = tools.as_array_mut() {
         if let Some(extra) = extra_chat_tools().as_array() {
@@ -442,17 +449,57 @@ fn extra_chat_tools() -> serde_json::Value {
         {
             "type": "function",
             "function": {
-                "name": "my_bilibili",
-                "description": "读取当前账号的 B 站数据：观看历史、稍后再看、收藏夹、关注动态、未读消息。folder_id 只在 favorites 时使用。",
+                "name": "history",
+                "description": "读取当前账号的观看历史或稍后再看。source=history 读观看历史，source=watch_later 读稍后再看。",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "section": { "type": "string", "enum": ["history", "watch_later", "favorites", "dynamic", "unread"] },
-                        "limit": { "type": "integer", "minimum": 1, "maximum": 30 },
-                        "folder_id": { "type": "integer" },
-                        "offset": { "type": "string" }
+                        "source": { "type": "string", "enum": ["history", "watch_later"], "description": "默认 history。" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 30, "description": "返回条数，默认 10。" }
                     },
-                    "required": ["section"]
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "favorites",
+                "description": "读取收藏夹分类：不传 folder_id 时列出所有分类及视频数；传 folder_id 时读取该分类里的视频。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "folder_id": { "type": "integer", "description": "收藏夹 id；省略时列出分类。" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 30, "description": "返回条数，默认 10。" }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "dynamic",
+                "description": "读取当前账号的关注动态。offset 传上一页返回的 next_offset 可继续翻页。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 30, "description": "返回条数，默认 10。" },
+                        "offset": { "type": "string", "description": "分页游标；省略时读第一页。" }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "messages",
+                "description": "读取当前账号的未读消息数：回复、@、点赞和总数。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
                 }
             }
         },
@@ -474,13 +521,12 @@ fn extra_chat_tools() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "collect",
-                "description": "对视频或 UP 执行明确要求的互动：点赞/取消点赞、投币、收藏/取消收藏、关注/取关。只有用户明确要求时才调用，不要主动做。",
+                "description": "对视频执行明确要求的互动：点赞/取消点赞、投币、收藏/取消收藏。只有用户明确要求时才调用，不要主动做。",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "action": { "type": "string", "enum": ["like", "unlike", "coin", "favorite", "unfavorite", "follow", "unfollow"] },
+                        "action": { "type": "string", "enum": ["like", "unlike", "coin", "favorite", "unfavorite"] },
                         "bvid": { "type": "string", "description": "省略时用当前打开的视频。" },
-                        "mid": { "type": "integer", "description": "关注/取关的 UP mid。" },
                         "folder_id": { "type": "integer", "description": "收藏夹 id；省略时用默认收藏夹。" },
                         "multiply": { "type": "integer", "minimum": 1, "maximum": 2, "description": "投币数，默认 1。" },
                         "select_like": { "type": "boolean", "description": "投币时同时点赞，默认 false。" }
@@ -492,19 +538,16 @@ fn extra_chat_tools() -> serde_json::Value {
         {
             "type": "function",
             "function": {
-                "name": "compare_videos",
-                "description": "一次对比 2-4 个视频的基本信息、播放量、时长、分区和简介，用于帮用户选一个。",
+                "name": "follow",
+                "description": "关注或取关一个 UP 主；优先用 mid，也可以传视频 bvid 由它解析 UP。可先用 open_up / search_users / my_followings 获取 mid。只有用户明确要求时才调用，不要主动做。",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "bvids": {
-                            "type": "array",
-                            "items": { "type": "string" },
-                            "minItems": 2,
-                            "maxItems": 4
-                        }
+                        "action": { "type": "string", "enum": ["follow", "unfollow"], "description": "follow 关注，unfollow 取关。" },
+                        "mid": { "type": "integer", "minimum": 1, "description": "UP 主的 mid；省略时用 bvid 解析。" },
+                        "bvid": { "type": "string", "description": "用于解析 UP 的视频 bvid；省略时用当前打开的视频。" }
                     },
-                    "required": ["bvids"]
+                    "required": ["action"]
                 }
             }
         }
@@ -916,14 +959,26 @@ mod tests {
             "related_videos",
             "search_in_video",
             "video_peaks",
-            "my_bilibili",
+            "history",
+            "favorites",
+            "dynamic",
+            "messages",
             "my_followings",
             "collect",
-            "compare_videos",
+            "follow",
         ] {
             assert!(chat.iter().any(|item| item == name), "chat schema misses {name}");
             assert!(!watch.iter().any(|item| item == name), "watch schema gained {name}");
         }
+        for removed in ["rate_video", "my_bilibili", "compare_videos"] {
+            assert!(!chat.iter().any(|item| item == removed), "chat schema kept {removed}");
+        }
+        assert!(watch.iter().any(|item| item == "rate_video"), "watch schema lost rate_video");
+        assert_eq!(chat.len(), 17);
         assert_eq!(tool_label("video_peaks"), "高能时刻");
+        assert_eq!(tool_label("history"), "历史");
+        assert_eq!(tool_label("favorites"), "收藏夹");
+        assert_eq!(tool_label("dynamic"), "动态");
+        assert_eq!(tool_label("messages"), "消息");
     }
 }

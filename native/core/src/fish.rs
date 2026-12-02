@@ -3233,10 +3233,13 @@ impl FishEngine {
             "related_videos" => self.tool_related_videos(session, state, &args),
             "search_in_video" => self.tool_search_in_video(session, state, &args),
             "video_peaks" => self.tool_video_peaks(session, state, &args),
-            "my_bilibili" => self.tool_my_bilibili(session, &args),
+            "history" => self.tool_history(session, &args),
+            "favorites" => self.tool_favorites(session, &args),
+            "dynamic" => self.tool_dynamic(session, &args),
+            "messages" => self.tool_messages(session),
             "my_followings" => self.tool_my_followings(session, &args),
             "collect" => self.tool_collect(session, state, &args),
-            "compare_videos" => self.tool_compare_videos(session, &args),
+            "follow" => self.tool_follow(session, state, &args),
             other => Err(anyhow!("未知工具：{other}")),
         }?;
         if outcome.content.trim().is_empty() {
@@ -4219,13 +4222,13 @@ impl FishEngine {
         ))
     }
 
-    fn tool_my_bilibili(
+    fn tool_history(
         &self,
         session: &Arc<Session>,
         args: &serde_json::Value,
     ) -> Result<AgentToolOutcome> {
-        let section = args
-            .get("section")
+        let source = args
+            .get("source")
             .and_then(|value| value.as_str())
             .unwrap_or("history");
         let limit = args
@@ -4233,17 +4236,10 @@ impl FishEngine {
             .and_then(|value| value.as_u64())
             .unwrap_or(10)
             .clamp(1, 30) as usize;
-        let folder_id = args
-            .get("folder_id")
-            .and_then(|value| value.as_i64())
-            .unwrap_or(0);
-        let offset = args
-            .get("offset")
-            .and_then(|value| value.as_str())
-            .unwrap_or("");
-        let (label, items) = match section {
+        let (label, present, has_more, items) = match source {
             "history" => {
                 let page = runtime().block_on(session.history(0, 0, ""))?;
+                let has_more = page.has_more;
                 let items: Vec<serde_json::Value> = page
                     .items
                     .into_iter()
@@ -4259,7 +4255,7 @@ impl FishEngine {
                         })
                     })
                     .collect();
-                ("观看历史".to_string(), items)
+                ("观看历史", "history", has_more, items)
             }
             "watch_later" => {
                 let page = runtime().block_on(session.toview())?;
@@ -4278,84 +4274,140 @@ impl FishEngine {
                         })
                     })
                     .collect();
-                ("稍后再看".to_string(), items)
+                ("稍后再看", "watch_later", false, items)
             }
-            "favorites" => {
-                if folder_id > 0 {
-                    let (rows, _) = runtime().block_on(session.fav_items(folder_id, 1))?;
-                    let items: Vec<serde_json::Value> = rows
-                        .into_iter()
-                        .take(limit)
-                        .map(|row| {
-                            serde_json::json!({
-                                "bvid": row.bvid,
-                                "title": clip(&row.title, 120),
-                                "up_name": row.owner,
-                                "duration_s": row.duration,
-                                "view": row.view,
-                            })
-                        })
-                        .collect();
-                    (format!("收藏夹 {folder_id}"), items)
-                } else {
-                    let folders = runtime().block_on(session.fav_folders())?;
-                    let items: Vec<serde_json::Value> = folders
-                        .into_iter()
-                        .take(limit)
-                        .map(|folder| {
-                            serde_json::json!({
-                                "folder_id": folder.id,
-                                "name": folder.name,
-                                "count": folder.count,
-                            })
-                        })
-                        .collect();
-                    ("收藏夹".to_string(), items)
-                }
-            }
-            "dynamic" => {
-                let page = runtime().block_on(session.dynamic_feed(offset, "all"))?;
-                let items: Vec<serde_json::Value> = page
-                    .items
-                    .into_iter()
-                    .take(limit)
-                    .map(|row| {
-                        serde_json::json!({
-                            "author": row.author_name,
-                            "author_mid": row.author_mid,
-                            "time": row.pub_time,
-                            "text": clip(&row.text, 220),
-                            "bvid": row.archive_bvid,
-                            "title": clip(&row.archive_title, 120),
-                            "likes": row.like_count,
-                            "comments": row.comment_count,
-                        })
-                    })
-                    .collect();
-                ("关注动态".to_string(), items)
-            }
-            "unread" => {
-                let unread = runtime().block_on(session.msg_unread())?;
-                let items = vec![serde_json::json!({
-                    "total": unread.total,
-                    "reply": unread.reply,
-                    "at": unread.at,
-                    "like": unread.like,
-                })];
-                ("未读消息".to_string(), items)
-            }
-            other => bail!("my_bilibili 不支持 section={other}"),
+            other => bail!("history 不支持 source={other}"),
         };
         let count = items.len();
         let output = serde_json::json!({
-            "section": section,
-            "label": label.clone(),
+            "source": present,
+            "label": label,
+            "count": count,
+            "has_more": has_more,
+            "items": items,
+        });
+        Ok(plain_tool_outcome(
+            output,
+            format!("{} · {} 条", label, count),
+        ))
+    }
+
+    fn tool_favorites(
+        &self,
+        session: &Arc<Session>,
+        args: &serde_json::Value,
+    ) -> Result<AgentToolOutcome> {
+        let limit = args
+            .get("limit")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(10)
+            .clamp(1, 30) as usize;
+        let folder_id = args
+            .get("folder_id")
+            .and_then(|value| value.as_i64())
+            .unwrap_or(0);
+        let (label, items) = if folder_id > 0 {
+            let (rows, _) = runtime().block_on(session.fav_items(folder_id, 1))?;
+            let items: Vec<serde_json::Value> = rows
+                .into_iter()
+                .take(limit)
+                .map(|row| {
+                    serde_json::json!({
+                        "bvid": row.bvid,
+                        "title": clip(&row.title, 120),
+                        "up_name": row.owner,
+                        "duration_s": row.duration,
+                        "view": row.view,
+                    })
+                })
+                .collect();
+            (format!("收藏夹 {folder_id}"), items)
+        } else {
+            let folders = runtime().block_on(session.fav_folders())?;
+            let items: Vec<serde_json::Value> = folders
+                .into_iter()
+                .take(limit)
+                .map(|folder| {
+                    serde_json::json!({
+                        "folder_id": folder.id,
+                        "name": folder.name,
+                        "count": folder.count,
+                    })
+                })
+                .collect();
+            ("收藏夹分类".to_string(), items)
+        };
+        let count = items.len();
+        let output = serde_json::json!({
+            "folder_id": folder_id,
+            "label": label,
             "count": count,
             "items": items,
         });
         Ok(plain_tool_outcome(
             output,
             format!("{} · {} 条", label, count),
+        ))
+    }
+
+    fn tool_dynamic(
+        &self,
+        session: &Arc<Session>,
+        args: &serde_json::Value,
+    ) -> Result<AgentToolOutcome> {
+        let limit = args
+            .get("limit")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(10)
+            .clamp(1, 30) as usize;
+        let offset = args
+            .get("offset")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        let page = runtime().block_on(session.dynamic_feed(offset, "all"))?;
+        let has_more = page.has_more;
+        let next_offset = page.offset;
+        let items: Vec<serde_json::Value> = page
+            .items
+            .into_iter()
+            .take(limit)
+            .map(|row| {
+                serde_json::json!({
+                    "author": row.author_name,
+                    "author_mid": row.author_mid,
+                    "time": row.pub_time,
+                    "text": clip(&row.text, 220),
+                    "bvid": row.archive_bvid,
+                    "title": clip(&row.archive_title, 120),
+                    "likes": row.like_count,
+                    "comments": row.comment_count,
+                })
+            })
+            .collect();
+        let count = items.len();
+        let output = serde_json::json!({
+            "count": count,
+            "has_more": has_more,
+            "next_offset": next_offset,
+            "items": items,
+        });
+        Ok(plain_tool_outcome(
+            output,
+            format!("关注动态 · {} 条", count),
+        ))
+    }
+
+    fn tool_messages(&self, session: &Arc<Session>) -> Result<AgentToolOutcome> {
+        let unread = runtime().block_on(session.msg_unread())?;
+        let output = serde_json::json!({
+            "total": unread.total,
+            "reply": unread.reply,
+            "at": unread.at,
+            "like": unread.like,
+        });
+        Ok(plain_tool_outcome(
+            output,
+            format!("未读消息 · {} 条", unread.total),
         ))
     }
 
@@ -4414,6 +4466,12 @@ impl FishEngine {
         if action.is_empty() {
             bail!("collect 需要 action");
         }
+        if !matches!(
+            action.as_str(),
+            "like" | "unlike" | "coin" | "favorite" | "unfavorite"
+        ) {
+            bail!("collect 不支持 action={action}");
+        }
         let mut bvid = args
             .get("bvid")
             .and_then(|value| value.as_str())
@@ -4429,20 +4487,13 @@ impl FishEngine {
             .get("folder_id")
             .and_then(|value| value.as_i64())
             .unwrap_or(0);
-        let mut mid = args.get("mid").and_then(|value| value.as_i64()).unwrap_or(0);
-        let mut aid = 0i64;
-        if matches!(action.as_str(), "like" | "unlike" | "coin" | "favorite" | "unfavorite") {
-            if bvid.is_empty() {
-                bail!("{action} 需要 bvid 或当前打开的视频");
-            }
-            aid = match state.opened.as_ref() {
-                Some(opened) if opened.bvid == bvid => opened.aid,
-                _ => runtime().block_on(session.fish_meta(&bvid))?.aid,
-            };
+        if bvid.is_empty() {
+            bail!("{action} 需要 bvid 或当前打开的视频");
         }
-        if matches!(action.as_str(), "follow" | "unfollow") && mid <= 0 && !bvid.is_empty() {
-            mid = runtime().block_on(session.fish_meta(&bvid))?.up_mid as i64;
-        }
+        let aid = match state.opened.as_ref() {
+            Some(opened) if opened.bvid == bvid => opened.aid,
+            _ => runtime().block_on(session.fish_meta(&bvid))?.aid,
+        };
         match action.as_str() {
             "like" | "unlike" => {
                 runtime().block_on(session.like(&bvid, action == "like"))?;
@@ -4475,14 +4526,7 @@ impl FishEngine {
                 let del: &[i64] = if action == "favorite" { &[] } else { &[folder_id] };
                 runtime().block_on(session.fav_deal(aid, add, del))?;
             }
-            "follow" | "unfollow" => {
-                if mid <= 0 {
-                    bail!("关注/取关需要 mid");
-                }
-                let act = if action == "follow" { 1 } else { 2 };
-                runtime().block_on(session.relation_modify(mid, act))?;
-            }
-            other => bail!("collect 不支持 action={other}"),
+            _ => unreachable!(),
         }
         let summary = format!("已{}", match action.as_str() {
             "like" => "点赞",
@@ -4490,8 +4534,6 @@ impl FishEngine {
             "coin" => "投币",
             "favorite" => "收藏",
             "unfavorite" => "取消收藏",
-            "follow" => "关注",
-            "unfollow" => "取关",
             _ => "完成",
         });
         let output = serde_json::json!({
@@ -4499,44 +4541,61 @@ impl FishEngine {
             "action": action,
             "bvid": bvid,
             "aid": aid,
-            "mid": mid,
             "folder_id": folder_id,
         });
         Ok(plain_tool_outcome(output, summary))
     }
 
-    fn tool_compare_videos(
+    fn tool_follow(
         &self,
         session: &Arc<Session>,
+        state: &mut AgentRunState,
         args: &serde_json::Value,
     ) -> Result<AgentToolOutcome> {
-        let bvids = args
-            .get("bvids")
-            .and_then(|value| value.as_array())
-            .ok_or_else(|| anyhow!("compare_videos 需要 bvids"))?;
-        if bvids.len() < 2 || bvids.len() > 4 {
-            bail!("compare_videos 需要 2-4 个 bvid");
+        let action = args
+            .get("action")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if !matches!(action.as_str(), "follow" | "unfollow") {
+            bail!("follow 需要 action=follow 或 unfollow");
         }
-        let mut items = Vec::new();
-        for bvid in bvids.iter().filter_map(|value| value.as_str()) {
-            let meta = runtime().block_on(session.fish_meta(bvid))?;
-            items.push(serde_json::json!({
-                "bvid": bvid,
-                "title": clip(&meta.title, 140),
-                "up_name": meta.up_name,
-                "duration_s": meta.duration_s,
-                "view": meta.view,
-                "pub_ts": meta.pub_ts,
-                "tname": meta.tname,
-                "desc": clip(&meta.desc, 220),
-            }));
+        let mut mid = args.get("mid").and_then(|value| value.as_i64()).unwrap_or(0);
+        let mut bvid = args
+            .get("bvid")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if bvid.is_empty() {
+            if let Some(opened) = state.opened.as_ref() {
+                bvid = opened.bvid.clone();
+            }
         }
-        let count = items.len();
-        let output = serde_json::json!({ "count": count, "items": items });
-        Ok(plain_tool_outcome(
-            output,
-            format!("对比 {} 个视频", count),
-        ))
+        if mid <= 0 {
+            if bvid.is_empty() {
+                bail!("关注/取关需要 mid 或 bvid");
+            }
+            mid = runtime().block_on(session.fish_meta(&bvid))?.up_mid as i64;
+        }
+        if mid <= 0 {
+            bail!("没有解析到 UP 的 mid");
+        }
+        let act = if action == "follow" { 1 } else { 2 };
+        runtime().block_on(session.relation_modify(mid, act))?;
+        let summary = if action == "follow" {
+            "已关注".to_string()
+        } else {
+            "已取关".to_string()
+        };
+        let output = serde_json::json!({
+            "accepted": true,
+            "action": action,
+            "mid": mid,
+            "bvid": bvid,
+        });
+        Ok(plain_tool_outcome(output, summary))
     }
 
     fn enqueue_candidates(&self, videos: &[Candidate]) -> Result<()> {
