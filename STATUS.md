@@ -448,7 +448,7 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
-- 产物：`release/O11A1 Setup 0.9.68.exe`（266,001,954 字节，SHA-256 `ac7eea75da1209b4630a6c9271d9aeb7358ee0461adf875d4dc0e41a7d734153`；含 FFmpeg 与 Chill Round Gothic 三个字重）。
+- 产物：`release/O11A1 Setup 0.9.68.exe`（266,002,565 字节，SHA-256 `b41c71fe5f2c41d7bc2aa048adcff22f7e9e1c18a132e3e718d89006f4935981`；含 FFmpeg 与 Chill Round Gothic 三个字重）。
 - `release-0.9.68/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 指向这里，`O11A1 Agent.lnk` 用 `--agent` 打开独立 Agent 窗口。
 - 0.9.68 实测：窗口化 1000×700 播放器打开信息侧栏后仍为 1000×700，独立的 `O11A1PlayerSidebar` 360×700 窗口贴在视频右侧，主画面和补边不变，底部工具条保持整窗居中；点击侧栏「评论」tab 和右键关闭都通过输入转发生效，拖动缩放时侧栏窗口同步跟随。F11 全屏 1920×1080 时侧栏切回画面内覆盖右侧 360px，工具条仍居中、右上角关闭按钮消失。竖屏源补边为同帧模糊副本，弹幕 band 每 8–20ms 重排、`dm_fps=118.8–123.0`，视频 `pos_ms` 持续推进。精准定位面板在打包应用 1046×588 窗口内实测 760×112，播放时 5 秒标签随刻度连续左移，长/中/短刻度分别为全高、2/3、1/3。0.9.67 的 UP 页首屏骨架与独立 Agent 验收继续保留。
 - 独立 Agent 实测：快捷方式启动后只有 Agent 窗口可见，主壳隐藏；再点普通快捷方式会显示主壳；引擎、账号与主壳共用同一进程；空会话有提示和输入框，可直接对话。

@@ -809,6 +809,58 @@ function loadAgentToolsRenderer(win) {
   }
 }
 
+function agentToolsBoundsPath() {
+  return path.join(dataRoot(), 'agent-tools-window.json');
+}
+
+/// Restore the tool window where the owner left it. A display change can
+/// leave the old coordinates off-screen, so clamp the whole rectangle into
+/// the nearest display's work area instead of opening an invisible window.
+function savedAgentToolsBounds() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(agentToolsBoundsPath(), 'utf8'));
+    const x = Number(raw.x);
+    const y = Number(raw.y);
+    const width = Number(raw.width);
+    const height = Number(raw.height);
+    if (![x, y, width, height].every(Number.isFinite)) return null;
+    const display = screen.getDisplayMatching({
+      x: Math.round(x),
+      y: Math.round(y),
+      width: Math.max(360, Math.round(width)),
+      height: Math.max(420, Math.round(height)),
+    });
+    const area = display.workArea;
+    const w = Math.min(Math.max(360, Math.round(width)), area.width);
+    const h = Math.min(Math.max(420, Math.round(height)), area.height);
+    return {
+      x: Math.min(Math.max(Math.round(x), area.x), area.x + area.width - w),
+      y: Math.min(Math.max(Math.round(y), area.y), area.y + area.height - h),
+      width: w,
+      height: h,
+    };
+  } catch {
+    return null;
+  }
+}
+
+let agentToolsSaveTimer = 0;
+
+function saveAgentToolsBounds(win) {
+  if (!win || win.isDestroyed() || win.isMinimized() || win.isFullScreen()) return;
+  try {
+    const bounds = win.isMaximized() ? win.getNormalBounds() : win.getBounds();
+    fs.writeFileSync(agentToolsBoundsPath(), JSON.stringify(bounds));
+  } catch {
+    /* keep the window usable even if the state file cannot be written */
+  }
+}
+
+function scheduleAgentToolsBounds(win) {
+  clearTimeout(agentToolsSaveTimer);
+  agentToolsSaveTimer = setTimeout(() => saveAgentToolsBounds(win), 250);
+}
+
 /// The tool catalogue lives in its own small window. It shares the Agent
 /// preload/engine, but has no composer or transcript.
 function createAgentToolsWindow() {
@@ -817,9 +869,9 @@ function createAgentToolsWindow() {
     agentToolsWindow.focus();
     return agentToolsWindow;
   }
+  const bounds = savedAgentToolsBounds();
   agentToolsWindow = new BrowserWindow({
-    width: 520,
-    height: 700,
+    ...(bounds || { width: 520, height: 700 }),
     minWidth: 360,
     minHeight: 420,
     frame: false,
@@ -827,7 +879,6 @@ function createAgentToolsWindow() {
     transparent: true,
     backgroundColor: '#00000000',
     icon: fs.existsSync(ICON) ? ICON : undefined,
-    parent: agentWindow && !agentWindow.isDestroyed() ? agentWindow : undefined,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -837,6 +888,12 @@ function createAgentToolsWindow() {
     },
   });
   agentToolsWindow.once('ready-to-show', () => agentToolsWindow.show());
+  agentToolsWindow.on('move', () => scheduleAgentToolsBounds(agentToolsWindow));
+  agentToolsWindow.on('resize', () => scheduleAgentToolsBounds(agentToolsWindow));
+  agentToolsWindow.on('close', () => {
+    clearTimeout(agentToolsSaveTimer);
+    saveAgentToolsBounds(agentToolsWindow);
+  });
   agentToolsWindow.on('closed', () => {
     agentToolsWindow = null;
   });
