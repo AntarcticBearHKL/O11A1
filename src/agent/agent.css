@@ -424,10 +424,13 @@
   display: flex;
   flex-direction: column;
 }
-.agent-dev-tool {
+.agent-tool-row {
   border-bottom: 1px solid var(--line);
+  transition: background 0.15s var(--ease), opacity 0.15s var(--ease);
 }
-.agent-dev-tool:last-child { border-bottom: 0; }
+.agent-tool-row:last-child { border-bottom: 0; }
+.agent-tool-row.dragging { opacity: 0.45; }
+.agent-tool-row.drop { background: var(--surface-2); border-radius: 8px; }
 .agent-dev-tool summary {
   display: flex;
   align-items: center;
@@ -439,7 +442,24 @@
   font-size: 12px;
 }
 .agent-dev-tool summary::-webkit-details-marker { display: none; }
-.agent-dev-tool summary span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-dev-tool summary .agent-dev-tool-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-tool-drag {
+  flex: none;
+  width: 14px;
+  color: var(--text-faint);
+  font-size: 13px;
+  line-height: 1;
+  text-align: center;
+  cursor: grab;
+  user-select: none;
+}
+.agent-tool-drag:active { cursor: grabbing; }
 .agent-dev-tool summary code {
   color: var(--text-faint);
   font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;

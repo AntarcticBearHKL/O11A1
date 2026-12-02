@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { call, formatCount } from '../api';
 import { AgentTrace } from '../components/AgentTrace';
 import { IconClose, IconList, IconMax, IconMin, IconRestore } from '../components/Icons';
@@ -6,6 +6,8 @@ import { WindowResizeGrip } from '../components/WindowResizeGrip';
 import { useToast } from '../hooks';
 import { createDemoState } from './demo';
 import type { FishAgent, FishChatList, FishChatMeta, FishState } from '../types';
+
+const TOOL_ORDER_KEY = 'o11a1:agent-tool-order:v1';
 
 function applyTheme(settings: any) {
   const dark = settings?.theme === 2;
@@ -545,6 +547,16 @@ function AgentTools() {
   const [info, setInfo] = useState<any>(null);
   const [error, setError] = useState('');
   const [maximized, setMaximized] = useState(false);
+  const [toolOrder, setToolOrder] = useState<string[]>(() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(TOOL_ORDER_KEY) || '[]');
+      return Array.isArray(parsed) ? parsed.filter((name: unknown): name is string => typeof name === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
+  const [dragTool, setDragTool] = useState<string | null>(null);
+  const [dropTool, setDropTool] = useState<string | null>(null);
 
   useEffect(() => {
     document.title = 'O11A1 · 工具';
@@ -591,6 +603,44 @@ function AgentTools() {
   const tools: any[] = Array.isArray(info?.tools) ? info.tools : [];
   const schema: any[] = Array.isArray(info?.schema) ? info.schema : [];
   const schemaFor = (name: string) => schema.find((item) => item?.function?.name === name)?.function;
+  const orderedTools = useMemo(() => {
+    const rank = new Map(toolOrder.map((name, index) => [name, index]));
+    return [...tools].sort(
+      (a, b) =>
+        (rank.get(a.name) ?? Number.MAX_SAFE_INTEGER) -
+        (rank.get(b.name) ?? Number.MAX_SAFE_INTEGER),
+    );
+  }, [tools, toolOrder]);
+
+  useEffect(() => {
+    if (!dragTool) return;
+    const clear = () => {
+      setDragTool(null);
+      setDropTool(null);
+    };
+    window.addEventListener('dragend', clear);
+    window.addEventListener('drop', clear);
+    return () => {
+      window.removeEventListener('dragend', clear);
+      window.removeEventListener('drop', clear);
+    };
+  }, [dragTool]);
+
+  const moveTool = (from: string, to: string) => {
+    const names = orderedTools.map((tool) => tool.name);
+    const fromIndex = names.indexOf(from);
+    const toIndex = names.indexOf(to);
+    if (fromIndex < 0 || toIndex < 0 || fromIndex === toIndex) return;
+    const next = [...names];
+    const [moved] = next.splice(fromIndex, 1);
+    next.splice(toIndex, 0, moved);
+    setToolOrder(next);
+    try {
+      localStorage.setItem(TOOL_ORDER_KEY, JSON.stringify(next));
+    } catch {
+      /* order still applies for this window even if storage is unavailable */
+    }
+  };
 
   const titlebarPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -632,21 +682,58 @@ function AgentTools() {
             </div>
           </header>
           <main className="agent-tools-body">
-            {tools.length ? (
+            {orderedTools.length ? (
               <div className="agent-dev-tool-list">
-                {tools.map((tool) => {
+                {orderedTools.map((tool) => {
                   const functionSchema = schemaFor(tool.name);
                   return (
-                    <details className="agent-dev-tool" key={tool.name}>
-                      <summary>
-                        <span>{tool.label || tool.name}</span>
-                        <code>{tool.name}</code>
-                      </summary>
-                      <p>{tool.description}</p>
-                      {functionSchema ? (
-                        <pre>{JSON.stringify(functionSchema.parameters || {}, null, 2)}</pre>
-                      ) : null}
-                    </details>
+                    <div
+                      className={`agent-tool-row${dragTool === tool.name ? ' dragging' : ''}${dropTool === tool.name ? ' drop' : ''}`}
+                      key={tool.name}
+                      onDragOver={(event) => {
+                        if (!dragTool) return;
+                        event.preventDefault();
+                        if (dragTool !== tool.name) setDropTool(tool.name);
+                      }}
+                      onDrop={(event) => {
+                        event.preventDefault();
+                        if (dragTool) moveTool(dragTool, tool.name);
+                        setDragTool(null);
+                        setDropTool(null);
+                      }}
+                      onDragEnd={() => {
+                        setDragTool(null);
+                        setDropTool(null);
+                      }}
+                    >
+                      <details className="agent-dev-tool">
+                        <summary>
+                          <span
+                            className="agent-tool-drag"
+                            title="拖动排序"
+                            draggable
+                            onClick={(event) => event.preventDefault()}
+                            onDragStart={(event) => {
+                              event.dataTransfer.effectAllowed = 'move';
+                              event.dataTransfer.setData('text/plain', tool.name);
+                              setDragTool(tool.name);
+                            }}
+                            onDragEnd={() => {
+                              setDragTool(null);
+                              setDropTool(null);
+                            }}
+                          >
+                            ⠿
+                          </span>
+                          <span className="agent-dev-tool-label">{tool.label || tool.name}</span>
+                          <code>{tool.name}</code>
+                        </summary>
+                        <p>{tool.description}</p>
+                        {functionSchema ? (
+                          <pre>{JSON.stringify(functionSchema.parameters || {}, null, 2)}</pre>
+                        ) : null}
+                      </details>
+                    </div>
                   );
                 })}
               </div>

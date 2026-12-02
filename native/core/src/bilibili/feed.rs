@@ -4483,7 +4483,8 @@ pub struct VideoDetail {
 }
 
 /// One 分P of a video.
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct VideoPart {
     /// The part's own `cid` (the danmaku/playurl id).
     pub cid: i64,
@@ -4498,7 +4499,8 @@ pub struct VideoPart {
 /// 合集 / 视频列表 (`data.ugc_season`). Episodes are grouped in sections;
 /// `ep_count` is the site's own total (which may count episodes this parser
 /// truncated away).
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Season {
     pub title: String,
     /// The site's own total (`ep_count`); the parser may have truncated the
@@ -4508,7 +4510,8 @@ pub struct Season {
 }
 
 /// One section of a 合集 (`ugc_season.sections[]`).
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SeasonSection {
     /// The section title is what the header row shows.
     pub title: String,
@@ -4517,7 +4520,8 @@ pub struct SeasonSection {
 
 /// One episode of a 合集. `cid` is what the player switches to; `bvid` is the
 /// episode's own video id (older episodes of a 合集 are separate videos).
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SeasonEpisode {
     pub bvid: String,
     pub aid: i64,

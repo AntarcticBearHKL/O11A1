@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use super::frames::lab::{self, BuiltSheet, MovieSource};
 use super::transcript::{ConclusionGate, Segment};
 use super::WatchConfig;
-use crate::bilibili::{Comment, Session};
+use crate::bilibili::{Comment, Season, Session, VideoPart};
 
 /// One tool advertised to DeepSeek and painted by the 养鱼 header.
 #[derive(Clone, Debug, Serialize)]
@@ -30,21 +30,9 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
     vec![
         AgentToolSpec {
             name: "list_videos",
-            label: "候选列表",
-            description: "从首页推荐或收藏夹取回一批视频，按标题挑一个。",
+            label: "推荐视频",
+            description: "从首页推荐取回一批视频，按标题挑一个。",
             timeout_s: 60,
-        },
-        AgentToolSpec {
-            name: "open_video",
-            label: "视频与评论",
-            description: "读取视频信息、完整简介和评论，决定要不要继续看。",
-            timeout_s: 90,
-        },
-        AgentToolSpec {
-            name: "watch_clip",
-            label: "分段切片",
-            description: "按 1/5/10/20/30/60 秒抽帧，打包成 6×5 拼图，同时返回该段字幕与弹幕。",
-            timeout_s: 600,
         },
         AgentToolSpec {
             name: "search_videos",
@@ -53,22 +41,28 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
             timeout_s: 60,
         },
         AgentToolSpec {
-            name: "search_users",
-            label: "搜索 UP",
-            description: "按关键词搜索 UP 主。",
-            timeout_s: 60,
-        },
-        AgentToolSpec {
-            name: "browse",
-            label: "发现",
-            description: "排行榜、分区、直播、热搜、番剧。",
-            timeout_s: 60,
-        },
-        AgentToolSpec {
-            name: "open_up",
-            label: "UP 主页",
-            description: "UP 资料、粉丝数、最近投稿。",
+            name: "open_video",
+            label: "视频信息",
+            description: "读取视频的完整信息：简介、UP、分区、时长、播放/弹幕/点赞/投币/收藏/评论/分享、分P、合集和字幕概览。",
             timeout_s: 90,
+        },
+        AgentToolSpec {
+            name: "comments",
+            label: "评论",
+            description: "读取一个视频的评论，可按热度或最新排序。",
+            timeout_s: 60,
+        },
+        AgentToolSpec {
+            name: "watch_clip",
+            label: "分段切片",
+            description: "按 1/5/10/20/30/60 秒抽帧，打包成 6×5 拼图，同时返回该段字幕与弹幕。",
+            timeout_s: 600,
+        },
+        AgentToolSpec {
+            name: "video_peaks",
+            label: "高能时刻",
+            description: "按弹幕密度找视频高潮。",
+            timeout_s: 60,
         },
         AgentToolSpec {
             name: "related_videos",
@@ -83,9 +77,27 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
             timeout_s: 60,
         },
         AgentToolSpec {
-            name: "video_peaks",
-            label: "高能时刻",
-            description: "按弹幕密度找视频高潮。",
+            name: "browse",
+            label: "发现",
+            description: "排行榜、分区、热搜。",
+            timeout_s: 60,
+        },
+        AgentToolSpec {
+            name: "up_info",
+            label: "UP信息",
+            description: "读取 UP 主资料：昵称、头像、签名、等级、粉丝、认证、会员和关注状态。",
+            timeout_s: 60,
+        },
+        AgentToolSpec {
+            name: "up_videos",
+            label: "UP视频",
+            description: "按页读取 UP 主的投稿视频列表，可按最新发布或播放最多排序。",
+            timeout_s: 60,
+        },
+        AgentToolSpec {
+            name: "search_users",
+            label: "搜索 UP",
+            description: "按关键词搜索 UP 主。",
             timeout_s: 60,
         },
         AgentToolSpec {
@@ -135,14 +147,16 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
 
 pub fn tool_label(name: &str) -> &'static str {
     match name {
-        "list_videos" => "候选列表",
-        "open_video" => "视频与评论",
+        "list_videos" => "推荐视频",
+        "open_video" => "视频信息",
+        "comments" => "评论",
         "watch_clip" => "分段切片",
         "rate_video" => "点评打分",
         "search_videos" => "搜索视频",
         "search_users" => "搜索 UP",
         "browse" => "发现",
-        "open_up" => "UP 主页",
+        "up_info" => "UP信息",
+        "up_videos" => "UP视频",
         "related_videos" => "相关推荐",
         "search_in_video" => "视频内搜索",
         "video_peaks" => "高能时刻",
@@ -298,7 +312,7 @@ pub fn chat_tool_definitions() -> serde_json::Value {
                 .to_string();
             let description = match name.as_str() {
                 "list_videos" => "读取一批首页推荐视频。用户也可以直接给 BV 号，不一定要用这个。",
-                "open_video" => "打开一个视频，读取标题、UP、时长、简介、评论、字幕和弹幕。可以随时换视频。",
+                "open_video" => "打开一个视频，读取完整信息：简介、UP、分区、时长、分P、合集、字幕概览和播放/弹幕/点赞/投币/收藏/评论/分享数据。评论请用 comments 工具。",
                 "watch_clip" => "看一个视频的某一段：返回这一段的字幕、弹幕和按间隔抽取的画面拼图，一次 5-120 秒。",
                 _ => continue,
             };
@@ -330,6 +344,22 @@ fn extra_chat_tools() -> serde_json::Value {
         {
             "type": "function",
             "function": {
+                "name": "comments",
+                "description": "读取一个视频的评论。默认按热度，可改最新；省略 bvid 时用当前打开的视频。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "bvid": { "type": "string", "description": "省略时用当前打开的视频。" },
+                        "sort": { "type": "string", "enum": ["hot", "new"], "description": "默认 hot。" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "默认 40。" }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "search_videos",
                 "description": "按关键词搜索 B 站视频。用户问某个主题、想看某类内容、找一个视频时先用它。",
                 "parameters": {
@@ -351,7 +381,7 @@ fn extra_chat_tools() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "search_users",
-                "description": "按关键词搜索 UP 主，返回 mid、昵称、粉丝数、简介。找到 mid 后可以调用 open_up。",
+                "description": "按关键词搜索 UP 主，返回 mid、昵称、粉丝数、简介。找到 mid 后可以调用 up_info 或 up_videos。",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -366,18 +396,17 @@ fn extra_chat_tools() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "browse",
-                "description": "浏览 B 站公开榜单和栏目：全站/分区排行、分区最新、热门直播、热搜、番剧时间表、番剧索引。",
+                "description": "浏览视频榜单和栏目：全站/分区排行、分区最新、热搜。",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "source": {
                             "type": "string",
-                            "enum": ["ranking", "region", "live", "hot_search", "pgc_timeline", "pgc_index"]
+                            "enum": ["ranking", "region", "hot_search"]
                         },
                         "rid": { "type": "integer", "description": "排行榜/分区 id，0 为全站。" },
                         "limit": { "type": "integer", "minimum": 1, "maximum": 30 },
-                        "page": { "type": "integer", "minimum": 1 },
-                        "season_type": { "type": "integer", "description": "番剧索引类型，默认 1。" }
+                        "page": { "type": "integer", "minimum": 1 }
                     },
                     "required": ["source"]
                 }
@@ -386,15 +415,33 @@ fn extra_chat_tools() -> serde_json::Value {
         {
             "type": "function",
             "function": {
-                "name": "open_up",
-                "description": "打开一个 UP 主的主页：资料、粉丝数、最近投稿、是否已关注。mid 或 keyword 二选一，也可以从当前打开视频的 UP 取。",
+                "name": "up_info",
+                "description": "读取 UP 主资料：昵称、头像、签名、等级、粉丝、认证、会员、是否已关注。mid / keyword / bvid 任选。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "mid": { "type": "integer" },
+                        "keyword": { "type": "string" },
+                        "bvid": { "type": "string", "description": "用这个视频的 UP 主；省略时用当前打开的视频。" }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "up_videos",
+                "description": "按页读取 UP 主的投稿视频列表。page 从 1 开始，每页 30 个；order=pubdate 最新发布，order=click 播放最多。",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "mid": { "type": "integer" },
                         "keyword": { "type": "string" },
                         "bvid": { "type": "string", "description": "用这个视频的 UP 主；省略时用当前打开的视频。" },
-                        "limit": { "type": "integer", "minimum": 1, "maximum": 20 }
+                        "page": { "type": "integer", "minimum": 1, "description": "默认 1。" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 30, "description": "默认 20。" },
+                        "order": { "type": "string", "enum": ["pubdate", "click"], "description": "默认 pubdate。" }
                     },
                     "required": []
                 }
@@ -539,7 +586,7 @@ fn extra_chat_tools() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "follow",
-                "description": "关注或取关一个 UP 主；优先用 mid，也可以传视频 bvid 由它解析 UP。可先用 open_up / search_users / my_followings 获取 mid。只有用户明确要求时才调用，不要主动做。",
+                "description": "关注或取关一个 UP 主；优先用 mid，也可以传视频 bvid 由它解析 UP。可先用 up_info / search_users / my_followings 获取 mid。只有用户明确要求时才调用，不要主动做。",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -571,7 +618,7 @@ pub const CHAT_SYSTEM_PROMPT: &str = "你是 O11A1 的 Bilibili Agent，和用�
 pub const SYSTEM_PROMPT: &str = "你是 O11A1「养鱼」栏目里的看片 agent。鱼主人让你替他刷视频，最后只回答一件事：这个视频值不值得花时间看。\n\n\
 你可以连续工作。每看完一个视频，必须给出评分卡结论；系统会自动给你下一批候选，你不需要问鱼主人。\n\n\
 工作流程：\n\
-1. 先获取候选列表，从首页推荐里按标题、UP 主、时长和播放量挑一个最有意思的。不要随机挑，说明你为什么选它。\n\
+1. 先获取推荐视频，从首页推荐里按标题、UP 主、时长和播放量挑一个最有意思的。不要随机挑，说明你为什么选它。\n\
 2. 打开视频，读取视频信息、完整简介和评论。看标题与内容是否一致、评论区在争什么；如果一眼就是标题党、广告或完全不感兴趣，可以直接给低分结束。\n\
 3. 决定继续看时，分段看。默认先用 1 秒间隔看 30-60 秒；只有确认是纯口播、动作慢或只需要看节奏时，才放宽到 5/10/20/30/60 秒。一次 30-90 秒最合适；单次硬上限 120 秒，超过 120 秒会被自动截到 120 秒，不要请求超过 120 秒。系统会把这一段的字幕、弹幕和按间隔抽出的画面打包成 6×5 联系表（每张最多 30 帧，自动分页），图片随后附上。先看开头，再根据兴趣看中段/高潮/结尾，最多看 4 段。\n\
 4. 任何时候觉得够了，给出评分卡。把分数、看/不看、一句话结论、依据、标签和一句原话写清楚。\n\n\
@@ -683,6 +730,8 @@ pub struct AgentComment {
     pub user: String,
     pub like: u64,
     pub replies: i64,
+    /// Unix seconds.
+    pub time: i64,
     pub text: String,
 }
 
@@ -695,82 +744,68 @@ pub struct OpenedVideo {
     pub title: String,
     pub up_mid: u64,
     pub up_name: String,
+    pub owner_face: String,
     pub duration_s: u64,
     pub view: u64,
     pub pub_ts: i64,
     pub cover: String,
     pub tname: String,
     pub desc: String,
+    pub stat_danmaku: u64,
+    pub stat_like: u64,
+    pub stat_coin: u64,
+    pub stat_favorite: u64,
+    pub stat_reply: u64,
+    pub stat_share: u64,
+    pub pages: Vec<VideoPart>,
+    pub season: Option<Season>,
+    pub width: u32,
+    pub height: u32,
     pub comments: Vec<AgentComment>,
     pub comments_total: i64,
     pub cues: Vec<Segment>,
     pub bytes: u64,
 }
 
-/// Read the complete information card and (up to) `comment_limit` top-level
-/// comments. The official subtitle is cached here because every clip needs it.
+/// Read one video's full metadata, page list, season and official subtitle
+/// cues. Comments are fetched separately by [`fetch_comments`], so
+/// `comment_limit == 0` keeps the video-information tool light; the legacy
+/// watch loop can still ask for them in the same call.
 pub async fn open_video(
     session: &Session,
     gate: &ConclusionGate,
     bvid: &str,
     comment_limit: usize,
 ) -> Result<OpenedVideo> {
-    let info = session
-        .fish_meta(bvid)
+    let detail = session
+        .video_view(bvid)
         .await
         .with_context(|| format!("读取视频信息失败：{bvid}"))?;
-    let mut bytes = (info.title.len()
-        + info.up_name.len()
-        + info.desc.len()
-        + info.tname.len()
-        + info.cover.len()) as u64;
+    let mut bytes = (detail.title.len()
+        + detail.owner_name.len()
+        + detail.description.len()
+        + detail.typename.len()
+        + detail.pic.len()) as u64;
 
-    let limit = comment_limit.clamp(20, 120);
-    let mut comments: Vec<Comment> = Vec::new();
-    let mut total = 0i64;
-    let mut cursor = String::new();
-    for _ in 0..8 {
-        let page = match session.comments(info.aid, true, &cursor).await {
-            Ok(page) => page,
+    let (comments, total) = if comment_limit > 0 {
+        match fetch_comments(session, detail.aid, true, comment_limit).await {
+            Ok(value) => value,
             Err(err) => {
                 crate::debug_log(&format!("fish agent comments bvid={bvid} failed: {err:#}"));
-                break;
+                (Vec::new(), detail.stat_reply.max(0) as i64)
             }
-        };
-        total = page.total.max(total);
-        if let Some(top) = page.top {
-            comments.push(top);
         }
-        comments.extend(page.comments);
-        if page.is_end || page.cursor.trim().is_empty() || comments.len() >= limit {
-            break;
-        }
-        cursor = page.cursor;
-    }
-    let mut seen = std::collections::HashSet::new();
-    comments.retain(|comment| seen.insert(comment.rpid));
-    comments.sort_by(|a, b| b.like.cmp(&a.like));
-    comments.truncate(limit);
-    let comments: Vec<AgentComment> = comments
-        .into_iter()
-        .filter_map(|comment| {
-            let text = clip(comment.message.trim(), 320);
-            if text.is_empty() {
-                return None;
-            }
-            bytes += text.len() as u64 + comment.user.uname.len() as u64;
-            Some(AgentComment {
-                user: comment.user.uname,
-                like: comment.like,
-                replies: comment.rcount,
-                text,
-            })
-        })
-        .collect();
+    } else {
+        (Vec::new(), detail.stat_reply.max(0) as i64)
+    };
+    bytes += comments
+        .iter()
+        .map(|comment| comment.text.len() as u64 + comment.user.len() as u64)
+        .sum::<u64>();
 
     let mut cues = Vec::new();
     match gate
-        .fetch(session, bvid, info.cid, info.up_mid)
+        .fetch(session, bvid, detail.cid.max(0) as u64, detail.owner_mid.max(0) as u64)
         .await
     {
         Ok(conclusion) => {
@@ -793,22 +828,86 @@ pub async fn open_video(
 
     Ok(OpenedVideo {
         bvid: bvid.to_string(),
-        cid: info.cid,
-        aid: info.aid,
-        title: info.title,
-        up_mid: info.up_mid,
-        up_name: info.up_name,
-        duration_s: info.duration_s,
-        view: info.view,
-        pub_ts: info.pub_ts,
-        cover: info.cover,
-        tname: info.tname,
-        desc: info.desc,
+        cid: detail.cid.max(0) as u64,
+        aid: detail.aid,
+        title: detail.title,
+        up_mid: detail.owner_mid.max(0) as u64,
+        up_name: detail.owner_name,
+        owner_face: detail.owner_face,
+        duration_s: detail.duration,
+        view: detail.stat_view,
+        pub_ts: detail.pubdate,
+        cover: detail.pic,
+        tname: detail.typename,
+        desc: crate::bilibili::strip_html(&detail.description)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
+        stat_danmaku: detail.stat_danmaku,
+        stat_like: detail.stat_like,
+        stat_coin: detail.stat_coin,
+        stat_favorite: detail.stat_favorite,
+        stat_reply: detail.stat_reply,
+        stat_share: detail.stat_share,
+        pages: detail.pages,
+        season: detail.season,
+        width: detail.width,
+        height: detail.height,
         comments,
-        comments_total: total.max(0),
+        comments_total: total.max(detail.stat_reply.max(0) as i64),
         cues,
         bytes,
     })
+}
+
+/// Fetch one video's comments. `sort_hot` selects the API's hot order; `false`
+/// keeps chronological order. The API is cursor-paginated internally, and this
+/// helper walks a few pages until `limit` is reached.
+pub async fn fetch_comments(
+    session: &Session,
+    aid: i64,
+    sort_hot: bool,
+    limit: usize,
+) -> Result<(Vec<AgentComment>, i64)> {
+    let limit = limit.clamp(1, 120);
+    let mut raw: Vec<Comment> = Vec::new();
+    let mut total = 0i64;
+    let mut cursor = String::new();
+    for _ in 0..8 {
+        let page = session.comments(aid, sort_hot, &cursor).await?;
+        total = page.total.max(total);
+        if let Some(top) = page.top {
+            raw.push(top);
+        }
+        raw.extend(page.comments);
+        if page.is_end || page.cursor.trim().is_empty() || raw.len() >= limit {
+            break;
+        }
+        cursor = page.cursor;
+    }
+    let mut seen = std::collections::HashSet::new();
+    raw.retain(|comment| seen.insert(comment.rpid));
+    if sort_hot {
+        raw.sort_by(|a, b| b.like.cmp(&a.like));
+    }
+    raw.truncate(limit);
+    let comments = raw
+        .into_iter()
+        .filter_map(|comment| {
+            let text = clip(comment.message.trim(), 320);
+            if text.is_empty() {
+                return None;
+            }
+            Some(AgentComment {
+                user: comment.user.uname,
+                like: comment.like,
+                replies: comment.rcount,
+                time: comment.ctime,
+                text,
+            })
+        })
+        .collect();
+    Ok((comments, total.max(0)))
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -954,10 +1053,12 @@ mod tests {
         let chat = names(&chat_tool_definitions());
         let watch = names(&tool_definitions());
         for name in [
+            "comments",
             "search_videos",
             "search_users",
             "browse",
-            "open_up",
+            "up_info",
+            "up_videos",
             "related_videos",
             "search_in_video",
             "video_peaks",
@@ -972,15 +1073,18 @@ mod tests {
             assert!(chat.iter().any(|item| item == name), "chat schema misses {name}");
             assert!(!watch.iter().any(|item| item == name), "watch schema gained {name}");
         }
-        for removed in ["rate_video", "my_bilibili", "compare_videos"] {
+        for removed in ["rate_video", "my_bilibili", "compare_videos", "open_up"] {
             assert!(!chat.iter().any(|item| item == removed), "chat schema kept {removed}");
         }
         assert!(watch.iter().any(|item| item == "rate_video"), "watch schema lost rate_video");
-        assert_eq!(chat.len(), 17);
+        assert_eq!(chat.len(), 19);
         assert_eq!(tool_label("video_peaks"), "高能时刻");
         assert_eq!(tool_label("history"), "历史");
         assert_eq!(tool_label("favorites"), "收藏夹");
         assert_eq!(tool_label("dynamic"), "动态");
         assert_eq!(tool_label("messages"), "消息");
+        assert_eq!(tool_label("comments"), "评论");
+        assert_eq!(tool_label("up_info"), "UP信息");
+        assert_eq!(tool_label("up_videos"), "UP视频");
     }
 }
