@@ -941,7 +941,7 @@ export default function App({ initial }: { initial?: AppInitial }) {
             </div>
           </header>
 
-          <main className={`page${route.name === 'history' ? ' page-history' : ''}${route.name === 'messages' ? ' page-messages' : ''}`}>
+          <main className={`page${route.name === 'history' ? ' page-history' : ''}${route.name === 'messages' ? ' page-messages' : ''}${route.name === 'dynamic' ? ' page-dynamic' : ''}`}>
             <div className="page-inner" key={`${route.name}-${route.id}`}>
               {notice ? (
                 <div className="banner">

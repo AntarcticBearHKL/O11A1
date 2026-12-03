@@ -123,6 +123,7 @@
   - 收藏夹失效视频：`fav_page_from` 不再丢弃 `null` 或空 bvid 的条目，而是生成一张 `title = 失效视频` 的占位卡（有 aid 的保留 aid，完全失效的 aid=0）。收藏页不再过滤这些占位项；卡片显示空的纯色封面 + 居中的「失效视频」，标题也是「失效视频」，不可播放；有 aid 的条目仍显示「取消收藏」，aid=0 的隐藏该按钮。B 站默认收藏夹存在计数 3 条但列表只返回 1 条的情况（另外两条被接口隐藏）；现在单页收藏夹会再读 `fav/resource/ids`，按 id 顺序把缺失条目补成占位卡，默认收藏夹完整显示 3 条。占位卡标题改为 14.5px / 700，作者行改为 11px / 500，标题比「视频已失效」更大更粗。
   - 播放列表接入稍后再看：启动时通过 `toview.list` 拉取账号的 B 站稍后再看，替换旧本地播放列表并保留当前 bvid 的索引；队列顶栏和播放器面板改名为「稍后再看」。接口的封面字段是 `pic`（不是 `cover`），解析时做别名映射，并保留每条视频的 `cid` 供队列直接打开对应分 P。播放入队调用 `toview.add`，单条移除调用 `toview.del`，清空调用 `toview.clear`；本地列表上限 100，超出时同步从 B 站移除最旧条目。新增 RPC `toview.list`、`toview.add`、`toview.del`、`toview.clear`，并新增 `Session::toview_add` / `toview_clear`。
   - 视频卡片鼠标操作：单击打开视频并复用最近聚焦的播放器窗口；右键不再新开窗口，而是加入本地播放列表并同步加入 B 站稍后再看，同时提示「已加入稍后再看」；Ctrl+左键新开一个播放器窗口。动态页的视频卡片同样适用。主窗口播放列表和播放器面板的「清空」改成两次点击：第一次变成「确认清空」，3 秒内再点一次才真正调用 `toview.clear`，不再弹系统确认框。
+  - 动态页按 iOS `DynamicViewController` 重做：移除页头和「全部 / 视频 / 图文」tabs，改成扁平关注时间线。每条 10px 边距、42px 圆头像、54px 头部、14px 作者、11px 等宽时间（按新鲜度着色）、15px / 22.5px 正文；图片改成 10px 间距横向轨道（380px 高、单图满宽、圆角 12），视频为 16:9 满宽封面 + 右下时长 + 14.5px 两行标题，专栏/链接为 84px 卡片，转发显示原动态卡（含原动态文本、图片、视频、专栏和「原动态已失效」），底部是点赞/评论计数；加载、空状态和滚动触底自动加载也照 iOS。后端动态接口改用 `features=itemOpusStyle`，解析 `opus` 文本与图片、`article`、`common` / `ugc`、`orig` 转发和 `pub_ts`，`DynamicItem` 增加 `kind`、`pub_ts`、`article_*`、`link_*`、`shared` 等字段。
   - 纯色背景：移除主窗口和登录页的 3px 点阵伪元素与壁纸光晕，统一使用主题底色；原生播放器的加载页、补边底板、侧栏、工具条、速度卡和精准面板也移除点阵、径向光晕和旧壁纸笔刷，改为浅色主题 `#f3efe7` / 深色主题 `#0f1013` 的纯色填充。所有滚动、菜单和文字颜色沿用原主题变量。
   - Bilibili Agent 对话页直接显示完整系统提示词并默认展开；Bilibili Agent 与养鱼看片 Agent 的系统提示词都只保留身份、流程与事实规则，不再出现工具名称、参数或工具清单，工具定义继续由 API `tools` 字段下发。检查器里删除系统提示词（只在对话框显示），工具列表改名为「API 工具」并默认折叠。
   - 养鱼 / Bilibili Agent 模型切换为 OpenCode Go 的 `deepseek-v4.1-flash`：端点 `https://opencode.ai/zen/go/v1/chat/completions`，每次请求带 `x-opencode-session`；设置页 Key 改为 OpenCode Go API Key，旧 `deepseek-flash` / `deepseek-chat` / `deepseek-reasoner` 自动迁移到新模型。
@@ -461,7 +462,7 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
-- 产物：`release/O11A1 Setup 0.9.68.exe`（266,165,743 字节，SHA-256 `9c6c86b68784ae8325ce1af8c22bec4ef8158b3cf24b35114d24e7dad0464483`；含 FFmpeg 与 Chill Round Gothic 三个字重）。
+- 产物：`release/O11A1 Setup 0.9.68.exe`（266,203,090 字节，SHA-256 `642aa9ca02d04272045158e9028848e7929d8b1d39bdfed2663bce3f171b3f20`；含 FFmpeg 与 Chill Round Gothic 三个字重）。
 - `release-0.9.68/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 指向这里，`O11A1 Agent.lnk` 用 `--agent` 打开独立 Agent 窗口。
 - 0.9.68 实测：窗口化 1000×700 播放器打开信息侧栏后仍为 1000×700，独立的 `O11A1PlayerSidebar` 360×700 窗口贴在视频右侧，主画面和补边不变，底部工具条保持整窗居中；点击侧栏「评论」tab 和右键关闭都通过输入转发生效，拖动缩放时侧栏窗口同步跟随。F11 全屏 1920×1080 时侧栏切回画面内覆盖右侧 360px，工具条仍居中、右上角关闭按钮消失。竖屏源补边为同帧模糊副本，弹幕 band 每 8–20ms 重排、`dm_fps=118.8–123.0`，视频 `pos_ms` 持续推进。精准定位面板在打包应用 1046×588 窗口内实测 760×112，播放时 5 秒标签随刻度连续左移，长/中/短刻度分别为全高、2/3、1/3。0.9.67 的 UP 页首屏骨架与独立 Agent 验收继续保留。
 - 独立 Agent 实测：快捷方式启动后只有 Agent 窗口可见，主壳隐藏；再点普通快捷方式会显示主壳；引擎、账号与主壳共用同一进程；空会话有提示和输入框，可直接对话。

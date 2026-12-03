@@ -41,3 +41,6 @@ export const IconActivity = ({ size = 18, className }: P) => <svg {...s(size)} c
 export const IconBell = ({ size = 18, className }: P) => <svg {...s(size)} className={className}><path d="M6.0 9.6a6 6 0 0 1 12 0c0 4 1.4 5.4 1.9 6H4.1c.5-.6 1.9-2 1.9-6Z" /><path d="M9.8 19a2.3 2.3 0 0 0 4.4 0" /></svg>;
 export const IconUser = ({ size = 18, className }: P) => <svg {...s(size)} className={className}><circle cx="12" cy="8.4" r="3.7" /><path d="M4.8 20c.7-3.6 3.4-5.6 7.2-5.6s6.5 2 7.2 5.6" /></svg>;
 export const IconSpark = ({ size = 15, className }: P) => <svg {...s(size)} className={className}><path d="m12 3 1.5 5.2L18.8 10l-5.3 1.8L12 17l-1.5-5.2L5.2 10l5.3-1.8z" /><path d="M18.4 15.4 19 17.2l1.8.6-1.8.6-.6 1.8-.6-1.8-1.8-.6 1.8-.6z" /></svg>;
+/// iOS dynamic footer symbols: hand.thumbsup and bubble.left.
+export const IconThumb = ({ size = 14, className }: P) => <svg {...s(size)} className={className}><path d="M7 10v10H4a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1h3z" /><path d="M7 10.5 11 3a2 2 0 0 1 2 2v4h5.2a2 2 0 0 1 2 2.4l-1.3 6.2A2.2 2.2 0 0 1 16.8 20H7" /></svg>;
+export const IconBubble = ({ size = 14, className }: P) => <svg {...s(size)} className={className}><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H9l-5 3v-6.1A8.5 8.5 0 0 1 12.5 3 8.5 8.5 0 0 1 21 11.5z" /></svg>;

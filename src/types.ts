@@ -341,20 +341,32 @@ export interface PgcIndexPage {
 
 export interface DynamicItem {
   id_str: string;
+  kind: string;
   author_name: string;
   author_mid: number;
   author_face: string;
   pub_time: string;
+  pub_ts: number;
   text: string;
   archive_title: string;
   archive_bvid: string;
   archive_cover: string;
   archive_meta: string;
+  archive_duration: string;
+  article_id: number;
+  article_title: string;
+  article_cover: string;
+  article_summary: string;
+  link_title: string;
+  link_cover: string;
+  link_label: string;
+  link_url: string;
   images: string[];
   like_count: number;
   liked: boolean;
   comment_count: number;
   forward_count: number;
+  shared?: DynamicItem | null;
 }
 
 export interface DynamicPage {

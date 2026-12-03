@@ -1780,8 +1780,13 @@ impl Session {
     /// `data.offset` (`""` for the first page); the response returns the next
     /// `offset` and whether more items exist.
     pub async fn dynamic_feed(&self, offset: &str, feed_type: &str) -> Result<DynamicPage> {
-        let mut params: Vec<(&str, String)> =
-            vec![("type", feed_type.to_string()), ("page", "1".to_string())];
+        let mut params: Vec<(&str, String)> = vec![
+            ("type", feed_type.to_string()),
+            ("page", "1".to_string()),
+            // The iOS client uses the opus feed shape: image posts carry
+            // `major.opus.pics`, and article/forward modules stay populated.
+            ("features", "itemOpusStyle".to_string()),
+        ];
         if !offset.is_empty() {
             params.push(("offset", offset.to_string()));
         }
@@ -3418,6 +3423,173 @@ mod fav_tests {
 }
 
 #[cfg(test)]
+mod dynamic_tests {
+    use super::{dynamic_from, DynamicFeedResp, DynamicItem};
+
+    /// The opus feed hides its text and pictures in `major.opus`; forwards
+    /// carry the original in `orig`. Both are parsed for the iOS timeline.
+    const FEED: &str = r#"{
+        "code": 0,
+        "data": {
+            "has_more": true,
+            "offset": "next",
+            "items": [
+                {
+                    "id_str": "1",
+                    "type": "DYNAMIC_TYPE_DRAW",
+                    "modules": {
+                        "module_author": {
+                            "name": "图文作者", "mid": 1,
+                            "face": "http://i0.hdslb.com/bfs/face/a.jpg",
+                            "pub_time": "1小时前", "pub_ts": 1700000000
+                        },
+                        "module_dynamic": {
+                            "major": {
+                                "opus": {
+                                    "title": "",
+                                    "summary": { "text": "opus 正文" },
+                                    "pics": [
+                                        { "url": "http://i0.hdslb.com/bfs/new_dyn/a.jpg" },
+                                        { "url": "https://i0.hdslb.com/bfs/new_dyn/b.jpg" }
+                                    ]
+                                }
+                            }
+                        },
+                        "module_stat": {
+                            "like": { "count": 7, "status": true },
+                            "comment": { "count": 3 }
+                        }
+                    }
+                },
+                {
+                    "id_str": "2",
+                    "type": "DYNAMIC_TYPE_FORWARD",
+                    "modules": {
+                        "module_author": { "name": "转发者", "mid": 2, "pub_ts": 1700000100 },
+                        "module_dynamic": { "desc": { "text": "转发说明" } },
+                        "module_stat": { "like": { "count": 1 }, "comment": { "count": 2 } }
+                    },
+                    "orig": {
+                        "id_str": "3",
+                        "type": "DYNAMIC_TYPE_AV",
+                        "modules": {
+                            "module_author": { "name": "原作者", "mid": 3 },
+                            "module_dynamic": {
+                                "major": {
+                                    "archive": {
+                                        "bvid": "BV1xx411c7mD",
+                                        "title": "原视频",
+                                        "cover": "http://i0.hdslb.com/bfs/archive/a.jpg",
+                                        "duration_text": "01:02",
+                                        "stat": { "play": "1234", "danmaku": "5" }
+                                    }
+                                }
+                            },
+                            "module_stat": {}
+                        }
+                    }
+                },
+                {
+                    "id_str": "4",
+                    "type": "DYNAMIC_TYPE_AV",
+                    "modules": {
+                        "module_author": { "name": "视频作者", "mid": 4 },
+                        "module_dynamic": {
+                            "major": {
+                                "archive": {
+                                    "bvid": "BV1yy411c7mE",
+                                    "title": "新视频",
+                                    "cover": "http://i0.hdslb.com/bfs/archive/b.jpg",
+                                    "duration_text": "02:03"
+                                }
+                            }
+                        },
+                        "module_stat": {}
+                    }
+                },
+                {
+                    "id_str": "5",
+                    "type": "DYNAMIC_TYPE_ARTICLE",
+                    "modules": {
+                        "module_author": { "name": "专栏作者", "mid": 5 },
+                        "module_dynamic": {
+                            "major": {
+                                "article": {
+                                    "id": 12345,
+                                    "title": "专栏标题",
+                                    "desc": "专栏摘要",
+                                    "covers": ["http://i0.hdslb.com/bfs/article/c.jpg"],
+                                    "jump_url": "//www.bilibili.com/read/cv12345"
+                                }
+                            }
+                        },
+                        "module_stat": {}
+                    }
+                }
+            ]
+        }
+    }"#;
+
+    fn items() -> Vec<DynamicItem> {
+        let feed: DynamicFeedResp = serde_json::from_str(FEED).expect("dynamic feed");
+        feed.data
+            .expect("data")
+            .items
+            .into_iter()
+            .map(dynamic_from)
+            .collect()
+    }
+
+    #[test]
+    fn opus_text_images_and_timestamp_are_kept() {
+        let rows = items();
+        let row = &rows[0];
+        assert_eq!(row.kind, "image");
+        assert_eq!(row.text, "opus 正文");
+        assert_eq!(row.pub_ts, 1700000000);
+        assert_eq!(row.images.len(), 2);
+        assert!(row.images.iter().all(|url| url.starts_with("http")));
+        assert_eq!(row.like_count, 7);
+        assert!(row.liked);
+        assert_eq!(row.comment_count, 3);
+    }
+
+    #[test]
+    fn forwards_keep_the_original_card_and_archive_duration() {
+        let rows = items();
+        let row = &rows[1];
+        assert_eq!(row.kind, "forward");
+        assert_eq!(row.text, "转发说明");
+        let shared = row.shared.as_ref().expect("shared original");
+        assert_eq!(shared.author_name, "原作者");
+        assert_eq!(shared.archive_bvid, "BV1xx411c7mD");
+        assert_eq!(shared.archive_duration, "01:02");
+        assert_eq!(shared.archive_title, "原视频");
+    }
+
+    #[test]
+    fn archive_items_carry_bvid_and_duration() {
+        let rows = items();
+        let row = &rows[2];
+        assert_eq!(row.kind, "video");
+        assert_eq!(row.archive_bvid, "BV1yy411c7mE");
+        assert_eq!(row.archive_duration, "02:03");
+        assert_eq!(row.archive_title, "新视频");
+    }
+
+    #[test]
+    fn articles_keep_title_summary_and_cover() {
+        let rows = items();
+        let row = &rows[3];
+        assert_eq!(row.kind, "article");
+        assert_eq!(row.article_id, 12345);
+        assert_eq!(row.article_title, "专栏标题");
+        assert_eq!(row.article_summary, "专栏摘要");
+        assert!(row.article_cover.starts_with("http"));
+    }
+}
+
+#[cfg(test)]
 mod toview_tests {
     use super::ToViewResp;
 
@@ -3909,20 +4081,36 @@ struct CardStat {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct DynamicItem {
     pub id_str: String,
+    /// `video` / `image` / `text` / `article` / `forward`, matching the iOS
+    /// timeline's card switch.
+    pub kind: String,
     pub author_name: String,
     pub author_mid: i64,
     pub author_face: String,
     pub pub_time: String,
+    /// Unix seconds behind `pub_time`, used for the freshness colour.
+    pub pub_ts: i64,
     pub text: String,
     pub archive_title: String,
     pub archive_bvid: String,
     pub archive_cover: String,
     pub archive_meta: String,
+    pub archive_duration: String,
+    pub article_id: i64,
+    pub article_title: String,
+    pub article_cover: String,
+    pub article_summary: String,
+    pub link_title: String,
+    pub link_cover: String,
+    pub link_label: String,
+    pub link_url: String,
     pub images: Vec<String>,
     pub like_count: u64,
     pub liked: bool,
     pub comment_count: u64,
     pub forward_count: u64,
+    /// One level of the forwarded original post, if the API still has it.
+    pub shared: Option<Box<DynamicItem>>,
 }
 
 /// One page of the dynamic feed plus its pagination cursor.
@@ -4082,8 +4270,12 @@ struct DynamicFeedData {
 struct DynamicRawItem {
     #[serde(default)]
     id_str: String,
+    #[serde(default, rename = "type")]
+    kind_type: String,
     #[serde(default)]
     modules: Option<DynamicModules>,
+    #[serde(default)]
+    orig: Option<Box<DynamicRawItem>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -4106,6 +4298,8 @@ struct DynamicAuthor {
     face: String,
     #[serde(default)]
     pub_time: String,
+    #[serde(default, deserialize_with = "de_i64_flexible")]
+    pub_ts: i64,
 }
 
 #[derive(Deserialize, Default)]
@@ -4114,6 +4308,8 @@ struct DynamicContent {
     desc: Option<DynamicDesc>,
     #[serde(default)]
     major: Option<DynamicMajor>,
+    #[serde(default)]
+    additional: Option<DynamicAdditional>,
 }
 
 #[derive(Deserialize, Default)]
@@ -4128,6 +4324,20 @@ struct DynamicMajor {
     archive: Option<DynamicArchiveRaw>,
     #[serde(default)]
     draw: Option<DynamicDraw>,
+    #[serde(default)]
+    article: Option<DynamicArticleRaw>,
+    #[serde(default)]
+    opus: Option<DynamicOpus>,
+    #[serde(default)]
+    common: Option<DynamicCommonRaw>,
+}
+
+#[derive(Deserialize, Default)]
+struct DynamicAdditional {
+    #[serde(default)]
+    common: Option<DynamicCommonRaw>,
+    #[serde(default)]
+    ugc: Option<DynamicUgcRaw>,
 }
 
 #[derive(Deserialize, Default)]
@@ -4150,6 +4360,70 @@ struct DynamicArchiveStat {
     play: u64,
     #[serde(default, deserialize_with = "de_u64_flexible")]
     danmaku: u64,
+}
+
+#[derive(Deserialize, Default)]
+struct DynamicArticleRaw {
+    #[serde(default, deserialize_with = "de_i64_flexible")]
+    id: i64,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    desc: String,
+    #[serde(default)]
+    covers: Vec<String>,
+    #[serde(default, deserialize_with = "de_string_lenient")]
+    cover: String,
+    #[serde(default)]
+    jump_url: String,
+}
+
+#[derive(Deserialize, Default)]
+struct DynamicOpus {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    summary: Option<DynamicOpusSummary>,
+    #[serde(default)]
+    pics: Vec<DynamicOpusPic>,
+}
+
+#[derive(Deserialize, Default)]
+struct DynamicOpusSummary {
+    #[serde(default)]
+    text: String,
+}
+
+#[derive(Deserialize, Default)]
+struct DynamicOpusPic {
+    #[serde(default, deserialize_with = "de_string_lenient")]
+    url: String,
+}
+
+#[derive(Deserialize, Default)]
+struct DynamicCommonRaw {
+    #[serde(default)]
+    head_text: String,
+    #[serde(default)]
+    desc1: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default, deserialize_with = "de_string_lenient")]
+    cover: String,
+    #[serde(default)]
+    jump_url: String,
+}
+
+#[derive(Deserialize, Default)]
+struct DynamicUgcRaw {
+    #[serde(default)]
+    title: String,
+    #[serde(default, deserialize_with = "de_string_lenient")]
+    cover: String,
+    #[serde(default)]
+    duration: String,
+    #[serde(default)]
+    jump_url: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -4487,64 +4761,206 @@ struct CommentReplyPageInfo {
 }
 
 fn dynamic_from(raw: DynamicRawItem) -> DynamicItem {
-    let modules = raw.modules.unwrap_or_default();
+    let DynamicRawItem {
+        id_str,
+        kind_type,
+        modules,
+        orig,
+    } = raw;
+    let modules = modules.unwrap_or_default();
     let author = modules.module_author.unwrap_or_default();
     let content = modules.module_dynamic.unwrap_or_default();
     let stat = modules.module_stat.unwrap_or_default();
-    let text = content.desc.map(|desc| desc.text).unwrap_or_default();
+    let mut text = content.desc.map(|desc| desc.text).unwrap_or_default();
     let major = content.major.unwrap_or_default();
+    let additional = content.additional.unwrap_or_default();
 
-    let (archive_title, archive_bvid, archive_cover, archive_meta) = match major.archive {
-        Some(archive) => {
-            let (play, danmaku) = match archive.stat {
-                Some(stat) => (stat.play, stat.danmaku),
-                None => (0, 0),
-            };
-            let meta = format!(
-                "{}播放 · {}弹幕 · {}",
-                short_num(play),
-                short_num(danmaku),
-                archive.duration_text
-            );
-            (
-                archive.title,
-                archive.bvid,
-                normalize_url(&archive.cover),
-                meta,
-            )
+    if text.trim().is_empty() {
+        if let Some(opus) = major.opus.as_ref() {
+            if let Some(summary) = opus.summary.as_ref() {
+                text = summary.text.clone();
+            }
+            if text.trim().is_empty() {
+                text = opus.title.clone();
+            }
         }
-        None => (String::new(), String::new(), String::new(), String::new()),
-    };
+    }
 
-    let images: Vec<String> = major
+    let mut archive_title = String::new();
+    let mut archive_bvid = String::new();
+    let mut archive_cover = String::new();
+    let mut archive_meta = String::new();
+    let mut archive_duration = String::new();
+    let mut article_id = 0;
+    let mut article_title = String::new();
+    let mut article_cover = String::new();
+    let mut article_summary = String::new();
+    let mut link_title = String::new();
+    let mut link_cover = String::new();
+    let mut link_label = String::new();
+    let mut link_url = String::new();
+    let mut kind = String::new();
+
+    if let Some(archive) = major.archive.as_ref() {
+        kind = "video".to_string();
+        archive_title = archive.title.clone();
+        archive_bvid = archive.bvid.clone();
+        archive_cover = normalize_url(&archive.cover);
+        archive_duration = archive.duration_text.clone();
+        let (play, danmaku) = match archive.stat.as_ref() {
+            Some(stat) => (stat.play, stat.danmaku),
+            None => (0, 0),
+        };
+        archive_meta = format!(
+            "{} 播放 · {} 弹幕 · {}",
+            short_num(play),
+            short_num(danmaku),
+            archive.duration_text
+        );
+    } else if let Some(article) = major.article.as_ref() {
+        kind = "article".to_string();
+        article_id = if article.id > 0 {
+            article.id
+        } else {
+            cv_id_from_jump(&article.jump_url)
+        };
+        article_title = article.title.clone();
+        article_summary = article.desc.clone();
+        article_cover = normalize_url(
+            article
+                .covers
+                .first()
+                .map(String::as_str)
+                .unwrap_or(article.cover.as_str()),
+        );
+    } else if let Some(ugc) = additional.ugc.as_ref() {
+        kind = "video".to_string();
+        archive_title = ugc.title.clone();
+        archive_bvid = bvid_from_jump(&ugc.jump_url);
+        archive_cover = normalize_url(&ugc.cover);
+        archive_duration = ugc.duration.clone();
+        archive_meta = format!("{} · {}", author.name, ugc.duration);
+    } else if let Some(common) = additional.common.as_ref().or(major.common.as_ref()) {
+        let bvid = bvid_from_jump(&common.jump_url);
+        if bvid.is_empty() {
+            link_title = if common.title.trim().is_empty() {
+                common.desc1.clone()
+            } else {
+                common.title.clone()
+            };
+            link_cover = normalize_url(&common.cover);
+            link_label = if common.head_text.trim().is_empty() {
+                "相关动态".to_string()
+            } else {
+                common.head_text.clone()
+            };
+            link_url = normalize_url(&common.jump_url);
+        } else {
+            kind = "video".to_string();
+            archive_title = if common.title.trim().is_empty() {
+                common.desc1.clone()
+            } else {
+                common.title.clone()
+            };
+            archive_bvid = bvid;
+            archive_cover = normalize_url(&common.cover);
+            archive_meta = author.name.clone();
+        }
+    }
+
+    let mut images: Vec<String> = major
         .draw
+        .as_ref()
         .map(|draw| {
             draw.items
-                .into_iter()
+                .iter()
                 .map(|item| normalize_url(&item.src))
+                .filter(|src| !src.is_empty())
                 .collect()
         })
         .unwrap_or_default();
+    if let Some(opus) = major.opus.as_ref() {
+        for picture in opus.pics.iter().take(9) {
+            let url = normalize_url(&picture.url);
+            if !url.is_empty() && !images.contains(&url) {
+                images.push(url);
+            }
+        }
+    }
+    images.truncate(9);
 
+    if kind.is_empty() {
+        kind = if images.is_empty() {
+            "text".to_string()
+        } else {
+            "image".to_string()
+        };
+    }
+    if kind_type == "DYNAMIC_TYPE_FORWARD" && (kind == "text" || kind.is_empty()) {
+        kind = "forward".to_string();
+    }
+
+    let shared = orig.and_then(|item| {
+        if item.modules.is_some() {
+            Some(Box::new(dynamic_from(*item)))
+        } else {
+            None
+        }
+    });
     let like = stat.like.unwrap_or_default();
 
     DynamicItem {
-        id_str: raw.id_str,
+        id_str,
+        kind,
         author_name: author.name,
         author_mid: author.mid,
         author_face: normalize_url(&author.face),
         pub_time: author.pub_time,
+        pub_ts: author.pub_ts,
         text,
         archive_title,
         archive_bvid,
         archive_cover,
         archive_meta,
+        archive_duration,
+        article_id,
+        article_title,
+        article_cover,
+        article_summary,
+        link_title,
+        link_cover,
+        link_label,
+        link_url,
         images,
         like_count: like.count,
         liked: like.status,
         comment_count: stat.comment.map(|comment| comment.count).unwrap_or(0),
         forward_count: stat.forward.map(|forward| forward.count).unwrap_or(0),
+        shared,
     }
+}
+
+fn bvid_from_jump(jump: &str) -> String {
+    let Some(at) = jump.find("BV") else {
+        return String::new();
+    };
+    jump[at..]
+        .chars()
+        .take_while(|ch| ch.is_ascii_alphanumeric())
+        .take(12)
+        .collect()
+}
+
+fn cv_id_from_jump(jump: &str) -> i64 {
+    jump.rsplit("cv")
+        .next()
+        .map(|tail| {
+            tail.chars()
+                .take_while(|ch| ch.is_ascii_digit())
+                .collect::<String>()
+        })
+        .and_then(|digits| digits.parse::<i64>().ok())
+        .unwrap_or(0)
 }
 
 fn msg_item_from(kind: MsgKind, raw: MsgFeedItem) -> MsgItem {
