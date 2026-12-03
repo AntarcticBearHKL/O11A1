@@ -585,6 +585,7 @@ export default function PlayerApp() {
     } else if (!settings?.playlist_autoplay && settings?.playlist_current != null) {
       const current = playlist[settings.playlist_current];
       if (current && (!options?.bvid || current.bvid === options.bvid)) {
+        if (Number(current.aid) > 0) call('toview.del', { aid: Number(current.aid) }).catch(() => {});
         saveSettings({ playlist: playlist.filter((_: any, index: number) => index !== settings.playlist_current), playlist_current: null });
       }
     } else if (options?.parts?.length > 1 && Number(options.partIndex || 0) < options.parts.length - 1) {
@@ -832,7 +833,7 @@ export default function PlayerApp() {
         duration: String(detail.duration),
         cover: detail.pic,
       });
-      show('已加入播放列表');
+      show('已加入稍后再看');
     } catch (error: any) { show(error.message, true); }
   };
 
@@ -1193,7 +1194,7 @@ export default function PlayerApp() {
           </div>
           <div className="spacer" />
           <button className="ctrl" onClick={() => { setShowQuality(!showQuality); setShowPlaylist(false); setShowSettings(false); }} title="画质"><span style={{ fontSize: 11 }}>{QUALITY_LABEL[Number(options.quality)] || '画质'}</span></button>
-          <button className="ctrl" onClick={() => { setShowPlaylist(!showPlaylist); setShowQuality(false); setShowSettings(false); }} title="播放列表"><IconList /></button>
+          <button className="ctrl" onClick={() => { setShowPlaylist(!showPlaylist); setShowQuality(false); setShowSettings(false); }} title="稍后再看"><IconList /></button>
           <button className={`ctrl ${sidebarOpen ? 'active' : ''}`} onClick={() => setSidebarOpen((open) => !open)} title="侧边栏"><IconPanel /></button>
           <button className="ctrl" onClick={() => { setShowSettings(!showSettings); setShowQuality(false); setShowPlaylist(false); }} title="设置"><IconSettings /></button>
           <button className="ctrl" onClick={screenshot} title="截图"><IconDownload size={15} /></button>
@@ -1223,20 +1224,28 @@ export default function PlayerApp() {
 
       {showPlaylist ? (
         <div className="player-popover playlist-pop" onWheel={(event) => { event.currentTarget.scrollTop += event.deltaY; }}>
-          <h4>播放列表（{playlist.length}）</h4>
+          <h4>稍后再看（{playlist.length}）</h4>
           {playlist.map((item: any, index: number) => (
             <div className={`playlist-row ${settings?.playlist_current === index ? 'active' : ''}`} key={`${item.bvid}-${item.cid}-${index}`} onClick={() => playPlaylistIndex(index)}>
               <span style={{ width: 18 }}>{index + 1}</span>
               <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.title}</span>
-              <button className="btn sm ghost" onClick={(event) => { event.stopPropagation(); saveSettings({ playlist: playlist.filter((_: any, i: number) => i !== index), playlist_current: null }); }}>移除</button>
+              <button className="btn sm ghost" onClick={(event) => {
+                event.stopPropagation();
+                if (Number(item.aid) > 0) call('toview.del', { aid: Number(item.aid) }).catch(() => {});
+                saveSettings({ playlist: playlist.filter((_: any, i: number) => i !== index), playlist_current: null });
+              }}>移除</button>
             </div>
           ))}
-          {!playlist.length ? <div style={{ fontSize: 12, color: '#8a8d92' }}>播放列表是空的。播放任意视频会自动加入。</div> : null}
+          {!playlist.length ? <div style={{ fontSize: 12, color: '#8a8d92' }}>稍后再看是空的。播放任意视频会自动加入。</div> : null}
           <div style={{ display: 'flex', gap: 6, marginTop: 10 }}>
             <button className={`chip small ${settings?.playlist_autoplay ? 'active' : ''}`} onClick={() => saveSettings({ playlist_autoplay: !settings?.playlist_autoplay })}>自动连播</button>
             <button className={`chip small ${settings?.playlist_random ? 'active' : ''}`} onClick={() => saveSettings({ playlist_random: !settings?.playlist_random })}>随机</button>
             <button className={`chip small ${Number(settings?.loop_mode ?? (settings?.loop_one ? 1 : 2)) !== 2 ? 'active' : ''}`} onClick={() => { const loopMode = Number(settings?.loop_mode ?? (settings?.loop_one ? 1 : 2)); const next = (loopMode + 1) % 4; saveSettings({ loop_mode: next, loop_one: next === 1 }); }}>{['循环：暂停', '循环：单曲', '循环：下一首', '循环：下一分P'][Number(settings?.loop_mode ?? (settings?.loop_one ? 1 : 2))]}</button>
-            <button className="btn sm danger" style={{ marginLeft: 'auto' }} onClick={() => saveSettings({ playlist: [], playlist_current: null })}>清空</button>
+            <button className="btn sm danger" style={{ marginLeft: 'auto' }} onClick={() => {
+              if (!window.confirm('清空 B 站稍后再看里的全部视频？')) return;
+              call('toview.clear').catch(() => {});
+              saveSettings({ playlist: [], playlist_current: null });
+            }}>清空</button>
           </div>
         </div>
       ) : null}

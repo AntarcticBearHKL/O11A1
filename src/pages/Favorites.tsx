@@ -101,7 +101,9 @@ export default function Favorites() {
         page: nextPage,
       });
       if (token !== requestRef.current) return;
-      const list = (data.items || []).filter((item) => item && item.bvid && item.title.trim() !== '已失效视频');
+      // Invalid entries arrive as placeholders with an empty bvid and the
+      // title 失效视频; keep them so the folder's gaps stay visible.
+      const list = (data.items || []).filter((item) => item && item.title);
       setItems((current) => append ? [...current, ...list] : list);
       setPage(nextPage);
       setHasMore(Boolean(data.has_more));
@@ -189,7 +191,9 @@ export default function Favorites() {
     if (!folder) return;
     try {
       await call('favorites.remove', { mediaId: folder.id, aids: [item.aid] });
-      setItems((current) => current.filter((row) => row.bvid !== item.bvid));
+      setItems((current) => current.filter((row) => item.bvid
+        ? row.bvid !== item.bvid
+        : row.aid !== item.aid));
       setFolders((current) => current.map((row) => row.id === folder.id
         ? { ...row, count: Math.max(0, row.count - 1) }
         : row));
@@ -309,9 +313,9 @@ export default function Favorites() {
             <VideoGrid
               items={items}
               onPlay={play}
-              renderAction={(item) => (
+              renderAction={(item) => item.aid ? (
                 <button type="button" className="card-remove fav-remove" onClick={() => removeItem(item)}>取消收藏</button>
-              )}
+              ) : null}
             />
             {hasMore ? (
               <div className="page-more">

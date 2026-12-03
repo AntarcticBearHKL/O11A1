@@ -121,7 +121,11 @@ pub(super) const HISTORY_CLEAR_URL: &str = "https://api.bilibili.com/x/v2/histor
 
 pub(super) const TOVIEW_URL: &str = "https://api.bilibili.com/x/v2/history/toview";
 
+pub(super) const TOVIEW_ADD_URL: &str = "https://api.bilibili.com/x/v2/history/toview/add";
+
 pub(super) const TOVIEW_DEL_URL: &str = "https://api.bilibili.com/x/v2/history/toview/del";
+
+pub(super) const TOVIEW_CLEAR_URL: &str = "https://api.bilibili.com/x/v2/history/toview/clear";
 
 pub(super) const REGION_URL: &str = "https://api.bilibili.com/x/web-interface/dynamic/region";
 

@@ -1,4 +1,4 @@
-import { call } from './api';
+import { call, formatDuration } from './api';
 
 export interface LaunchOptions {
   bvid?: string;
@@ -51,6 +51,12 @@ export async function resolvePgcSource(epId: number, cid: number): Promise<{ url
 /// the current marker instead of appending a duplicate, keep the newest 200.
 async function queueWrite(entry: Record<string, any>, makeCurrent: boolean): Promise<void> {
   if (!entry?.bvid) return;
+  // The queue is a mirror of Bilibili's 稍后再看. Add before the local write so
+  // the native player's next/prev rows match the account list.
+  await call('toview.add', {
+    bvid: entry.bvid,
+    aid: Number(entry.aid) || 0,
+  }).catch(() => {});
   const settings = await call<any>('settings.get');
   const playlist = Array.isArray(settings.playlist) ? settings.playlist.map((row: any) => ({ ...row })) : [];
   const index = playlist.findIndex((row: any) => row.bvid === entry.bvid);
@@ -70,13 +76,51 @@ async function queueWrite(entry: Record<string, any>, makeCurrent: boolean): Pro
     if (makeCurrent) current = index;
   } else {
     playlist.push(merge({ bvid: entry.bvid, cid: 0, aid: 0, title: '', owner: '', duration: '', cover: '' }));
-    if (playlist.length > 200) playlist.splice(0, playlist.length - 200);
     if (makeCurrent) current = playlist.length - 1;
+  }
+  // Bilibili's 稍后再看 caps at 100. Drop the oldest mirror rows and remove
+  // them from the account list too, keeping the local queue in sync.
+  if (playlist.length > 100) {
+    const dropped = playlist.splice(0, playlist.length - 100);
+    if (current >= 0) current = current - dropped.length;
+    for (const row of dropped) {
+      if (Number(row.aid) > 0) call('toview.del', { aid: Number(row.aid) }).catch(() => {});
+    }
   }
   await call('settings.patch', {
     playlist,
     playlist_current: current >= 0 && current < playlist.length ? current : null,
   });
+}
+
+/// Replace the local queue with the account's 稍后再看 list. Called once when
+/// the shell boots so the old local-only playlist is reset.
+export async function syncWatchLaterPlaylist(): Promise<{
+  playlist: any[];
+  playlist_current: number | null;
+}> {
+  const [data, settings] = await Promise.all([
+    call<{ items?: Array<Record<string, any>> }>('toview.list'),
+    call<any>('settings.get'),
+  ]);
+  const oldPlaylist = Array.isArray(settings?.playlist) ? settings.playlist : [];
+  const oldCurrent = Number.isInteger(settings?.playlist_current)
+    ? settings.playlist_current
+    : -1;
+  const currentBvid = oldCurrent >= 0 ? String(oldPlaylist[oldCurrent]?.bvid || '') : '';
+  const playlist = (data?.items || [])
+    .filter((item) => item?.bvid)
+    .map((item) => ({
+      bvid: String(item.bvid),
+      cid: 0,
+      aid: Number(item.aid) || 0,
+      title: String(item.title || ''),
+      owner: String(item.owner || ''),
+      duration: item.duration ? formatDuration(Number(item.duration)) : '',
+      cover: String(item.cover || ''),
+    }));
+  const index = currentBvid ? playlist.findIndex((row) => row.bvid === currentBvid) : -1;
+  return { playlist, playlist_current: index >= 0 ? index : null };
 }
 
 export async function enqueuePlaylist(entry: Record<string, any>): Promise<void> {

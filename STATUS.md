@@ -119,6 +119,9 @@
   - Agent 工具拆分：`collect` 只做视频互动（点赞 / 取消点赞 / 投币），收藏拆成 `favorite` / `favorites_assign`；关注 / 取关拆成独立 `follow`（mid 优先，也可用 bvid 或当前视频解析 UP）；`my_bilibili` 拆成 `history`、`favorites`、`dynamic`、`messages` 四个工具，其中 `favorites` 不传 `folder_id` 时列分类、传入时读该分类视频；删除 `rate_video` 点评打分和 `compare_videos` 视频对比。
   - 独立 Agent 对话记录：标题栏增加「对话记录」，列出历史会话（标题 / 条数 / 时间），点击切换；「新对话」和加号新建。会话写入 `fish.db` 的 `chats` 表，切换 / 重启后恢复 API messages、转录、当前打开的视频和拼图；新建 / 切换前先保存当前会话，历史工作目录不再被新对话删除。新增 `fish.agent.chats`、`fish.agent.chat.new`、`fish.agent.chat.select`。
   - 对话删除：每条历史记录右侧有删除按钮，第一次点击变成「确认」，3 秒内再点一次才真删，避免误触；删除会同时移除 `chats` 行、该会话工作目录和截图。删除当前会话会自动切到最新剩余会话，没有剩余则回到空白新对话。新增 `fish.agent.chat.delete`。对话记录浮层改为不透明表面，不再透出后面的正文。
+  - 收藏夹失效视频：`fav_page_from` 不再丢弃 `null` 或空 bvid 的条目，而是生成一张 `title = 失效视频` 的占位卡（有 aid 的保留 aid，完全失效的 aid=0）。收藏页不再过滤这些占位项；卡片显示空的纯色封面 + 居中的「失效视频」，标题也是「失效视频」，不可播放；有 aid 的条目仍显示「取消收藏」，aid=0 的隐藏该按钮。
+  - 播放列表接入稍后再看：启动时通过 `toview.list` 拉取账号的 B 站稍后再看，替换旧本地播放列表并保留当前 bvid 的索引；队列顶栏和播放器面板改名为「稍后再看」。播放入队调用 `toview.add`，单条移除调用 `toview.del`，清空调用 `toview.clear`；本地列表上限 100，超出时同步从 B 站移除最旧条目。新增 RPC `toview.list`、`toview.add`、`toview.del`、`toview.clear`，并新增 `Session::toview_add` / `toview_clear`。
+  - 纯色背景：移除主窗口和登录页的 3px 点阵伪元素与壁纸光晕，统一使用主题底色；原生播放器的加载页、补边底板、侧栏、工具条、速度卡和精准面板也移除点阵、径向光晕和旧壁纸笔刷，改为浅色主题 `#f3efe7` / 深色主题 `#0f1013` 的纯色填充。所有滚动、菜单和文字颜色沿用原主题变量。
   - Bilibili Agent 对话页直接显示完整系统提示词并默认展开；Bilibili Agent 与养鱼看片 Agent 的系统提示词都只保留身份、流程与事实规则，不再出现工具名称、参数或工具清单，工具定义继续由 API `tools` 字段下发。检查器里删除系统提示词（只在对话框显示），工具列表改名为「API 工具」并默认折叠。
   - 养鱼 / Bilibili Agent 模型切换为 OpenCode Go 的 `deepseek-v4.1-flash`：端点 `https://opencode.ai/zen/go/v1/chat/completions`，每次请求带 `x-opencode-session`；设置页 Key 改为 OpenCode Go API Key，旧 `deepseek-flash` / `deepseek-chat` / `deepseek-reasoner` 自动迁移到新模型。
   - Agent 对话页：系统提示词移入消息列表并随列表一起滚动；所有 Agent 回复改为与系统提示词一致的折叠行（圆点 + 标题 + 字符数 + 箭头），历史回复自动折叠，最新回复默认展开，点击标题可展开 / 收起。
@@ -456,7 +459,7 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
-- 产物：`release/O11A1 Setup 0.9.68.exe`（266,136,215 字节，SHA-256 `19247101b3fc7920240afe5ebd3694b3b4474fa914f111c4f731270ee609dfb1`；含 FFmpeg 与 Chill Round Gothic 三个字重）。
+- 产物：`release/O11A1 Setup 0.9.68.exe`（266,139,340 字节，SHA-256 `b165f7dd28eccb92d514d0204fc0c4ed9dd9104c2609fe3aa4ca6df538ccc9c1`；含 FFmpeg 与 Chill Round Gothic 三个字重）。
 - `release-0.9.68/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 指向这里，`O11A1 Agent.lnk` 用 `--agent` 打开独立 Agent 窗口。
 - 0.9.68 实测：窗口化 1000×700 播放器打开信息侧栏后仍为 1000×700，独立的 `O11A1PlayerSidebar` 360×700 窗口贴在视频右侧，主画面和补边不变，底部工具条保持整窗居中；点击侧栏「评论」tab 和右键关闭都通过输入转发生效，拖动缩放时侧栏窗口同步跟随。F11 全屏 1920×1080 时侧栏切回画面内覆盖右侧 360px，工具条仍居中、右上角关闭按钮消失。竖屏源补边为同帧模糊副本，弹幕 band 每 8–20ms 重排、`dm_fps=118.8–123.0`，视频 `pos_ms` 持续推进。精准定位面板在打包应用 1046×588 窗口内实测 760×112，播放时 5 秒标签随刻度连续左移，长/中/短刻度分别为全高、2/3、1/3。0.9.67 的 UP 页首屏骨架与独立 Agent 验收继续保留。
 - 独立 Agent 实测：快捷方式启动后只有 Agent 窗口可见，主壳隐藏；再点普通快捷方式会显示主壳；引擎、账号与主壳共用同一进程；空会话有提示和输入框，可直接对话。

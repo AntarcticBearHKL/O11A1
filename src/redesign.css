@@ -152,30 +152,6 @@ em { font-style: normal; }
   overflow: hidden;
   background: var(--bg);
 }
-.app::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: var(--wallpaper);
-  filter: blur(var(--wallpaper-blur));
-  opacity: 0.9;
-  pointer-events: none;
-  z-index: 0;
-}
-.app::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  opacity: 0.12;
-  z-index: 0;
-  background-image: radial-gradient(rgba(30, 26, 20, 0.30) 0.45px, transparent 0.45px);
-  background-size: 3px 3px;
-}
-[data-theme='dark'] .app::after {
-  opacity: 0.04;
-  background-image: radial-gradient(rgba(255, 255, 255, 0.18) 0.45px, transparent 0.45px);
-}
 .app > * { position: relative; z-index: 1; }
 
 .workspace {
@@ -1421,6 +1397,21 @@ input[type='number'] { font-variant-numeric: tabular-nums; }
 .video-card:hover .cover img { transform: scale(1.045); }
 .video-card .cover .card-preview { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; object-fit: cover; background: #000; opacity: 0; pointer-events: none; transition: opacity 0.16s var(--ease); }
 .video-card .cover .card-preview.on { opacity: 1; }
+.video-card.invalid { cursor: default; }
+.video-card.invalid:hover { transform: none; translate: none; box-shadow: none; }
+.video-card.invalid .cover {
+  display: grid;
+  place-items: center;
+  border: 1px dashed var(--line);
+  background: var(--surface-2);
+}
+.video-card.invalid .cover > span {
+  color: var(--text-faint);
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+}
+.video-card.invalid .body { opacity: 0.72; }
 
 /* Every cover walks 480px thumbnail → original → retry → this neutral card, so
    a failed CDN request never leaves an empty hole in the feed. */
@@ -4573,30 +4564,6 @@ html, body, #root {
   padding: 0;
   overflow: hidden;
   background: var(--bg);
-}
-.login-gate::before {
-  display: block;
-  content: '';
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: var(--wallpaper);
-  filter: blur(var(--wallpaper-blur));
-  opacity: 0.95;
-}
-.login-gate::after {
-  display: block;
-  content: '';
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  opacity: 0.12;
-  background-image: radial-gradient(rgba(30, 26, 20, 0.30) 0.45px, transparent 0.45px);
-  background-size: 3px 3px;
-}
-[data-theme='dark'] .login-gate::after {
-  opacity: 0.05;
-  background-image: radial-gradient(rgba(255, 255, 255, 0.18) 0.45px, transparent 0.45px);
 }
 .login-gate > * { position: relative; z-index: 1; }
 /* The drag strip is a fixed overlay, not a flow block. A `.login-gate > *`

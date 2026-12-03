@@ -22,7 +22,7 @@ import Member from './pages/Member';
 import SettingsPage from './pages/Settings';
 import Downloads from './pages/Downloads';
 import Fish from './pages/Fish';
-import { launchPlayer } from './player';
+import { launchPlayer, syncWatchLaterPlaylist } from './player';
 import { CoverImage } from './components/CoverImage';
 import { WindowResizeGrip } from './components/WindowResizeGrip';
 import { clearPreloadedData } from './preload';
@@ -406,6 +406,31 @@ export default function App({ initial }: { initial?: AppInitial }) {
     setSettings(next);
   }, []);
 
+  // One-time boot reset: the old local playlist becomes the account's
+  // 稍后再看 list. Later queue writes mirror into the same list.
+  const watchLaterBootSynced = useRef(false);
+  useEffect(() => {
+    if (!settings || watchLaterBootSynced.current) return;
+    watchLaterBootSynced.current = true;
+    let cancelled = false;
+    (async () => {
+      try {
+        const next = await syncWatchLaterPlaylist();
+        if (cancelled) return;
+        await saveSettings({
+          playlist: next.playlist,
+          playlist_current: next.playlist_current,
+          playlist_next: '',
+        });
+      } catch {
+        /* signed out or offline: keep the existing local rows */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [settings, saveSettings]);
+
   const navigate = useCallback((to: string) => {
     const target = to.startsWith('#/') ? to : `#/${to.replace(/^#?\/?/, '')}`;
     if (window.location.hash === target) {
@@ -579,6 +604,10 @@ export default function App({ initial }: { initial?: AppInitial }) {
   }, [playlist, saveSettings, launch]);
 
   const removeQueueIndex = useCallback(async (index: number) => {
+    const removed = playlist[index];
+    if (Number(removed?.aid) > 0) {
+      await call('toview.del', { aid: Number(removed.aid) }).catch(() => {});
+    }
     const next = playlist.filter((_: any, row: number) => row !== index);
     let currentIndex = playlistCurrent;
     if (currentIndex === index) currentIndex = null;
@@ -587,6 +616,8 @@ export default function App({ initial }: { initial?: AppInitial }) {
   }, [playlist, playlistCurrent, saveSettings]);
 
   const clearQueue = useCallback(async () => {
+    if (!window.confirm('清空 B 站稍后再看里的全部视频？')) return;
+    await call('toview.clear').catch(() => {});
     await saveSettings({ playlist: [], playlist_current: null });
     setPlaylistScroll(0);
     setPlaylistOpen(false);
@@ -914,7 +945,7 @@ export default function App({ initial }: { initial?: AppInitial }) {
               }}
             >
               <div className="queue-head">
-                <strong>播放队列</strong>
+                <strong>稍后再看</strong>
               </div>
               <div className="queue-rows">
                 {playlist.slice(playlistStart, playlistStart + rows).map((entry: any, index: number) => {
@@ -982,8 +1013,8 @@ export default function App({ initial }: { initial?: AppInitial }) {
             <button
               ref={vinylRef}
               className={`bottom-disc ${playlistOpen ? 'open' : ''} ${currentEntry ? 'playing' : ''}`}
-              data-tip="播放队列"
-              aria-label="播放队列"
+              data-tip="稍后再看"
+              aria-label="稍后再看"
               onClick={() => {
                 setSearchOpen(false);
                 setAccountOpen(false);

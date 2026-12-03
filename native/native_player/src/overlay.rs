@@ -15,22 +15,22 @@ use anyhow::Result;
 use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F,
-    D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP,
+    D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN,
     D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Bitmap, ID2D1Bitmap1, ID2D1BitmapBrush, ID2D1Brush, ID2D1Device,
+    D2D1CreateFactory, ID2D1Bitmap1, ID2D1Brush, ID2D1Device,
     ID2D1DeviceContext, ID2D1Factory1, ID2D1Geometry, ID2D1GeometrySink,
-    ID2D1GradientStopCollection, ID2D1Image, ID2D1PathGeometry1, ID2D1RadialGradientBrush,
+    ID2D1Image, ID2D1PathGeometry1,
     ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_BRUSH_PROPERTIES,
-    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
     D2D1_BITMAP_OPTIONS, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_NONE,
-    D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES, D2D1_BITMAP_PROPERTIES1,
+    D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
     D2D1_BRUSH_PROPERTIES, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_SOLID,
-    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP,
-    D2D1_EXTEND_MODE_WRAP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_LINE_JOIN_ROUND,
-    D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES1,
+    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_NONE,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_LINE_JOIN_ROUND,
+    D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES1,
     D2D1_STROKE_TRANSFORM_TYPE_NORMAL, D2D1_SWEEP_DIRECTION_CLOCKWISE,
     D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
@@ -1388,10 +1388,6 @@ pub struct Overlay {
     sidebar_avatar_bg: ID2D1SolidColorBrush,
     /// Home-page paper + wallpaper for the full-height sidebar lane.
     sidebar_wallpaper: ID2D1SolidColorBrush,
-    sidebar_glow_light: [ID2D1RadialGradientBrush; 3],
-    sidebar_glow_dark: [ID2D1RadialGradientBrush; 3],
-    sidebar_dots_light: ID2D1BitmapBrush,
-    sidebar_dots_dark: ID2D1BitmapBrush,
     /// Top strip stays dark in both themes, like the old player title bar.
     top_bg: ID2D1SolidColorBrush,
     top_bg_hot: ID2D1SolidColorBrush,
@@ -1558,18 +1554,6 @@ impl Overlay {
             let sidebar_hover = solid(&render_target, color(255, 255, 255, 0.12))?;
             let sidebar_avatar_bg = solid(&render_target, color(52, 58, 70, 1.0))?;
             let sidebar_wallpaper = solid(&render_target, color(15, 16, 19, 1.0))?;
-            let sidebar_glow_light = [
-                radial_brush(&render_target, color(255, 196, 150, 0.30))?,
-                radial_brush(&render_target, color(149, 177, 255, 0.24))?,
-                radial_brush(&render_target, color(178, 228, 206, 0.20))?,
-            ];
-            let sidebar_glow_dark = [
-                radial_brush(&render_target, color(88, 54, 42, 0.30))?,
-                radial_brush(&render_target, color(34, 46, 84, 0.34))?,
-                radial_brush(&render_target, color(28, 60, 52, 0.22))?,
-            ];
-            let sidebar_dots_light = dot_brush(&render_target, 30, 26, 20, 26)?;
-            let sidebar_dots_dark = dot_brush(&render_target, 255, 255, 255, 12)?;
             let top_bg = solid(&render_target, color(15, 17, 22, 0.88))?;
             let top_bg_hot = solid(&render_target, color(17, 20, 27, 0.95))?;
             let top_line = solid(&render_target, color(255, 255, 255, 0.08))?;
@@ -1732,10 +1716,6 @@ impl Overlay {
                 sidebar_hover,
                 sidebar_avatar_bg,
                 sidebar_wallpaper,
-                sidebar_glow_light,
-                sidebar_glow_dark,
-                sidebar_dots_light,
-                sidebar_dots_dark,
                 top_bg,
                 top_bg_hot,
                 top_line,
@@ -2521,39 +2501,15 @@ impl Overlay {
         self.line(cx - d, cy + d, cx + d, cy - d, 1.6 * s, ink);
     }
 
-    /// Paint the home-page paper + wallpaper glows + dot grid into any area.
-    /// `origin` positions the glows (a bar uses the stage, a lane uses itself),
-    /// while the dot brush tiles from the window origin so separate fills join
-    /// without a visible seam.
-    unsafe fn draw_home_backdrop(&self, area: Rect, origin: Rect, light: bool) {
-        self.fill(area, &self.sidebar_wallpaper);
-        let glows = if light {
-            &self.sidebar_glow_light
-        } else {
-            &self.sidebar_glow_dark
-        };
-        let width = origin.width().max(1.0);
-        let height = origin.height().max(1.0);
-        let geometry = [
-            (0.06, -0.12, 0.90, 0.95),
-            (1.04, 0.04, 0.80, 0.70),
-            (0.64, 1.08, 0.70, 0.80),
-        ];
-        for (brush, (cx, cy, rx, ry)) in glows.iter().zip(geometry) {
-            brush.SetCenter(Vector2::new(
-                origin.left + width * cx,
-                origin.top + height * cy,
-            ));
-            brush.SetRadiusX(width * rx);
-            brush.SetRadiusY(height * ry);
-            self.fill_brush(area, brush);
-        }
-        self.fill_brush(
+    /// Solid theme surface for the splash, letterbox plate and sidebar. The
+    /// old paper glows and dot texture are gone; `light` picks the theme fill.
+    unsafe fn draw_home_backdrop(&self, area: Rect, _origin: Rect, light: bool) {
+        self.fill(
             area,
             if light {
-                &self.sidebar_dots_light
+                &self.window_bg_light
             } else {
-                &self.sidebar_dots_dark
+                &self.window_bg
             },
         );
     }
@@ -5207,7 +5163,7 @@ impl Overlay {
         &self,
         rect: Rect,
         radius: f32,
-        origin: Rect,
+        _origin: Rect,
         light: bool,
         stroke: bool,
     ) {
@@ -5217,36 +5173,14 @@ impl Overlay {
             radiusX: radius,
             radiusY: radius,
         };
-        self.d2d
-            .FillRoundedRectangle(&panel, &self.sidebar_wallpaper);
-        let glows = if light {
-            &self.sidebar_glow_light
-        } else {
-            &self.sidebar_glow_dark
-        };
-        let width = origin.width().max(1.0);
-        let height = origin.height().max(1.0);
-        let geometry = [
-            (0.06, -0.12, 0.90, 0.95),
-            (1.04, 0.04, 0.80, 0.70),
-            (0.64, 1.08, 0.70, 0.80),
-        ];
-        for (brush, (cx, cy, rx, ry)) in glows.iter().zip(geometry) {
-            brush.SetCenter(Vector2::new(
-                origin.left + width * cx,
-                origin.top + height * cy,
-            ));
-            brush.SetRadiusX(width * rx);
-            brush.SetRadiusY(height * ry);
-            let base: &ID2D1Brush = brush;
-            self.d2d.FillRoundedRectangle(&panel, base);
-        }
-        let dots: &ID2D1Brush = if light {
-            &self.sidebar_dots_light
-        } else {
-            &self.sidebar_dots_dark
-        };
-        self.d2d.FillRoundedRectangle(&panel, dots);
+        self.d2d.FillRoundedRectangle(
+            &panel,
+            if light {
+                &self.window_bg_light
+            } else {
+                &self.window_bg
+            },
+        );
         if stroke {
             self.d2d
                 .DrawRoundedRectangle(&panel, &self.sidebar_panel_line, 1.0 * s, None);
@@ -7706,79 +7640,6 @@ fn mono_format_weight(
         format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
         format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
         Ok(format)
-    }
-}
-
-fn radial_brush(d2d: &ID2D1RenderTarget, color: D2D1_COLOR_F) -> Result<ID2D1RadialGradientBrush> {
-    unsafe {
-        let clear = D2D1_COLOR_F {
-            r: color.r,
-            g: color.g,
-            b: color.b,
-            a: 0.0,
-        };
-        let stops = [
-            D2D1_GRADIENT_STOP {
-                position: 0.0,
-                color,
-            },
-            D2D1_GRADIENT_STOP {
-                position: 0.64,
-                color: clear,
-            },
-            D2D1_GRADIENT_STOP {
-                position: 1.0,
-                color: clear,
-            },
-        ];
-        let collection =
-            d2d.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
-        let properties = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-            center: Vector2::new(0.0, 0.0),
-            gradientOriginOffset: Vector2::new(0.0, 0.0),
-            radiusX: 1.0,
-            radiusY: 1.0,
-        };
-        Ok(d2d.CreateRadialGradientBrush(&properties, None, &collection)?)
-    }
-}
-
-fn dot_brush(
-    d2d: &ID2D1RenderTarget,
-    red: u8,
-    green: u8,
-    blue: u8,
-    alpha: u8,
-) -> Result<ID2D1BitmapBrush> {
-    unsafe {
-        let mut pixels = [0u8; 3 * 3 * 4];
-        pixels[0] = ((blue as u16 * alpha as u16) / 255) as u8;
-        pixels[1] = ((green as u16 * alpha as u16) / 255) as u8;
-        pixels[2] = ((red as u16 * alpha as u16) / 255) as u8;
-        pixels[3] = alpha;
-        let properties = D2D1_BITMAP_PROPERTIES {
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            dpiX: 96.0,
-            dpiY: 96.0,
-        };
-        let bitmap: ID2D1Bitmap = d2d.CreateBitmap(
-            D2D_SIZE_U {
-                width: 3,
-                height: 3,
-            },
-            Some(pixels.as_ptr() as *const _),
-            12,
-            &properties,
-        )?;
-        let brush_properties = D2D1_BITMAP_BRUSH_PROPERTIES {
-            extendModeX: D2D1_EXTEND_MODE_WRAP,
-            extendModeY: D2D1_EXTEND_MODE_WRAP,
-            interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
-        };
-        Ok(d2d.CreateBitmapBrush(&bitmap, Some(&brush_properties), None)?)
     }
 }
 

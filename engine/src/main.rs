@@ -1185,6 +1185,32 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             session.history_clear().await.map_err(e)?;
             Ok(json!(null))
         }
+        // ---- watch later / 稍后再看 ----------------------------------------
+        "toview.list" => {
+            let session = app.session().await?;
+            rv(session.toview().await.map_err(e)?)
+        }
+        "toview.add" => {
+            let session = app.session().await?;
+            let aid = params.get("aid").and_then(Value::as_i64).unwrap_or(0);
+            let bvid = text(&params, "bvid");
+            session.toview_add(aid, &bvid).await.map_err(e)?;
+            Ok(json!(null))
+        }
+        "toview.del" => {
+            let session = app.session().await?;
+            let aid = params.get("aid").and_then(Value::as_i64).unwrap_or(0);
+            if aid <= 0 {
+                return Err("toview.del 需要 aid".to_string());
+            }
+            session.toview_del(aid).await.map_err(e)?;
+            Ok(json!(null))
+        }
+        "toview.clear" => {
+            let session = app.session().await?;
+            session.toview_clear().await.map_err(e)?;
+            Ok(json!(null))
+        }
 
         // ---- regions -------------------------------------------------------
         "regions.latest" => {

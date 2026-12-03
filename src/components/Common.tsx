@@ -378,6 +378,28 @@ function VideoCardItem({ item, index, onPlay, getProgress, renderAction, navigat
     ? Math.max(0, Math.min(1, item.watchProgress))
     : null;
   const watchPercent = watch === null ? 0 : Math.round(watch * 100);
+  const invalid = item.invalid === true
+    || !String(item.bvid || '').trim()
+    || item.title === '失效视频'
+    || item.title === '已失效视频';
+
+  if (invalid) {
+    return (
+      <div
+        className="video-card invalid"
+        style={{ animationDelay: `${Math.min(index, 14) * 32}ms` }}
+      >
+        <div className="cover invalid-cover">
+          <span>失效视频</span>
+          {renderAction ? <div className="card-action" onClick={(event) => event.stopPropagation()}>{renderAction(item)}</div> : null}
+        </div>
+        <div className="body">
+          <div className="video-title">失效视频</div>
+          <div className="video-meta"><span className="video-author">视频已失效</span></div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div

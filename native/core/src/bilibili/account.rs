@@ -1294,10 +1294,33 @@ impl Session {
 
 impl Session {
     /// Remove the 稍后再看 entry for `aid`.
+    pub async fn toview_add(&self, aid: i64, bvid: &str) -> Result<()> {
+        let csrf = self.csrf_cookie()?;
+        let id = if aid > 0 {
+            format!("aid={aid}")
+        } else {
+            let bvid = bvid.trim();
+            if bvid.is_empty() {
+                bail!("加入稍后再看需要 aid 或 bvid");
+            }
+            format!("bvid={}", encode_component(bvid))
+        };
+        let body = format!("{id}&csrf={}", encode_component(&csrf));
+        self.post_form(TOVIEW_ADD_URL, "https://www.bilibili.com/", body)
+            .await
+    }
+
     pub async fn toview_del(&self, aid: i64) -> Result<()> {
         let csrf = self.csrf_cookie()?;
         let body = format!("aid={aid}&csrf={}", encode_component(&csrf));
         self.post_form(TOVIEW_DEL_URL, "https://www.bilibili.com/", body)
+            .await
+    }
+
+    pub async fn toview_clear(&self) -> Result<()> {
+        let csrf = self.csrf_cookie()?;
+        let body = format!("csrf={}", encode_component(&csrf));
+        self.post_form(TOVIEW_CLEAR_URL, "https://www.bilibili.com/", body)
             .await
     }
 
@@ -3189,10 +3212,10 @@ mod fav_tests {
     }
 
     #[test]
-    fn folder_page_skips_null_and_bvidless_entries() {
+    fn folder_page_keeps_invalid_entries_as_placeholders() {
         let (items, has_more) = page(FAV_PAGE);
         assert!(has_more);
-        assert_eq!(items.len(), 1);
+        assert_eq!(items.len(), 3);
         let item = &items[0];
         assert_eq!(item.bvid, "BV1RLeg6rEri");
         assert_eq!(item.aid, 117285507301644);
@@ -3204,6 +3227,13 @@ mod fav_tests {
         assert_eq!(item.duration, 398);
         assert_eq!(item.pub_ts, 1690000123);
         assert_eq!(item.pic, "http://i1.hdslb.com/bfs/archive/a.jpg");
+        assert!(items[1].bvid.is_empty());
+        assert_eq!(items[1].aid, 0);
+        assert_eq!(items[1].title, "失效视频");
+        assert!(items[1].pic.is_empty());
+        assert!(items[2].bvid.is_empty());
+        assert_eq!(items[2].aid, 116548920412362);
+        assert_eq!(items[2].title, "失效视频");
     }
 
     #[test]
@@ -4826,21 +4856,48 @@ fn fav_page_from(data: Option<FavListData>) -> (Vec<FeedVideo>, bool) {
         .medias
         .unwrap_or_default()
         .into_iter()
-        .flatten()
-        .filter(|media| !media.bvid.trim().is_empty())
-        .map(|media| {
-            let owner_mid = media.upper.as_ref().map(|upper| upper.mid).unwrap_or(0);
-            FeedVideo {
-                bvid: media.bvid,
+        .map(|media| match media {
+            // `null` means Bilibili kept a tombstone for a deleted entry. Keep
+            // one placeholder card so the folder still shows the gap instead
+            // of silently shrinking.
+            None => FeedVideo {
+                bvid: String::new(),
+                cid: 0,
+                aid: 0,
+                title: "失效视频".to_string(),
+                pic: String::new(),
+                owner: String::new(),
+                owner_mid: 0,
+                view: 0,
+                duration: 0,
+                pub_ts: 0,
+            },
+            Some(media) if media.bvid.trim().is_empty() => FeedVideo {
+                bvid: String::new(),
                 cid: media.ugc.map(|ugc| ugc.first_cid).unwrap_or(0),
                 aid: media.id.max(0) as u64,
-                title: media.title,
-                pic: normalize_url(&media.cover),
-                owner: media.upper.map(|upper| upper.name).unwrap_or_default(),
-                owner_mid,
-                view: media.cnt_info.map(|info| info.play).unwrap_or(0),
-                duration: media.duration,
-                pub_ts: media.pubtime,
+                title: "失效视频".to_string(),
+                pic: String::new(),
+                owner: String::new(),
+                owner_mid: 0,
+                view: 0,
+                duration: 0,
+                pub_ts: 0,
+            },
+            Some(media) => {
+                let owner_mid = media.upper.as_ref().map(|upper| upper.mid).unwrap_or(0);
+                FeedVideo {
+                    bvid: media.bvid,
+                    cid: media.ugc.map(|ugc| ugc.first_cid).unwrap_or(0),
+                    aid: media.id.max(0) as u64,
+                    title: media.title,
+                    pic: normalize_url(&media.cover),
+                    owner: media.upper.map(|upper| upper.name).unwrap_or_default(),
+                    owner_mid,
+                    view: media.cnt_info.map(|info| info.play).unwrap_or(0),
+                    duration: media.duration,
+                    pub_ts: media.pubtime,
+                }
             }
         })
         .collect();
