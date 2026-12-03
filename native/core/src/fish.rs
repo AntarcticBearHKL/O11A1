@@ -5945,6 +5945,16 @@ impl FishEngine {
             .and_then(|value| value.as_i64())
             .unwrap_or(0);
         let (label, items) = if folder_id > 0 {
+            let folder_name = runtime()
+                .block_on(session.fav_folders_all(0))
+                .ok()
+                .and_then(|folders| {
+                    folders
+                        .into_iter()
+                        .find(|folder| folder.id == folder_id)
+                        .map(|folder| folder.name)
+                })
+                .unwrap_or_else(|| format!("收藏夹 {folder_id}"));
             let (rows, _) = runtime().block_on(session.fav_items(folder_id, 1))?;
             let items: Vec<serde_json::Value> = rows
                 .into_iter()
@@ -5959,17 +5969,22 @@ impl FishEngine {
                     })
                 })
                 .collect();
-            (format!("收藏夹 {folder_id}"), items)
+            (folder_name, items)
         } else {
-            let folders = runtime().block_on(session.fav_folders())?;
+            // `fav_folders` intentionally drops the default folder for the
+            // 收藏夹推荐 stream. The Agent needs to see and read it too, so the
+            // tool uses the full picker list and tags the default row.
+            let folders = runtime().block_on(session.fav_folders_all(0))?;
             let items: Vec<serde_json::Value> = folders
                 .into_iter()
                 .take(limit)
                 .map(|folder| {
+                    let is_default = folder.name.trim() == "默认收藏夹";
                     serde_json::json!({
                         "folder_id": folder.id,
                         "name": folder.name,
                         "count": folder.count,
+                        "is_default": is_default,
                     })
                 })
                 .collect();
@@ -6007,7 +6022,10 @@ impl FishEngine {
             .and_then(|value| value.as_u64())
             .unwrap_or(8)
             .clamp(1, 20) as usize;
-        let folders = runtime().block_on(session.fav_folders())?;
+        // The full picker list includes the default folder (`默认收藏夹`),
+        // which the 收藏夹推荐 stream intentionally hides. It is usually the
+        // largest folder, so audit it too.
+        let folders = runtime().block_on(session.fav_folders_all(0))?;
         let videos_total: u64 = folders.iter().map(|folder| folder.count as u64).sum();
         let empty_folders: Vec<serde_json::Value> = folders
             .iter()
@@ -6016,9 +6034,14 @@ impl FishEngine {
                 serde_json::json!({
                     "folder_id": folder.id,
                     "name": folder.name,
+                    "is_default": folder.name.trim() == "默认收藏夹",
                 })
             })
             .collect();
+        let empty_removable = folders
+            .iter()
+            .filter(|folder| folder.count == 0 && folder.name.trim() != "默认收藏夹")
+            .count();
         let mut selected: Vec<_> = folders
             .iter()
             .filter(|folder| folder.count > 0)
@@ -6107,6 +6130,7 @@ impl FishEngine {
                 "folder_id": folder.id,
                 "name": folder.name,
                 "count": folder.count,
+                "is_default": folder.name.trim() == "默认收藏夹",
                 "sampled": rows.len(),
                 "avg_duration_s": avg_duration,
                 "long_samples": long_samples,
@@ -6125,10 +6149,10 @@ impl FishEngine {
                 })
             })
             .collect();
-        if !empty_folders.is_empty() {
+        if empty_removable > 0 {
             push_suggestion(format!(
-                "有 {} 个空收藏夹，建议删除或合并，避免以后找不到地方放。",
-                empty_folders.len()
+                "有 {} 个空收藏夹，建议删除或合并，避免以后找不到地方放；默认收藏夹不要删。",
+                empty_removable
             ));
         }
         if !duplicates.is_empty() {

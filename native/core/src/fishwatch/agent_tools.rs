@@ -121,7 +121,7 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
         AgentToolSpec {
             name: "favorites",
             label: "收藏夹",
-            description: "收藏夹分类，以及每个分类里的视频。",
+            description: "收藏夹分类（含默认收藏夹），以及每个分类里的视频。",
             timeout_s: 60,
         },
         AgentToolSpec {
@@ -566,7 +566,7 @@ fn extra_chat_tools() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "favorites",
-                "description": "读取收藏夹分类：不传 folder_id 时列出所有分类及视频数；传 folder_id 时读取该分类里的视频。",
+                "description": "读取收藏夹分类（包含默认收藏夹）：不传 folder_id 时列出所有分类、folder_id 及视频数；传 folder_id 时读取该分类里的视频。",
                 "parameters": {
                     "type": "object",
                     "properties": {

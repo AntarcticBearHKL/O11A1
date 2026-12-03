@@ -112,7 +112,8 @@
   - **Agent 双模式**：标题栏「主动 / 对话」切换，选择写入 `o11a1:agent-mode`。主动模式在后台独立线程持续巡逻：首页候选 → 跳过已看过 / 已判断 → 读取视频信息、官方字幕、热门评论和全片弹幕密度 → 模型按信息增量 / 论证链 / 操作价值 / 反常识 / 冲突 / 高价值片段 / 风险 / 个人相关性提炼 3–5 个重点 → 写入发现收件箱。低于 4 分或「不值得」不进入收件箱。巡逻低频持续（最短 60 秒一条），只读，直到用户停止；状态、当前视频、发现 / 跳过数通过 `fish.state` 实时回传。
   - 主动过程：标题栏新增「本轮过程」按钮，按对话转录显示当前视频的完整系统提示词、起始消息和每一步工具：推荐视频（候选列表与耗时）→ 视频信息 → 字幕 → 评论 → 弹幕高能片段 → 模型判断（模型名、输入 / 输出 / 缓存 token、耗时）→ 收件箱写入 → 最终判断回复。顶部固定显示本轮累计输入、输出、缓存、总 token 和人民币费用；控制条也显示「发现 / 跳过 / token / 费用」。`fish.state` 新增 `active_agent`、`active_tokens_in`、`active_tokens_out`、`active_tokens_cached`、`active_cost_cny`；主动运行中页面按 1 秒轮询，过程实时刷新。
   - 独立检查面板：发现收件箱、口味记忆、本轮过程从 Agent 内的滑层改成三个独立无边框窗口（`agent.html?panel=inbox|memory|trace`），各自保存位置和大小到 `data/agent-inbox-window.json` / `agent-memory-window.json` / `agent-trace-window.json`；移动 / 缩放 250ms 防抖保存，关闭时保存，跨屏后按最近工作区夹取，重复点击只聚焦已有窗口。三个面板共享 Agent 的 preload / 引擎 / 主题，但互不遮挡 Agent 正文；关闭 Agent 窗口会一起关闭。收件箱的「让 Agent 深挖」通过 `agent:prefill` 聚焦 Agent、切到对话并预填问题，用户仍可修改后再发送。
-  - 被动模式：对话页的「整理收藏夹」任务改用新增的只读 `favorites_audit` 工具，一次审计全部收藏夹的数量、抽样标题 / UP / 时长、空夹、跨夹重复和整理建议；当前只出结构方案和 diff 预览，不执行移动 / 重命名 / 删除。系统提示明确要求不能声称已执行写操作。
+  - 被动模式：对话页的「整理收藏夹」任务改用新增的只读 `favorites_audit` 工具，一次审计全部收藏夹（含默认收藏夹）的数量、抽样标题 / UP / 时长、空夹、跨夹重复和整理建议；当前只出结构方案和 diff 预览，不执行移动 / 重命名 / 删除。系统提示明确要求不能声称已执行写操作。
+  - **收藏夹默认夹修复**：`favorites` 和 `favorites_audit` 改用 `fav_folders_all(0)` 的完整列表。此前它们复用了「收藏夹推荐」的 `fav_folders()`，会把标题为「默认收藏夹」的夹子过滤掉，导致工具只看到 2 个夹、3 条视频；实际账号是 3 个夹、134 条视频。现在分类列表返回默认夹的真实 `folder_id`（实测 153937615）和 131 条计数，并带 `is_default: true`；传入该 id 可读取默认夹视频；审计也包含默认夹，空夹建议明确不会建议删除默认夹。
   - Agent 工具拆分：`collect` 只做视频互动（点赞 / 取消点赞 / 投币 / 收藏 / 取消收藏），关注 / 取关拆成独立 `follow`（mid 优先，也可用 bvid 或当前视频解析 UP）；`my_bilibili` 拆成 `history`、`favorites`、`dynamic`、`messages` 四个工具，其中 `favorites` 不传 `folder_id` 时列分类、传入时读该分类视频；删除 `rate_video` 点评打分和 `compare_videos` 视频对比。
   - 独立 Agent 对话记录：标题栏增加「对话记录」，列出历史会话（标题 / 条数 / 时间），点击切换；「新对话」和加号新建。会话写入 `fish.db` 的 `chats` 表，切换 / 重启后恢复 API messages、转录、当前打开的视频和拼图；新建 / 切换前先保存当前会话，历史工作目录不再被新对话删除。新增 `fish.agent.chats`、`fish.agent.chat.new`、`fish.agent.chat.select`。
   - Bilibili Agent 对话页直接显示完整系统提示词并默认展开；Bilibili Agent 与养鱼看片 Agent 的系统提示词都只保留身份、流程与事实规则，不再出现工具名称、参数或工具清单，工具定义继续由 API `tools` 字段下发。检查器里删除系统提示词（只在对话框显示），工具列表改名为「API 工具」并默认折叠。
@@ -452,7 +453,7 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
-- 产物：`release/O11A1 Setup 0.9.68.exe`（266,092,754 字节，SHA-256 `1c67c5b56a87dd383913c4f155ba4c7218aed9a6c8ef1b2fadfcfd1eb3ca369a`；含 FFmpeg 与 Chill Round Gothic 三个字重）。
+- 产物：`release/O11A1 Setup 0.9.68.exe`（266,095,082 字节，SHA-256 `978d622bfc11ffc1c433a40ce86cc458bbeb892f5eea583879b46b527e304aff`；含 FFmpeg 与 Chill Round Gothic 三个字重）。
 - `release-0.9.68/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 指向这里，`O11A1 Agent.lnk` 用 `--agent` 打开独立 Agent 窗口。
 - 0.9.68 实测：窗口化 1000×700 播放器打开信息侧栏后仍为 1000×700，独立的 `O11A1PlayerSidebar` 360×700 窗口贴在视频右侧，主画面和补边不变，底部工具条保持整窗居中；点击侧栏「评论」tab 和右键关闭都通过输入转发生效，拖动缩放时侧栏窗口同步跟随。F11 全屏 1920×1080 时侧栏切回画面内覆盖右侧 360px，工具条仍居中、右上角关闭按钮消失。竖屏源补边为同帧模糊副本，弹幕 band 每 8–20ms 重排、`dm_fps=118.8–123.0`，视频 `pos_ms` 持续推进。精准定位面板在打包应用 1046×588 窗口内实测 760×112，播放时 5 秒标签随刻度连续左移，长/中/短刻度分别为全高、2/3、1/3。0.9.67 的 UP 页首屏骨架与独立 Agent 验收继续保留。
 - 独立 Agent 实测：快捷方式启动后只有 Agent 窗口可见，主壳隐藏；再点普通快捷方式会显示主壳；引擎、账号与主壳共用同一进程；空会话有提示和输入框，可直接对话。
