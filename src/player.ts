@@ -112,7 +112,7 @@ export async function syncWatchLaterPlaylist(): Promise<{
     .filter((item) => item?.bvid)
     .map((item) => ({
       bvid: String(item.bvid),
-      cid: 0,
+      cid: Number(item.cid) || 0,
       aid: Number(item.aid) || 0,
       title: String(item.title || ''),
       owner: String(item.owner || ''),

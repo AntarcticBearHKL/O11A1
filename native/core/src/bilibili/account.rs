@@ -1278,6 +1278,7 @@ impl Session {
             .map(|item| ToViewItem {
                 bvid: item.bvid,
                 aid: item.aid,
+                cid: item.cid,
                 title: item.title,
                 cover: normalize_url(&item.cover),
                 duration: item.duration,
@@ -1293,7 +1294,8 @@ impl Session {
 }
 
 impl Session {
-    /// Remove the 稍后再看 entry for `aid`.
+    /// Add a video to 稍后再看. `aid` wins when present; PGC and live entries
+    /// that only carry a bvid can pass it alone.
     pub async fn toview_add(&self, aid: i64, bvid: &str) -> Result<()> {
         let csrf = self.csrf_cookie()?;
         let id = if aid > 0 {
@@ -2809,8 +2811,11 @@ struct ToViewEntry {
     #[serde(default)]
     aid: i64,
     #[serde(default)]
+    cid: u64,
+    #[serde(default)]
     title: String,
-    #[serde(default, deserialize_with = "de_string_lenient")]
+    /// The watch-later payload names the cover `pic`, not `cover`.
+    #[serde(default, alias = "pic", deserialize_with = "de_string_lenient")]
     cover: String,
     #[serde(default)]
     duration: u64,
@@ -3324,6 +3329,41 @@ mod fav_tests {
     }
 }
 
+#[cfg(test)]
+mod toview_tests {
+    use super::ToViewResp;
+
+    /// The watch-later payload names its cover `pic` and carries the current
+    /// `cid`; the queue needs both to show a thumbnail and open the right part.
+    #[test]
+    fn watch_later_reads_pic_and_cid() {
+        let json = r#"{
+            "code": 0,
+            "data": {
+                "count": 1,
+                "list": [{
+                    "aid": 736006803,
+                    "bvid": "BV1xD4y1J7KF",
+                    "cid": 984705432,
+                    "title": "空中华尔兹",
+                    "pic": "http://i2.hdslb.com/bfs/archive/a.jpg",
+                    "duration": 270,
+                    "owner": { "name": "Joe蓝乔说" },
+                    "stat": { "view": 1234 }
+                }]
+            }
+        }"#;
+        let resp: ToViewResp = serde_json::from_str(json).expect("watch later payload");
+        let item = resp.data.expect("data").list.remove(0);
+        assert_eq!(item.bvid, "BV1xD4y1J7KF");
+        assert_eq!(item.aid, 736006803);
+        assert_eq!(item.cid, 984705432);
+        assert_eq!(item.cover, "http://i2.hdslb.com/bfs/archive/a.jpg");
+        assert_eq!(item.owner.expect("owner").name, "Joe蓝乔说");
+        assert_eq!(item.stat.expect("stat").view, 1234);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Video comments
 // ---------------------------------------------------------------------------
@@ -3570,6 +3610,7 @@ pub struct ToViewPage {
 pub struct ToViewItem {
     pub bvid: String,
     pub aid: i64,
+    pub cid: u64,
     pub title: String,
     pub cover: String,
     pub duration: u64,

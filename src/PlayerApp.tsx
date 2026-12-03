@@ -1232,7 +1232,10 @@ export default function PlayerApp() {
               <button className="btn sm ghost" onClick={(event) => {
                 event.stopPropagation();
                 if (Number(item.aid) > 0) call('toview.del', { aid: Number(item.aid) }).catch(() => {});
-                saveSettings({ playlist: playlist.filter((_: any, i: number) => i !== index), playlist_current: null });
+                let current = settings?.playlist_current ?? null;
+                if (current === index) current = null;
+                else if (current != null && current > index) current -= 1;
+                saveSettings({ playlist: playlist.filter((_: any, i: number) => i !== index), playlist_current: current });
               }}>移除</button>
             </div>
           ))}
