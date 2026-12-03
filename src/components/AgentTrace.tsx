@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { call, formatCount } from '../api';
 import type { FishAgent, FishAgentImage, FishAgentStep } from '../types';
 
@@ -7,10 +8,12 @@ import type { FishAgent, FishAgentImage, FishAgentStep } from '../types';
 function AgentShot({ image }: { image: FishAgentImage }) {
   const [src, setSrc] = useState('');
   const [failed, setFailed] = useState(false);
+  const [open, setOpen] = useState(false);
   useEffect(() => {
     let alive = true;
     setFailed(false);
     setSrc('');
+    setOpen(false);
     call<{ data_url: string }>('fish.agent.image', { key: image.key })
       .then((result) => {
         if (alive) setSrc(result?.data_url || '');
@@ -20,19 +23,61 @@ function AgentShot({ image }: { image: FishAgentImage }) {
       });
     return () => { alive = false; };
   }, [image.key]);
+
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false);
+    };
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, [open]);
+
   return (
-    <figure className="agent-shot">
-      {src ? (
-        <a href={src} target="_blank" rel="noreferrer" title="点开看大图">
-          <img src={src} alt={image.label} loading="lazy" />
-        </a>
-      ) : (
-        <div className="agent-shot-placeholder">
-          {failed ? '画面已过期' : '正在读取拼接画面…'}
-        </div>
-      )}
-      <figcaption>{image.label}</figcaption>
-    </figure>
+    <>
+      <figure className="agent-shot">
+        {src ? (
+          <button
+            type="button"
+            className="agent-shot-open"
+            title="点开看大图"
+            onClick={() => setOpen(true)}
+          >
+            <img src={src} alt={image.label} loading="lazy" />
+          </button>
+        ) : (
+          <div className="agent-shot-placeholder">
+            {failed ? '画面已过期' : '正在读取拼接画面…'}
+          </div>
+        )}
+        <figcaption>{image.label}</figcaption>
+      </figure>
+      {open && src
+        ? createPortal(
+            <div
+              className="agent-shot-lightbox"
+              role="dialog"
+              aria-modal="true"
+              aria-label={image.label}
+              onClick={() => setOpen(false)}
+            >
+              <button
+                type="button"
+                className="agent-shot-lightbox-close"
+                title="关闭"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setOpen(false);
+                }}
+              >
+                ×
+              </button>
+              <img src={src} alt={image.label} onClick={(event) => event.stopPropagation()} />
+            </div>,
+            document.body,
+          )
+        : null}
+    </>
   );
 }
 
