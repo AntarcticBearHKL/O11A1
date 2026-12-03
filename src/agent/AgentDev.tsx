@@ -555,8 +555,7 @@ function AgentTools() {
       return [];
     }
   });
-  const [dragTool, setDragTool] = useState<string | null>(null);
-  const [dropTool, setDropTool] = useState<string | null>(null);
+
 
   useEffect(() => {
     document.title = 'O11A1 · 工具';
@@ -612,28 +611,14 @@ function AgentTools() {
     );
   }, [tools, toolOrder]);
 
-  useEffect(() => {
-    if (!dragTool) return;
-    const clear = () => {
-      setDragTool(null);
-      setDropTool(null);
-    };
-    window.addEventListener('dragend', clear);
-    window.addEventListener('drop', clear);
-    return () => {
-      window.removeEventListener('dragend', clear);
-      window.removeEventListener('drop', clear);
-    };
-  }, [dragTool]);
-
-  const moveTool = (from: string, to: string) => {
+  const moveTool = (name: string, delta: number) => {
     const names = orderedTools.map((tool) => tool.name);
-    const fromIndex = names.indexOf(from);
-    const toIndex = names.indexOf(to);
-    if (fromIndex < 0 || toIndex < 0 || fromIndex === toIndex) return;
+    const from = names.indexOf(name);
+    const to = from + delta;
+    if (from < 0 || to < 0 || to >= names.length) return;
     const next = [...names];
-    const [moved] = next.splice(fromIndex, 1);
-    next.splice(toIndex, 0, moved);
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved);
     setToolOrder(next);
     try {
       localStorage.setItem(TOOL_ORDER_KEY, JSON.stringify(next));
@@ -684,46 +669,41 @@ function AgentTools() {
           <main className="agent-tools-body">
             {orderedTools.length ? (
               <div className="agent-dev-tool-list">
-                {orderedTools.map((tool) => {
+                {orderedTools.map((tool, index) => {
                   const functionSchema = schemaFor(tool.name);
                   return (
-                    <div
-                      className={`agent-tool-row${dragTool === tool.name ? ' dragging' : ''}${dropTool === tool.name ? ' drop' : ''}`}
-                      key={tool.name}
-                      onDragOver={(event) => {
-                        if (!dragTool) return;
-                        event.preventDefault();
-                        if (dragTool !== tool.name) setDropTool(tool.name);
-                      }}
-                      onDrop={(event) => {
-                        event.preventDefault();
-                        if (dragTool) moveTool(dragTool, tool.name);
-                        setDragTool(null);
-                        setDropTool(null);
-                      }}
-                      onDragEnd={() => {
-                        setDragTool(null);
-                        setDropTool(null);
-                      }}
-                    >
+                    <div className="agent-tool-row" key={tool.name}>
                       <details className="agent-dev-tool">
                         <summary>
-                          <span
-                            className="agent-tool-drag"
-                            title="拖动排序"
-                            draggable
-                            onClick={(event) => event.preventDefault()}
-                            onDragStart={(event) => {
-                              event.dataTransfer.effectAllowed = 'move';
-                              event.dataTransfer.setData('text/plain', tool.name);
-                              setDragTool(tool.name);
-                            }}
-                            onDragEnd={() => {
-                              setDragTool(null);
-                              setDropTool(null);
-                            }}
-                          >
-                            ⠿
+                          <span className="agent-tool-move">
+                            <button
+                              type="button"
+                              title="上移"
+                              aria-label="上移"
+                              disabled={index === 0}
+                              onPointerDown={(event) => event.stopPropagation()}
+                              onClick={(event) => {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                moveTool(tool.name, -1);
+                              }}
+                            >
+                              ↑
+                            </button>
+                            <button
+                              type="button"
+                              title="下移"
+                              aria-label="下移"
+                              disabled={index === orderedTools.length - 1}
+                              onPointerDown={(event) => event.stopPropagation()}
+                              onClick={(event) => {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                moveTool(tool.name, 1);
+                              }}
+                            >
+                              ↓
+                            </button>
                           </span>
                           <span className="agent-dev-tool-label">{tool.label || tool.name}</span>
                           <code>{tool.name}</code>

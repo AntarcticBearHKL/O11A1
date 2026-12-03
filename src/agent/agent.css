@@ -426,22 +426,21 @@
 }
 .agent-tool-row {
   border-bottom: 1px solid var(--line);
-  transition: background 0.15s var(--ease), opacity 0.15s var(--ease);
 }
 .agent-tool-row:last-child { border-bottom: 0; }
-.agent-tool-row.dragging { opacity: 0.45; }
-.agent-tool-row.drop { background: var(--surface-2); border-radius: 8px; }
 .agent-dev-tool summary {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 30px;
+  min-height: 34px;
   cursor: pointer;
   list-style: none;
   color: var(--text-dim);
   font-size: 12px;
 }
 .agent-dev-tool summary::-webkit-details-marker { display: none; }
+.agent-dev-tool summary:focus,
+.agent-dev-tool summary:focus-visible { outline: none; }
 .agent-dev-tool summary .agent-dev-tool-label {
   flex: 1;
   min-width: 0;
@@ -449,17 +448,31 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.agent-tool-drag {
+.agent-tool-move {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   flex: none;
-  width: 14px;
-  color: var(--text-faint);
-  font-size: 13px;
-  line-height: 1;
-  text-align: center;
-  cursor: grab;
-  user-select: none;
 }
-.agent-tool-drag:active { cursor: grabbing; }
+.agent-tool-move button {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 15px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+.agent-tool-move button:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
+.agent-tool-move button:focus,
+.agent-tool-move button:focus-visible { outline: none; }
+.agent-tool-move button:disabled { opacity: 0.2; cursor: default; }
 .agent-dev-tool summary code {
   color: var(--text-faint);
   font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
