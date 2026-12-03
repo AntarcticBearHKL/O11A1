@@ -3464,6 +3464,7 @@ impl FishEngine {
         let outcome = match call.name.as_str() {
             "list_videos" => self.tool_list_videos(config, session, state, &args),
             "open_video" => self.tool_open_video(session, state, &args),
+            "subtitles" => self.tool_subtitles(session, state, &args),
             "comments" => self.tool_comments(session, state, &args),
             "watch_clip" => self.tool_watch_clip(config, session, state, &args),
             "rate_video" => self.tool_rate_video(state, &args),
@@ -3632,12 +3633,7 @@ impl FishEngine {
             open_video_json(&opened)
         };
         let summary = if state.chat {
-            format!(
-                "{} · {} · 字幕 {} 句",
-                clip(&opened.title, 40),
-                mmss(opened.duration_s),
-                opened.cues.len()
-            )
+            format!("{} · {}", clip(&opened.title, 40), mmss(opened.duration_s))
         } else {
             format!(
                 "{} · {} · 评论 {} 条 · 字幕 {} 句",
@@ -3656,6 +3652,88 @@ impl FishEngine {
             bytes: opened_bytes,
             rate: None,
         })
+    }
+
+    fn tool_subtitles(
+        &self,
+        session: &Arc<Session>,
+        state: &mut AgentRunState,
+        args: &serde_json::Value,
+    ) -> Result<AgentToolOutcome> {
+        let mut bvid = args
+            .get("bvid")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if bvid.is_empty() {
+            if let Some(opened) = state.opened.as_ref() {
+                bvid = opened.bvid.clone();
+            }
+        }
+        if bvid.is_empty() {
+            bail!("subtitles 需要 bvid 或当前打开的视频");
+        }
+        let (duration_s, cues) = match state.opened.as_ref() {
+            Some(opened) if opened.bvid == bvid => {
+                (opened.duration_s, opened.cues.clone())
+            }
+            _ => {
+                let opened = runtime().block_on(agent_tools::open_video(
+                    session,
+                    &self.conclusion_gate,
+                    &bvid,
+                    0,
+                ))?;
+                (opened.duration_s, opened.cues)
+            }
+        };
+        let start_s = args
+            .get("start_s")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(0)
+            .min(duration_s);
+        let window_s = args
+            .get("window_s")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(120)
+            .clamp(10, 600);
+        let end_s = start_s.saturating_add(window_s).min(duration_s);
+        let items: Vec<serde_json::Value> = cues
+            .iter()
+            .filter(|cue| cue.end_s > start_s as f64 && cue.start_s < end_s as f64)
+            .map(|cue| {
+                serde_json::json!({
+                    "at": mmss(cue.start_s.max(0.0) as u64),
+                    "start_s": (cue.start_s * 10.0).round() / 10.0,
+                    "end_s": (cue.end_s * 10.0).round() / 10.0,
+                    "text": clip(&cue.text, 300),
+                })
+            })
+            .collect();
+        let count = items.len();
+        let has_more = end_s < duration_s;
+        let output = serde_json::json!({
+            "bvid": bvid,
+            "subtitle_source": if cues.is_empty() { "none" } else { "official" },
+            "start_s": start_s,
+            "end_s": end_s,
+            "window_s": window_s,
+            "count": count,
+            "has_more": has_more,
+            "next_start_s": if has_more { end_s } else { duration_s },
+            "cues": items,
+        });
+        Ok(plain_tool_outcome(
+            output,
+            format!(
+                "字幕 {}–{} · {} 句{}",
+                mmss(start_s),
+                mmss(end_s),
+                count,
+                if has_more { " · 还有下一段" } else { "" }
+            ),
+        ))
     }
 
     fn tool_comments(
@@ -3772,6 +3850,7 @@ impl FishEngine {
             bail!("interval_s 只能是 1 / 5 / 10 / 20 / 30 / 60 秒");
         }
 
+        let clip_cues = if state.chat { Vec::new() } else { opened_cues };
         let clip_dir = state
             .work_dir
             .join(format!("clip-{:02}", state.clip_count + 1));
@@ -3799,7 +3878,7 @@ impl FishEngine {
                         opened_cid,
                         start_s,
                         end_s,
-                        &opened_cues,
+                        &clip_cues,
                         sheets,
                     )) {
                         Ok(data) => clip = Some(data),
@@ -3843,7 +3922,7 @@ impl FishEngine {
                 start_s,
                 end_s,
                 interval_s,
-                &opened_cues,
+                &clip_cues,
                 &self.cancel_current,
             ))?);
         }
@@ -3893,15 +3972,13 @@ impl FishEngine {
         } else {
             format!("{trim_note}；{image_note}")
         };
-        let output = serde_json::json!({
+        let mut output = serde_json::json!({
             "bvid": opened_bvid,
             "start_s": clip.start_s,
             "end_s": clip.end_s,
             "requested_span_s": requested_span,
             "clamped": !trim_note.is_empty(),
             "focus": args.get("focus").and_then(|value| value.as_str()).unwrap_or(""),
-            "subtitle_source": if clip.subtitles.is_empty() { "none" } else { "official" },
-            "subtitles": subtitle_json,
             "danmaku_total": clip.danmaku_total,
             "danmaku": danmaku_json,
             "frame_count": clip.frame_count,
@@ -3911,6 +3988,14 @@ impl FishEngine {
             "sheet_count": images.len(),
             "note": note,
         });
+        if !state.chat {
+            output["subtitle_source"] = serde_json::json!(if clip.subtitles.is_empty() {
+                "none"
+            } else {
+                "official"
+            });
+            output["subtitles"] = serde_json::json!(subtitle_json);
+        }
         state.clips.push(AgentClipRecord {
             start_s: clip.start_s,
             end_s: clip.end_s,
@@ -3936,16 +4021,28 @@ impl FishEngine {
                 .map(|line| line.text.clone())
                 .unwrap_or_default(),
         });
-        let mut summary = format!(
-            "{}–{} · 每 {}s · 字幕 {} 句 · 弹幕 {} 条（{} 帧 / {} 张）",
-            mmss(clip.start_s),
-            mmss(clip.end_s),
-            interval_s,
-            clip.subtitles.len(),
-            clip.danmaku_total,
-            clip.frame_count,
-            images.len()
-        );
+        let mut summary = if state.chat {
+            format!(
+                "{}–{} · 每 {}s · 弹幕 {} 条（{} 帧 / {} 张）",
+                mmss(clip.start_s),
+                mmss(clip.end_s),
+                interval_s,
+                clip.danmaku_total,
+                clip.frame_count,
+                images.len()
+            )
+        } else {
+            format!(
+                "{}–{} · 每 {}s · 字幕 {} 句 · 弹幕 {} 条（{} 帧 / {} 张）",
+                mmss(clip.start_s),
+                mmss(clip.end_s),
+                interval_s,
+                clip.subtitles.len(),
+                clip.danmaku_total,
+                clip.frame_count,
+                images.len()
+            )
+        };
         if !trim_note.is_empty() {
             summary.push_str(" · ");
             summary.push_str(&trim_note);
@@ -6359,16 +6456,6 @@ fn video_info_json(opened: &OpenedVideo) -> serde_json::Value {
         },
         "pages": &opened.pages,
         "season": &opened.season,
-        "subtitle": {
-            "source": if opened.cues.is_empty() { "none" } else { "official" },
-            "cues": opened.cues.len(),
-            "preview": opened.cues.iter().take(12).map(|cue| {
-                serde_json::json!({
-                    "at": mmss(cue.start_s.max(0.0) as u64),
-                    "text": clip(&cue.text, 160),
-                })
-            }).collect::<Vec<_>>(),
-        },
     })
 }
 
