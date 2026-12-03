@@ -37,6 +37,15 @@ if (process.env.O11A1_USER_DATA) {
 let mainWindow = null;
 let agentWindow = null;
 let agentToolsWindow = null;
+/** panel name -> BrowserWindow. Each panel is an independent OS window with
+ *  its own saved bounds, like the tool catalogue. */
+const agentPanelWindows = new Map();
+const AGENT_PANEL_SPECS = {
+  inbox: { title: '发现收件箱', width: 560, height: 760, minWidth: 420, minHeight: 480, side: 'right' },
+  memory: { title: '口味记忆', width: 480, height: 620, minWidth: 380, minHeight: 460, side: 'left' },
+  trace: { title: '本轮过程', width: 640, height: 780, minWidth: 480, minHeight: 520, side: 'right' },
+};
+const agentPanelSaveTimers = new Map();
 let tray = null;
 let playerSeq = 0;
 /** playerId -> { window, playerId, options, cssRect, opened, lastFocused } */
@@ -794,6 +803,10 @@ function createAgentWindow() {
   agentWindow.on('closed', () => {
     agentWindow = null;
     if (agentToolsWindow && !agentToolsWindow.isDestroyed()) agentToolsWindow.close();
+    for (const win of agentPanelWindows.values()) {
+      if (win && !win.isDestroyed()) win.close();
+    }
+    agentPanelWindows.clear();
   });
   loadAgentRenderer(agentWindow);
   return agentWindow;
@@ -899,6 +912,168 @@ function createAgentToolsWindow() {
   });
   loadAgentToolsRenderer(agentToolsWindow);
   return agentToolsWindow;
+}
+
+function agentPanelBoundsPath(panel) {
+  return path.join(dataRoot(), `agent-${panel}-window.json`);
+}
+
+function clampAgentPanelBounds(panel, raw) {
+  const spec = AGENT_PANEL_SPECS[panel];
+  if (!spec || !raw) return null;
+  const x = Number(raw.x);
+  const y = Number(raw.y);
+  const width = Number(raw.width);
+  const height = Number(raw.height);
+  if (![x, y, width, height].every(Number.isFinite)) return null;
+  const display = screen.getDisplayMatching({
+    x: Math.round(x),
+    y: Math.round(y),
+    width: Math.max(spec.minWidth, Math.round(width)),
+    height: Math.max(spec.minHeight, Math.round(height)),
+  });
+  const area = display.workArea;
+  const w = Math.min(Math.max(spec.minWidth, Math.round(width)), area.width);
+  const h = Math.min(Math.max(spec.minHeight, Math.round(height)), area.height);
+  return {
+    x: Math.min(Math.max(Math.round(x), area.x), area.x + area.width - w),
+    y: Math.min(Math.max(Math.round(y), area.y), area.y + area.height - h),
+    width: w,
+    height: h,
+  };
+}
+
+/// Restore one panel exactly where the owner left it. If the display layout
+/// changed, the rectangle is clamped into the nearest work area.
+function savedAgentPanelBounds(panel) {
+  try {
+    return clampAgentPanelBounds(panel, JSON.parse(fs.readFileSync(agentPanelBoundsPath(panel), 'utf8')));
+  } catch {
+    return null;
+  }
+}
+
+/// First open: sit beside the Agent window when there is room, otherwise
+/// centre on the same display.
+function defaultAgentPanelBounds(panel) {
+  const spec = AGENT_PANEL_SPECS[panel];
+  if (!spec) return null;
+  const area = agentWindow && !agentWindow.isDestroyed()
+    ? screen.getDisplayMatching(agentWindow.getBounds()).workArea
+    : screen.getPrimaryDisplay().workArea;
+  let x = area.x + Math.round((area.width - spec.width) / 2);
+  let y = area.y + Math.round((area.height - spec.height) / 2);
+  if (agentWindow && !agentWindow.isDestroyed()) {
+    const anchor = agentWindow.getBounds();
+    const beside = spec.side === 'left'
+      ? anchor.x - spec.width - 14
+      : anchor.x + anchor.width + 14;
+    if (beside >= area.x && beside + spec.width <= area.x + area.width) {
+      x = beside;
+    } else if (spec.side === 'left') {
+      // No room beside the Agent: park this inspector at the left edge.
+      x = area.x + 32;
+    } else if (panel === 'inbox') {
+      // The inbox belongs at the right edge when the Agent fills the centre.
+      x = area.x + area.width - spec.width - 32;
+    } else {
+      x = area.x + Math.round((area.width - spec.width) / 2);
+    }
+    y = Math.min(
+      Math.max(anchor.y + 40, area.y + 20),
+      area.y + area.height - spec.height - 20,
+    );
+  }
+  return clampAgentPanelBounds(panel, { x, y, width: spec.width, height: spec.height });
+}
+
+function saveAgentPanelBounds(panel, win) {
+  if (!win || win.isDestroyed() || win.isMinimized() || win.isFullScreen()) return;
+  try {
+    const bounds = win.isMaximized() ? win.getNormalBounds() : win.getBounds();
+    fs.writeFileSync(agentPanelBoundsPath(panel), JSON.stringify(bounds));
+  } catch {
+    /* a panel must stay usable even if its state file cannot be written */
+  }
+}
+
+function scheduleAgentPanelBounds(panel, win) {
+  const previous = agentPanelSaveTimers.get(panel);
+  if (previous) clearTimeout(previous);
+  agentPanelSaveTimers.set(panel, setTimeout(() => {
+    agentPanelSaveTimers.delete(panel);
+    saveAgentPanelBounds(panel, win);
+  }, 250));
+}
+
+function loadAgentPanelRenderer(win, panel) {
+  if (process.env.O11A1_DEV_URL) {
+    const url = new URL('agent.html', process.env.O11A1_DEV_URL);
+    url.searchParams.set('panel', panel);
+    win.loadURL(url.toString());
+  } else {
+    win.loadFile(path.join(ROOT, 'dist', 'agent.html'), { query: { panel } });
+  }
+}
+
+/// Each inspector panel is its own frameless window. It shares the Agent
+/// preload/engine but remembers its own position and size.
+function createAgentPanelWindow(panel) {
+  const spec = AGENT_PANEL_SPECS[panel];
+  if (!spec) return null;
+  const existing = agentPanelWindows.get(panel);
+  if (existing && !existing.isDestroyed()) {
+    existing.show();
+    existing.focus();
+    return existing;
+  }
+  const bounds = savedAgentPanelBounds(panel) || defaultAgentPanelBounds(panel);
+  const win = new BrowserWindow({
+    ...(bounds || { width: spec.width, height: spec.height }),
+    minWidth: spec.minWidth,
+    minHeight: spec.minHeight,
+    frame: false,
+    show: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    icon: fs.existsSync(ICON) ? ICON : undefined,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      spellcheck: false,
+    },
+  });
+  agentPanelWindows.set(panel, win);
+  win.once('ready-to-show', () => win.show());
+  win.on('move', () => scheduleAgentPanelBounds(panel, win));
+  win.on('resize', () => scheduleAgentPanelBounds(panel, win));
+  win.on('close', () => {
+    const timer = agentPanelSaveTimers.get(panel);
+    if (timer) clearTimeout(timer);
+    agentPanelSaveTimers.delete(panel);
+    saveAgentPanelBounds(panel, win);
+  });
+  win.on('closed', () => {
+    agentPanelWindows.delete(panel);
+  });
+  loadAgentPanelRenderer(win, panel);
+  return win;
+}
+
+/// Bring the conversation forward and prefill a question from an inspector
+/// panel. The prompt is only placed in the composer; the owner still sends it.
+function openAgentChatWith(prompt) {
+  const win = createAgentWindow();
+  const text = String(prompt || '').trim();
+  const deliver = () => {
+    if (!win.isDestroyed()) win.webContents.send('agent:prefill', text);
+  };
+  if (win.webContents.isLoading()) win.webContents.once('did-finish-load', deliver);
+  else deliver();
+  win.show();
+  win.focus();
 }
 
 function createPlayerWindow(options) {
@@ -1374,6 +1549,17 @@ ipcMain.handle('window:end-resize', () => {
 
 ipcMain.handle('window:open-agent-tools', () => {
   createAgentToolsWindow();
+  return true;
+});
+
+ipcMain.handle('window:open-agent-panel', (_event, panel) => {
+  if (!AGENT_PANEL_SPECS[panel]) return false;
+  createAgentPanelWindow(panel);
+  return true;
+});
+
+ipcMain.handle('window:open-agent-chat', (_event, prompt) => {
+  openAgentChatWith(prompt);
   return true;
 });
 

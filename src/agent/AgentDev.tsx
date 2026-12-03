@@ -276,11 +276,297 @@ function ActivePane({
   );
 }
 
+/// Shared chrome for the three inspector windows. Each is a frameless
+/// BrowserWindow; the titlebar drag is forwarded to the main process and the
+/// window remembers its own bounds in `agent-<panel>-window.json`.
+function usePanelWindow(title: string) {
+  const [maximized, setMaximized] = useState(false);
+  useEffect(() => {
+    document.title = `O11A1 · ${title}`;
+    call<any>('settings.get').then(applyTheme).catch(() => {});
+  }, [title]);
+  useEffect(() => {
+    let alive = true;
+    const sync = () => {
+      window.o11a1?.window
+        ?.isMaximized?.()
+        .then((value: boolean) => {
+          if (alive) setMaximized(!!value);
+        })
+        .catch(() => {});
+    };
+    sync();
+    window.addEventListener('resize', sync);
+    return () => {
+      alive = false;
+      window.removeEventListener('resize', sync);
+    };
+  }, []);
+  const toggleMaximize = async () => {
+    try {
+      setMaximized(await window.o11a1.window.maximize());
+    } catch {
+      /* bridge unavailable in a plain browser preview */
+    }
+  };
+  const titlebarPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    const target = event.target as Element | null;
+    if (target?.closest('button, a, input, textarea, select, option, [role="button"], [contenteditable="true"]')) return;
+    event.preventDefault();
+    window.o11a1?.window?.startDrag?.().catch?.(() => {});
+  };
+  return { maximized, toggleMaximize, titlebarPointerDown };
+}
+
+function PanelFrame({ title, children }: { title: string; children: React.ReactNode }) {
+  const { maximized, toggleMaximize, titlebarPointerDown } = usePanelWindow(title);
+  return (
+    <>
+      <div className={`app agent-dev-app agent-panel-app${maximized ? ' maximized' : ''}`}>
+        <div className="agent-dev-shell agent-panel-shell">
+          <header className="agent-dev-titlebar agent-panel-titlebar" onPointerDown={titlebarPointerDown}>
+            <span className="agent-dev-dot live" aria-hidden="true" />
+            <span className="agent-dev-brand">{title}</span>
+            <div className="agent-dev-controls">
+              <button type="button" className="agent-dev-icon" title="最小化" onClick={() => window.o11a1.window.minimize()}>
+                <IconMin />
+              </button>
+              <button
+                type="button"
+                className="agent-dev-icon"
+                title={maximized ? '还原' : '最大化'}
+                onClick={toggleMaximize}
+              >
+                {maximized ? <IconRestore /> : <IconMax />}
+              </button>
+              <button type="button" className="agent-dev-icon close" title="关闭" onClick={() => window.o11a1.window.close()}>
+                <IconClose />
+              </button>
+            </div>
+          </header>
+          {children}
+        </div>
+      </div>
+      <WindowResizeGrip hidden={maximized} />
+    </>
+  );
+}
+
+function findingPrompt(finding: any) {
+  const title = String(finding?.title || finding?.bvid || '');
+  const bvid = String(finding?.bvid || '');
+  return `深挖《${title}》（${bvid}）：先判断值不值得看，再用字幕和分段画面给出至少 3 个具体时间点，说明每个点新在哪、能用来做什么。`;
+}
+
+function InboxPanel() {
+  const { toast, show } = useToast();
+  const [findings, setFindings] = useState<any[]>([]);
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(async (quiet = false) => {
+    if (!quiet) setBusy(true);
+    try {
+      const data = await call<any[]>('fish.agent.active.findings', { limit: 100 });
+      setFindings(Array.isArray(data) ? data : []);
+    } catch (reason: any) {
+      if (!quiet) show(reason?.message || String(reason), true);
+    } finally {
+      if (!quiet) setBusy(false);
+    }
+  }, [show]);
+  useEffect(() => {
+    void load();
+    const timer = setInterval(() => void load(true), 5000);
+    const focus = () => void load(true);
+    window.addEventListener('focus', focus);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', focus);
+    };
+  }, [load]);
+  const feedback = async (id: number, status: 'saved' | 'ignored' | 'new') => {
+    try {
+      await call('fish.agent.active.feedback', { id, status });
+      setFindings((current) => current.map((finding) => (finding.id === id ? { ...finding, status } : finding)));
+    } catch (reason: any) {
+      show(reason?.message || String(reason), true);
+    }
+  };
+  const open = (bvid: string) => {
+    if (!bvid) return;
+    window.o11a1?.shell?.open?.(`https://www.bilibili.com/video/${bvid}`)?.catch?.(() => {});
+  };
+  const ask = (finding: any) => {
+    if (!finding?.bvid) return;
+    window.o11a1?.window?.openAgentChat?.(findingPrompt(finding))?.catch?.(() => {});
+  };
+  const visible = findings.filter((finding) => finding?.status !== 'ignored');
+  return (
+    <PanelFrame title="发现收件箱">
+      <div className="agent-window-head">
+        <span>全部发现</span>
+        <span className="agent-window-count">{visible.length}</span>
+        <button type="button" onClick={() => void load()} disabled={busy}>
+          {busy ? '读取中…' : '刷新'}
+        </button>
+      </div>
+      <div className="agent-window-body">
+        {visible.length ? (
+          visible.map((finding) => (
+            <FindingCard
+              key={finding.id || finding.bvid}
+              finding={finding}
+              onOpen={open}
+              onAsk={ask}
+              onFeedback={(id, status) => void feedback(id, status)}
+            />
+          ))
+        ) : (
+          <div className="agent-active-empty">
+            <p>还没有发现。</p>
+            <p>开启主动巡逻后会出现在这里。</p>
+          </div>
+        )}
+      </div>
+      {toast ? <div className={`toast ${toast.error ? 'error' : ''}`}>{toast.text}</div> : null}
+    </PanelFrame>
+  );
+}
+
+function MemoryPanel() {
+  const { toast, show } = useToast();
+  const [likes, setLikes] = useState('');
+  const [dislikes, setDislikes] = useState('');
+  const [notes, setNotes] = useState('');
+  const [saving, setSaving] = useState(false);
+  const load = useCallback(async () => {
+    try {
+      const data = await call<any>('fish.agent.taste.get');
+      setLikes(Array.isArray(data?.likes) ? data.likes.join('\n') : '');
+      setDislikes(Array.isArray(data?.dislikes) ? data.dislikes.join('\n') : '');
+      setNotes(String(data?.notes || ''));
+    } catch {
+      /* engine may still be booting; focus will retry */
+    }
+  }, []);
+  useEffect(() => {
+    void load();
+    const focus = () => void load();
+    window.addEventListener('focus', focus);
+    return () => window.removeEventListener('focus', focus);
+  }, [load]);
+  const save = async () => {
+    setSaving(true);
+    try {
+      const split = (text: string) =>
+        text
+          .split(/[\n,，]/)
+          .map((item) => item.trim())
+          .filter(Boolean)
+          .slice(0, 30);
+      await call('fish.agent.taste.set', {
+        value: { likes: split(likes), dislikes: split(dislikes), notes: notes.trim() },
+      });
+      show('口味已保存');
+    } catch (reason: any) {
+      show(reason?.message || String(reason), true);
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <PanelFrame title="口味记忆">
+      <div className="agent-window-body agent-memory-window">
+        <label className="agent-memory-field">
+          <span>我喜欢</span>
+          <textarea value={likes} onChange={(event) => setLikes(event.target.value)} placeholder="一行一个，例如：Rust、纪录片、长教程" />
+        </label>
+        <label className="agent-memory-field">
+          <span>我不喜欢</span>
+          <textarea value={dislikes} onChange={(event) => setDislikes(event.target.value)} placeholder="一行一个，例如：标题党、超过 40 分钟" />
+        </label>
+        <label className="agent-memory-field">
+          <span>备注</span>
+          <textarea value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="例如：通勤时看 20 分钟以内；晚上可以看长视频。" />
+        </label>
+        <p className="agent-memory-hint">保存或不感兴趣时，发现的标签会自动写进口味。</p>
+        <button type="button" className="agent-memory-save" onClick={save} disabled={saving}>
+          {saving ? '保存中…' : '保存口味'}
+        </button>
+      </div>
+      {toast ? <div className={`toast ${toast.error ? 'error' : ''}`}>{toast.text}</div> : null}
+    </PanelFrame>
+  );
+}
+
+function TracePanel() {
+  const [snapshot, setSnapshot] = useState<any>(null);
+  const load = useCallback(async () => {
+    try {
+      const data = await call<FishState>('fish.state');
+      setSnapshot(data?.snapshot || null);
+    } catch {
+      /* engine may still be booting; focus will retry */
+    }
+  }, []);
+  useEffect(() => {
+    void load();
+    const timer = setInterval(() => void load(), 1000);
+    const focus = () => void load();
+    window.addEventListener('focus', focus);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', focus);
+    };
+  }, [load]);
+  const activeAgent = (snapshot?.active_agent || null) as FishAgent | null;
+  const tokensIn = Number(snapshot?.active_tokens_in || 0);
+  const tokensOut = Number(snapshot?.active_tokens_out || 0);
+  const tokensCached = Number(snapshot?.active_tokens_cached || 0);
+  const cost = Number(snapshot?.active_cost_cny || 0);
+  return (
+    <PanelFrame title="本轮过程">
+      <div className="agent-trace-stats">
+        <span>{activeAgent?.model || 'deepseek-v4.1-flash'}</span>
+        <span>输入 {formatCount(tokensIn)}</span>
+        <span>输出 {formatCount(tokensOut)}</span>
+        <span>缓存 {formatCount(tokensCached)}</span>
+        <b>{formatCount(tokensIn + tokensOut)} tok · ¥{cost.toFixed(4)}</b>
+      </div>
+      <div className="agent-trace-body agent-window-trace">
+        {activeAgent ? (
+          <AgentTrace
+            key={`${activeAgent.bvid}-${activeAgent.started_at}`}
+            agent={activeAgent}
+            full
+            systemPrompt={activeAgent.system_prompt}
+            promptsOpen
+            userPromptOpen={false}
+            rawTools
+            startAtTop
+          />
+        ) : (
+          <div className="agent-active-empty">
+            <p>还没有过程。</p>
+            <p>开启主动巡逻后，每一步工具、系统提示词和 token 都会出现在这里。</p>
+          </div>
+        )}
+      </div>
+    </PanelFrame>
+  );
+}
+
 /// The standalone Agent entry. `?tools=1` opens the tool catalogue in its own
-/// window; everything else is the conversation column.
+/// window; `?panel=inbox|memory|trace` opens one remembered inspector window;
+/// everything else is the conversation column.
 export default function AgentDev() {
-  const toolsMode = new URLSearchParams(window.location.search).has('tools');
-  return toolsMode ? <AgentTools /> : <AgentChat />;
+  const params = new URLSearchParams(window.location.search);
+  if (params.has('tools')) return <AgentTools />;
+  const panel = params.get('panel');
+  if (panel === 'inbox') return <InboxPanel />;
+  if (panel === 'memory') return <MemoryPanel />;
+  if (panel === 'trace') return <TracePanel />;
+  return <AgentChat />;
 }
 
 /// Standalone Agent view used by `agent.html` and the `O11A1 Agent` shortcut.
@@ -311,13 +597,6 @@ function AgentChat() {
   );
   const [findings, setFindings] = useState<any[]>([]);
   const [findingsBusy, setFindingsBusy] = useState(false);
-  const [inboxOpen, setInboxOpen] = useState(false);
-  const [memoryOpen, setMemoryOpen] = useState(false);
-  const [traceOpen, setTraceOpen] = useState(false);
-  const [memoryLikes, setMemoryLikes] = useState('');
-  const [memoryDislikes, setMemoryDislikes] = useState('');
-  const [memoryNotes, setMemoryNotes] = useState('');
-  const [memorySaving, setMemorySaving] = useState(false);
   const autoSelected = useRef(false);
   const themeApplied = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -387,18 +666,6 @@ function AgentChat() {
     }
   }, [demoMode]);
 
-  const loadMemory = useCallback(async () => {
-    if (demoMode) return;
-    try {
-      const data = await call<any>('fish.agent.taste.get');
-      setMemoryLikes(Array.isArray(data?.likes) ? data.likes.join('\n') : '');
-      setMemoryDislikes(Array.isArray(data?.dislikes) ? data.dislikes.join('\n') : '');
-      setMemoryNotes(String(data?.notes || ''));
-    } catch {
-      /* engine may still be booting */
-    }
-  }, [demoMode]);
-
   useEffect(() => {
     let alive = true;
     const sync = () => {
@@ -464,8 +731,7 @@ function AgentChat() {
   useEffect(() => {
     if (mode !== 'active') return;
     void loadFindings();
-    void loadMemory();
-  }, [mode, loadFindings, loadMemory]);
+  }, [mode, loadFindings]);
 
   useEffect(() => {
     if (mode !== 'active' || !state?.snapshot?.active_running) return;
@@ -501,12 +767,6 @@ function AgentChat() {
   const tokensCached = Number(agent?.tokens_cached || 0);
   const tokensTotal = tokensIn + tokensOut;
   const costCny = Number(agent?.cost_cny || 0);
-  const activeAgent = (snapshot?.active_agent || null) as FishAgent | null;
-  const activeTokensIn = Number(snapshot?.active_tokens_in || 0);
-  const activeTokensOut = Number(snapshot?.active_tokens_out || 0);
-  const activeTokensCached = Number(snapshot?.active_tokens_cached || 0);
-  const activeTokensTotal = activeTokensIn + activeTokensOut;
-  const activeCostCny = Number(snapshot?.active_cost_cny || 0);
   const usageTitle = tokensTotal > 0
     ? `本对话累计：输入 ${tokensIn}（缓存命中 ${tokensCached} / 未命中 ${Math.max(0, tokensIn - tokensCached)}） · 输出 ${tokensOut} · 合计 ${tokensTotal} tokens\n按 DeepSeek V4.1 Flash 官网价（峰/闲）估算，未扣法定节假日。`
     : '';
@@ -587,10 +847,26 @@ function AgentChat() {
       /* mode still applies for this window */
     }
     setChatsOpen(false);
-    setInboxOpen(false);
-    setMemoryOpen(false);
-    setTraceOpen(false);
   };
+
+  useEffect(() => {
+    const off = window.o11a1?.on?.('agent:prefill', (prompt: string) => {
+      const text = String(prompt || '').trim();
+      if (!text) return;
+      setMode('chat');
+      try {
+        localStorage.setItem('o11a1:agent-mode', 'chat');
+      } catch {
+        /* mode still applies for this window */
+      }
+      setChatsOpen(false);
+      setChatText(text);
+      window.setTimeout(() => inputRef.current?.focus(), 60);
+    });
+    return () => {
+      if (typeof off === 'function') off();
+    };
+  }, []);
 
   const startActive = async () => {
     if (findingsBusy) return;
@@ -618,31 +894,6 @@ function AgentChat() {
       setFindings((current) => current.map((finding) => (finding.id === id ? { ...finding, status } : finding)));
     } catch (reason: any) {
       show(reason?.message || String(reason), true);
-    }
-  };
-
-  const saveMemory = async () => {
-    setMemorySaving(true);
-    try {
-      const split = (text: string) =>
-        text
-          .split(/[\n,，]/)
-          .map((item) => item.trim())
-          .filter(Boolean)
-          .slice(0, 30);
-      await call('fish.agent.taste.set', {
-        value: {
-          likes: split(memoryLikes),
-          dislikes: split(memoryDislikes),
-          notes: memoryNotes.trim(),
-        },
-      });
-      show('口味已保存');
-      setMemoryOpen(false);
-    } catch (reason: any) {
-      show(reason?.message || String(reason), true);
-    } finally {
-      setMemorySaving(false);
     }
   };
 
@@ -728,40 +979,25 @@ function AgentChat() {
                 <>
                   <button
                     type="button"
-                    className={`agent-dev-icon${traceOpen ? ' active' : ''}`}
+                    className="agent-dev-icon"
                     title="本轮过程"
-                    onClick={() => {
-                      void load(true);
-                      setInboxOpen(false);
-                      setMemoryOpen(false);
-                      setTraceOpen((open) => !open);
-                    }}
+                    onClick={() => window.o11a1?.window?.openAgentPanel?.('trace')?.catch?.(() => {})}
                   >
                     <TraceIcon />
                   </button>
                   <button
                     type="button"
-                    className={`agent-dev-icon${inboxOpen ? ' active' : ''}`}
+                    className="agent-dev-icon"
                     title="发现收件箱"
-                    onClick={() => {
-                      void loadFindings();
-                      setMemoryOpen(false);
-                      setTraceOpen(false);
-                      setInboxOpen((open) => !open);
-                    }}
+                    onClick={() => window.o11a1?.window?.openAgentPanel?.('inbox')?.catch?.(() => {})}
                   >
                     <HistoryIcon />
                   </button>
                   <button
                     type="button"
-                    className={`agent-dev-icon${memoryOpen ? ' active' : ''}`}
+                    className="agent-dev-icon"
                     title="口味记忆"
-                    onClick={() => {
-                      void loadMemory();
-                      setInboxOpen(false);
-                      setTraceOpen(false);
-                      setMemoryOpen((open) => !open);
-                    }}
+                    onClick={() => window.o11a1?.window?.openAgentPanel?.('memory')?.catch?.(() => {})}
                   >
                     <MemoryIcon />
                   </button>
@@ -960,99 +1196,6 @@ function AgentChat() {
             />
           )}
 
-          {inboxOpen ? (
-            <aside className="agent-panel agent-inbox">
-              <div className="agent-panel-head">
-                <span>发现收件箱</span>
-                <button type="button" className="agent-dev-icon" title="关闭" onClick={() => setInboxOpen(false)}>
-                  <IconClose size={13} />
-                </button>
-              </div>
-              <div className="agent-panel-scroll">
-                {findings.length ? (
-                  findings.map((finding) => (
-                    <FindingCard
-                      key={finding.id || finding.bvid}
-                      finding={finding}
-                      onOpen={openBvid}
-                      onAsk={askAboutFinding}
-                      onFeedback={(id, status) => void feedbackFinding(id, status)}
-                    />
-                  ))
-                ) : (
-                  <div className="agent-active-empty">
-                    <p>还没有发现。</p>
-                    <p>开启主动巡逻后会出现在这里。</p>
-                  </div>
-                )}
-              </div>
-            </aside>
-          ) : null}
-
-          {memoryOpen ? (
-            <aside className="agent-panel agent-memory">
-              <div className="agent-panel-head">
-                <span>口味记忆</span>
-                <button type="button" className="agent-dev-icon" title="关闭" onClick={() => setMemoryOpen(false)}>
-                  <IconClose size={13} />
-                </button>
-              </div>
-              <div className="agent-panel-scroll">
-                <label className="agent-memory-field">
-                  <span>我喜欢</span>
-                  <textarea value={memoryLikes} onChange={(event) => setMemoryLikes(event.target.value)} placeholder="一行一个，例如：Rust、纪录片、长教程" />
-                </label>
-                <label className="agent-memory-field">
-                  <span>我不喜欢</span>
-                  <textarea value={memoryDislikes} onChange={(event) => setMemoryDislikes(event.target.value)} placeholder="一行一个，例如：标题党、超过 40 分钟" />
-                </label>
-                <label className="agent-memory-field">
-                  <span>备注</span>
-                  <textarea value={memoryNotes} onChange={(event) => setMemoryNotes(event.target.value)} placeholder="例如：通勤时看 20 分钟以内；晚上可以看长视频。" />
-                </label>
-                <p className="agent-memory-hint">保存或不感兴趣时，发现的标签会自动写进口味。</p>
-                <button type="button" className="agent-memory-save" onClick={saveMemory} disabled={memorySaving}>
-                  {memorySaving ? '保存中…' : '保存口味'}
-                </button>
-              </div>
-            </aside>
-          ) : null}
-
-          {traceOpen ? (
-            <aside className="agent-panel agent-trace-panel">
-              <div className="agent-panel-head">
-                <span>本轮过程</span>
-                <button type="button" className="agent-dev-icon" title="关闭" onClick={() => setTraceOpen(false)}>
-                  <IconClose size={13} />
-                </button>
-              </div>
-              <div className="agent-trace-stats">
-                <span>{activeAgent?.model || 'deepseek-v4.1-flash'}</span>
-                <span>输入 {formatCount(activeTokensIn)}</span>
-                <span>输出 {formatCount(activeTokensOut)}</span>
-                <span>缓存 {formatCount(activeTokensCached)}</span>
-                <b>{formatCount(activeTokensTotal)} tok · ¥{activeCostCny.toFixed(4)}</b>
-              </div>
-              <div className="agent-trace-body">
-                {activeAgent ? (
-                  <AgentTrace
-                    agent={activeAgent}
-                    full
-                    systemPrompt={activeAgent.system_prompt}
-                    promptsOpen
-                    userPromptOpen={false}
-                    rawTools
-                    startAtTop
-                  />
-                ) : (
-                  <div className="agent-active-empty">
-                    <p>还没有过程。</p>
-                    <p>开启主动巡逻后，每一步工具、系统提示词和 token 都会出现在这里。</p>
-                  </div>
-                )}
-              </div>
-            </aside>
-          ) : null}
         </div>
 
         {toast ? <div className={`toast ${toast.error ? 'error' : ''}`}>{toast.text}</div> : null}

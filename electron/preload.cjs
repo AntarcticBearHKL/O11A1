@@ -23,6 +23,8 @@ contextBridge.exposeInMainWorld('o11a1', {
     quit: () => ipcRenderer.invoke('app:quit'),
     startDrag: () => ipcRenderer.invoke('window:start-drag'),
     openAgentTools: () => ipcRenderer.invoke('window:open-agent-tools'),
+    openAgentPanel: (panel) => ipcRenderer.invoke('window:open-agent-panel', panel),
+    openAgentChat: (prompt) => ipcRenderer.invoke('window:open-agent-chat', prompt),
     beginDrag: () => ipcRenderer.invoke('window:begin-drag'),
     endDrag: () => ipcRenderer.invoke('window:end-drag'),
     beginResize: () => ipcRenderer.invoke('window:begin-resize'),

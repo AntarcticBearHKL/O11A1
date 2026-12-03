@@ -425,6 +425,80 @@
 .agent-trace-body .agent-reply-fold .agent-fold-body {
   padding: 0 2px 8px;
 }
+
+/* Separate inspector windows: inbox / memory / trace. Each has its own
+   BrowserWindow and saved bounds in agent-<panel>-window.json. */
+.agent-panel-app .agent-dev-shell { padding: 0 18px; }
+.agent-panel-titlebar { height: 52px; }
+.agent-panel-titlebar .agent-dev-brand { font-size: 11px; letter-spacing: 0.14em; }
+.agent-window-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  min-height: 42px;
+  padding: 0 2px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+.agent-window-count {
+  min-width: 18px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-dim);
+  font-size: 10px;
+  text-align: center;
+  letter-spacing: 0;
+}
+.agent-window-head button {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: var(--text-faint);
+  font: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.agent-window-head button:hover { color: var(--text); }
+.agent-window-head button:disabled { opacity: 0.45; cursor: default; }
+.agent-window-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 0 20px;
+}
+.agent-memory-window { padding-top: 2px; }
+.agent-memory-window .agent-memory-save { margin-bottom: 4px; }
+.agent-window-trace {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  padding: 0;
+  overflow: hidden;
+}
+.agent-window-trace .agent-chat {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  margin: 0;
+}
+.agent-window-trace .agent-chat.full .agent-thread {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  padding: 8px 0 16px;
+}
+.agent-window-trace .agent-prompts {
+  margin: 0;
+  border-top: 0;
+}
+.agent-window-trace .agent-reply-fold .agent-fold-body {
+  padding: 0 2px 8px;
+}
 .agent-memory-field { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; color: var(--text-faint); font-size: 11px; }
 .agent-memory-field textarea {
   min-height: 82px;
