@@ -53,6 +53,12 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
             timeout_s: 60,
         },
         AgentToolSpec {
+            name: "danmaku",
+            label: "弹幕",
+            description: "按时间窗口读取视频弹幕。",
+            timeout_s: 60,
+        },
+        AgentToolSpec {
             name: "comments",
             label: "评论",
             description: "读取一个视频的评论，可按热度或最新排序。",
@@ -61,7 +67,7 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
         AgentToolSpec {
             name: "watch_clip",
             label: "分段切片",
-            description: "按 1/5/10/20/30/60 秒抽帧，打包成 6×5 拼图，同时返回该段弹幕。",
+            description: "按 1/5/10/20/30/60 秒抽帧，打包成 6×5 拼图；只返回画面切片。",
             timeout_s: 600,
         },
         AgentToolSpec {
@@ -156,6 +162,7 @@ pub fn tool_label(name: &str) -> &'static str {
         "list_videos" => "推荐视频",
         "open_video" => "视频信息",
         "subtitles" => "字幕",
+        "danmaku" => "弹幕",
         "comments" => "评论",
         "watch_clip" => "分段切片",
         "rate_video" => "点评打分",
@@ -320,7 +327,7 @@ pub fn chat_tool_definitions() -> serde_json::Value {
             let description = match name.as_str() {
                 "list_videos" => "读取一批首页推荐视频。用户也可以直接给 BV 号，不一定要用这个。",
                 "open_video" => "打开一个视频，读取完整信息：简介、UP、分区、时长、分P、合集、字幕概览和播放/弹幕/点赞/投币/收藏/评论/分享数据。评论请用 comments 工具。",
-                "watch_clip" => "看一个视频的某一段：返回这一段的弹幕和按间隔抽取的画面拼图，一次 5-120 秒。",
+                "watch_clip" => "看一个视频的某一段：只返回按间隔抽取的画面拼图，一次 5-120 秒。",
                 _ => continue,
             };
             function.insert(
@@ -375,6 +382,23 @@ fn extra_chat_tools() -> serde_json::Value {
                         "bvid": { "type": "string", "description": "省略时用当前打开的视频。" },
                         "start_s": { "type": "integer", "minimum": 0, "description": "开始时间，秒，默认 0。" },
                         "window_s": { "type": "integer", "minimum": 10, "maximum": 600, "description": "窗口长度，秒，默认 120。" }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "danmaku",
+                "description": "按时间窗口读取一个视频的弹幕。start_s 默认 0，window_s 默认 120 秒；limit 默认 160，返回总数、抽样弹幕、下一段起点和是否还有更多。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "bvid": { "type": "string", "description": "省略时用当前打开的视频。" },
+                        "start_s": { "type": "integer", "minimum": 0, "description": "开始时间，秒，默认 0。" },
+                        "window_s": { "type": "integer", "minimum": 10, "maximum": 600, "description": "窗口长度，秒，默认 120。" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 300, "description": "最多返回多少条，默认 160。" }
                     },
                     "required": []
                 }
@@ -964,6 +988,7 @@ pub async fn build_clip(
     end_s: u64,
     interval_s: u64,
     cues: &[Segment],
+    include_danmaku: bool,
     cancel: &AtomicBool,
 ) -> Result<ClipData> {
     let sheets = lab::build_range_sheets(
@@ -975,7 +1000,7 @@ pub async fn build_clip(
         interval_s,
         cancel,
     )?;
-    clip_from_sheets(session, cid, start_s, end_s, cues, sheets).await
+    clip_from_sheets(session, cid, start_s, end_s, cues, include_danmaku, sheets).await
 }
 
 /// Shared post-processing once the contact sheets exist, whether they came from
@@ -986,6 +1011,7 @@ pub async fn clip_from_sheets(
     start_s: u64,
     end_s: u64,
     cues: &[Segment],
+    include_danmaku: bool,
     sheets: Vec<BuiltSheet>,
 ) -> Result<ClipData> {
     let image_bytes = sheets
@@ -999,16 +1025,21 @@ pub async fn clip_from_sheets(
         .filter(|cue| cue.end_s >= start_s as f64 && cue.start_s <= end_s as f64)
         .cloned()
         .collect();
-    let danmaku_raw = session.danmaku_range(cid, start_s, end_s).await;
-    let danmaku_total = danmaku_raw.len();
-    let danmaku: Vec<DanmakuLine> = sample_danmaku(&danmaku_raw, 160)
-        .into_iter()
-        .map(|item| DanmakuLine {
-            at_s: item.progress_ms as f64 / 1_000.0,
-            text: clip(item.text.trim(), 100),
-        })
-        .filter(|item| !item.text.is_empty())
-        .collect();
+    let (danmaku_total, danmaku) = if include_danmaku {
+        let danmaku_raw = session.danmaku_range(cid, start_s, end_s).await;
+        let total = danmaku_raw.len();
+        let lines: Vec<DanmakuLine> = sample_danmaku(&danmaku_raw, 160)
+            .into_iter()
+            .map(|item| DanmakuLine {
+                at_s: item.progress_ms as f64 / 1_000.0,
+                text: clip(item.text.trim(), 100),
+            })
+            .filter(|item| !item.text.is_empty())
+            .collect();
+        (total, lines)
+    } else {
+        (0, Vec::new())
+    };
     let bytes = image_bytes
         + subtitles.iter().map(|cue| cue.text.len() as u64).sum::<u64>()
         + danmaku.iter().map(|line| line.text.len() as u64).sum::<u64>();
@@ -1027,7 +1058,7 @@ pub async fn clip_from_sheets(
 
 /// The movie does not carry the cid; the caller-stored `OpenedVideo` is the
 /// source of truth. This helper exists so the signature stays explicit.
-fn sample_danmaku(
+pub fn sample_danmaku(
     items: &[crate::danmaku::Danmaku],
     limit: usize,
 ) -> Vec<crate::danmaku::Danmaku> {
@@ -1077,6 +1108,7 @@ mod tests {
         let watch = names(&tool_definitions());
         for name in [
             "subtitles",
+            "danmaku",
             "comments",
             "search_videos",
             "search_users",
@@ -1101,13 +1133,14 @@ mod tests {
             assert!(!chat.iter().any(|item| item == removed), "chat schema kept {removed}");
         }
         assert!(watch.iter().any(|item| item == "rate_video"), "watch schema lost rate_video");
-        assert_eq!(chat.len(), 20);
+        assert_eq!(chat.len(), 21);
         assert_eq!(tool_label("video_peaks"), "高能时刻");
         assert_eq!(tool_label("history"), "历史");
         assert_eq!(tool_label("favorites"), "收藏夹");
         assert_eq!(tool_label("dynamic"), "动态");
         assert_eq!(tool_label("messages"), "消息");
         assert_eq!(tool_label("subtitles"), "字幕");
+        assert_eq!(tool_label("danmaku"), "弹幕");
         assert_eq!(tool_label("comments"), "评论");
         assert_eq!(tool_label("up_info"), "UP信息");
         assert_eq!(tool_label("up_videos"), "UP视频");

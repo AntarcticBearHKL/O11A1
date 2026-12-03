@@ -3465,6 +3465,7 @@ impl FishEngine {
             "list_videos" => self.tool_list_videos(config, session, state, &args),
             "open_video" => self.tool_open_video(session, state, &args),
             "subtitles" => self.tool_subtitles(session, state, &args),
+            "danmaku" => self.tool_danmaku(session, state, &args),
             "comments" => self.tool_comments(session, state, &args),
             "watch_clip" => self.tool_watch_clip(config, session, state, &args),
             "rate_video" => self.tool_rate_video(state, &args),
@@ -3736,6 +3737,90 @@ impl FishEngine {
         ))
     }
 
+    fn tool_danmaku(
+        &self,
+        session: &Arc<Session>,
+        state: &mut AgentRunState,
+        args: &serde_json::Value,
+    ) -> Result<AgentToolOutcome> {
+        let mut bvid = args
+            .get("bvid")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if bvid.is_empty() {
+            if let Some(opened) = state.opened.as_ref() {
+                bvid = opened.bvid.clone();
+            }
+        }
+        if bvid.is_empty() {
+            bail!("danmaku 需要 bvid 或当前打开的视频");
+        }
+        let (cid, duration_s) = match state.opened.as_ref() {
+            Some(opened) if opened.bvid == bvid => (opened.cid, opened.duration_s),
+            _ => {
+                let meta = runtime().block_on(session.fish_meta(&bvid))?;
+                (meta.cid, meta.duration_s)
+            }
+        };
+        let start_s = args
+            .get("start_s")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(0)
+            .min(duration_s);
+        let window_s = args
+            .get("window_s")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(120)
+            .clamp(10, 600);
+        let end_s = start_s.saturating_add(window_s).min(duration_s);
+        let rows = runtime().block_on(session.danmaku_range(cid, start_s, end_s));
+        let total = rows.len();
+        let limit = args
+            .get("limit")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(160)
+            .clamp(1, 300) as usize;
+        let items: Vec<serde_json::Value> = agent_tools::sample_danmaku(&rows, limit)
+            .into_iter()
+            .filter_map(|item| {
+                let text = clip(item.text.trim(), 160);
+                if text.is_empty() {
+                    return None;
+                }
+                Some(serde_json::json!({
+                    "at_s": (item.progress_ms as f64 / 1000.0 * 10.0).round() / 10.0,
+                    "at": mmss((item.progress_ms / 1000) as u64),
+                    "text": text,
+                }))
+            })
+            .collect();
+        let count = items.len();
+        let has_more = end_s < duration_s;
+        let output = serde_json::json!({
+            "bvid": bvid,
+            "start_s": start_s,
+            "end_s": end_s,
+            "window_s": window_s,
+            "total": total,
+            "count": count,
+            "has_more": has_more,
+            "next_start_s": if has_more { end_s } else { duration_s },
+            "danmaku": items,
+        });
+        Ok(plain_tool_outcome(
+            output,
+            format!(
+                "弹幕 {}–{} · {} 条{}",
+                mmss(start_s),
+                mmss(end_s),
+                total,
+                if has_more { " · 还有下一段" } else { "" }
+            ),
+        ))
+    }
+
     fn tool_comments(
         &self,
         session: &Arc<Session>,
@@ -3872,13 +3957,18 @@ impl FishEngine {
                 &self.cancel_current,
             ) {
                 Ok(sheets) => {
-                    self.progress_note("读取这一段字幕与弹幕…");
+                    self.progress_note(if state.chat {
+                        "生成这一段画面…"
+                    } else {
+                        "读取这一段字幕与弹幕…"
+                    });
                     match runtime().block_on(agent_tools::clip_from_sheets(
                         session,
                         opened_cid,
                         start_s,
                         end_s,
                         &clip_cues,
+                        !state.chat,
                         sheets,
                     )) {
                         Ok(data) => clip = Some(data),
@@ -3923,6 +4013,7 @@ impl FishEngine {
                 end_s,
                 interval_s,
                 &clip_cues,
+                !state.chat,
                 &self.cancel_current,
             ))?);
         }
@@ -3979,8 +4070,6 @@ impl FishEngine {
             "requested_span_s": requested_span,
             "clamped": !trim_note.is_empty(),
             "focus": args.get("focus").and_then(|value| value.as_str()).unwrap_or(""),
-            "danmaku_total": clip.danmaku_total,
-            "danmaku": danmaku_json,
             "frame_count": clip.frame_count,
             "image_count": images.len(),
             "interval_s": interval_s,
@@ -3995,6 +4084,8 @@ impl FishEngine {
                 "official"
             });
             output["subtitles"] = serde_json::json!(subtitle_json);
+            output["danmaku_total"] = serde_json::json!(clip.danmaku_total);
+            output["danmaku"] = serde_json::json!(danmaku_json);
         }
         state.clips.push(AgentClipRecord {
             start_s: clip.start_s,
@@ -4023,11 +4114,10 @@ impl FishEngine {
         });
         let mut summary = if state.chat {
             format!(
-                "{}–{} · 每 {}s · 弹幕 {} 条（{} 帧 / {} 张）",
+                "{}–{} · 每 {}s · {} 帧 / {} 张",
                 mmss(clip.start_s),
                 mmss(clip.end_s),
                 interval_s,
-                clip.danmaku_total,
                 clip.frame_count,
                 images.len()
             )
