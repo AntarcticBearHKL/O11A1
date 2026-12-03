@@ -1455,6 +1455,12 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             engine.reset_chat().map_err(e)?;
             Ok(json!({ "snapshot": engine.snapshot() }))
         }
+        "fish.agent.chat.delete" => {
+            let engine = fish_engine(app).await?;
+            let id = text(&params, "id");
+            engine.delete_chat(&id).map_err(e)?;
+            Ok(json!({ "deleted": id, "snapshot": engine.snapshot() }))
+        }
         "fish.agent.active.start" => {
             let session = app.session().await?;
             let engine = fish_engine(app).await?;

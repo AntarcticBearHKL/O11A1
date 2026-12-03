@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { call, formatCount } from '../api';
 import { AgentTrace } from '../components/AgentTrace';
 import { IconClose, IconList, IconMax, IconMin, IconRestore } from '../components/Icons';
@@ -6,8 +6,6 @@ import { WindowResizeGrip } from '../components/WindowResizeGrip';
 import { useToast } from '../hooks';
 import { createDemoState } from './demo';
 import type { FishAgent, FishChatList, FishChatMeta, FishState } from '../types';
-
-const TOOL_ORDER_KEY = 'o11a1:agent-tool-order:v1';
 
 function applyTheme(settings: any) {
   const dark = settings?.theme === 2;
@@ -85,6 +83,17 @@ function TraceIcon() {
       <path d="M4 18h13" />
       <circle cx="18" cy="12" r="1.4" fill="currentColor" stroke="none" />
       <circle cx="20" cy="18" r="1.4" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+function TrashIcon() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M4 7h16" />
+      <path d="M10 11v6M14 11v6" />
+      <path d="M6 7l1 13h10l1-13" />
+      <path d="M9 7V4h6v3" />
     </svg>
   );
 }
@@ -592,6 +601,7 @@ function AgentChat() {
   const [currentChatId, setCurrentChatId] = useState('');
   const [chatsOpen, setChatsOpen] = useState(false);
   const [switchingChat, setSwitchingChat] = useState(false);
+  const [deleteConfirmId, setDeleteConfirmId] = useState('');
   const [mode, setMode] = useState<'active' | 'chat'>(() =>
     localStorage.getItem('o11a1:agent-mode') === 'active' ? 'active' : 'chat',
   );
@@ -820,6 +830,7 @@ function AgentChat() {
 
   const selectChat = async (id: string) => {
     if (!id || agentBusy || switchingChat) return;
+    setDeleteConfirmId('');
     if (id === currentChatId) {
       setChatsOpen(false);
       return;
@@ -832,6 +843,23 @@ function AgentChat() {
       setMenuOpen(false);
       await load(true);
       await loadChats();
+    } catch (reason: any) {
+      show(reason?.message || String(reason), true);
+    } finally {
+      setSwitchingChat(false);
+    }
+  };
+
+  const deleteChat = async (id: string) => {
+    if (!id || agentBusy || switchingChat) return;
+    setSwitchingChat(true);
+    try {
+      await call('fish.agent.chat.delete', { id });
+      setChatText('');
+      setDeleteConfirmId('');
+      await loadChats();
+      await load(true);
+      show('对话已删除');
     } catch (reason: any) {
       show(reason?.message || String(reason), true);
     } finally {
@@ -1077,18 +1105,40 @@ function AgentChat() {
               <div className="agent-dev-chats-list">
                 {chats.length ? (
                   chats.map((chat) => (
-                    <button
-                      key={chat.id}
-                      type="button"
-                      className={`agent-dev-chat${chat.id === currentChatId ? ' active' : ''}`}
-                      onClick={() => selectChat(chat.id)}
-                      disabled={agentBusy || switchingChat}
-                    >
-                      <span className="agent-dev-chat-title">{chat.title || '新对话'}</span>
-                      <span className="agent-dev-chat-meta">
-                        {chat.message_count} 条 · {chatTime(chat.updated_at)}
-                      </span>
-                    </button>
+                    <div className="agent-dev-chat-row" key={chat.id}>
+                      <button
+                        type="button"
+                        className={`agent-dev-chat${chat.id === currentChatId ? ' active' : ''}`}
+                        onClick={() => selectChat(chat.id)}
+                        disabled={agentBusy || switchingChat}
+                      >
+                        <span className="agent-dev-chat-title">{chat.title || '新对话'}</span>
+                        <span className="agent-dev-chat-meta">
+                          {chat.message_count} 条 · {chatTime(chat.updated_at)}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`agent-dev-chat-delete${deleteConfirmId === chat.id ? ' confirm' : ''}`}
+                        title={deleteConfirmId === chat.id ? '再点一次确认删除' : '删除对话'}
+                        aria-label={deleteConfirmId === chat.id ? '确认删除对话' : '删除对话'}
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          if (deleteConfirmId === chat.id) {
+                            void deleteChat(chat.id);
+                            return;
+                          }
+                          setDeleteConfirmId(chat.id);
+                          window.setTimeout(() => {
+                            setDeleteConfirmId((current) => (current === chat.id ? '' : current));
+                          }, 3000);
+                        }}
+                        disabled={agentBusy || switchingChat}
+                      >
+                        {deleteConfirmId === chat.id ? '确认' : <TrashIcon />}
+                      </button>
+                    </div>
                   ))
                 ) : (
                   <div className="agent-dev-chats-empty">还没有对话记录</div>
@@ -1211,15 +1261,6 @@ function AgentTools() {
   const [info, setInfo] = useState<any>(null);
   const [error, setError] = useState('');
   const [maximized, setMaximized] = useState(false);
-  const [toolOrder, setToolOrder] = useState<string[]>(() => {
-    try {
-      const parsed = JSON.parse(localStorage.getItem(TOOL_ORDER_KEY) || '[]');
-      return Array.isArray(parsed) ? parsed.filter((name: unknown): name is string => typeof name === 'string') : [];
-    } catch {
-      return [];
-    }
-  });
-
 
   useEffect(() => {
     document.title = 'O11A1 · 工具';
@@ -1266,30 +1307,6 @@ function AgentTools() {
   const tools: any[] = Array.isArray(info?.tools) ? info.tools : [];
   const schema: any[] = Array.isArray(info?.schema) ? info.schema : [];
   const schemaFor = (name: string) => schema.find((item) => item?.function?.name === name)?.function;
-  const orderedTools = useMemo(() => {
-    const rank = new Map(toolOrder.map((name, index) => [name, index]));
-    return [...tools].sort(
-      (a, b) =>
-        (rank.get(a.name) ?? Number.MAX_SAFE_INTEGER) -
-        (rank.get(b.name) ?? Number.MAX_SAFE_INTEGER),
-    );
-  }, [tools, toolOrder]);
-
-  const moveTool = (name: string, delta: number) => {
-    const names = orderedTools.map((tool) => tool.name);
-    const from = names.indexOf(name);
-    const to = from + delta;
-    if (from < 0 || to < 0 || to >= names.length) return;
-    const next = [...names];
-    const [moved] = next.splice(from, 1);
-    next.splice(to, 0, moved);
-    setToolOrder(next);
-    try {
-      localStorage.setItem(TOOL_ORDER_KEY, JSON.stringify(next));
-    } catch {
-      /* order still applies for this window even if storage is unavailable */
-    }
-  };
 
   const titlebarPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -1331,44 +1348,14 @@ function AgentTools() {
             </div>
           </header>
           <main className="agent-tools-body">
-            {orderedTools.length ? (
+            {tools.length ? (
               <div className="agent-dev-tool-list">
-                {orderedTools.map((tool, index) => {
+                {tools.map((tool) => {
                   const functionSchema = schemaFor(tool.name);
                   return (
                     <div className="agent-tool-row" key={tool.name}>
                       <details className="agent-dev-tool">
                         <summary>
-                          <span className="agent-tool-move">
-                            <button
-                              type="button"
-                              title="上移"
-                              aria-label="上移"
-                              disabled={index === 0}
-                              onPointerDown={(event) => event.stopPropagation()}
-                              onClick={(event) => {
-                                event.preventDefault();
-                                event.stopPropagation();
-                                moveTool(tool.name, -1);
-                              }}
-                            >
-                              ↑
-                            </button>
-                            <button
-                              type="button"
-                              title="下移"
-                              aria-label="下移"
-                              disabled={index === orderedTools.length - 1}
-                              onPointerDown={(event) => event.stopPropagation()}
-                              onClick={(event) => {
-                                event.preventDefault();
-                                event.stopPropagation();
-                                moveTool(tool.name, 1);
-                              }}
-                            >
-                              ↓
-                            </button>
-                          </span>
                           <span className="agent-dev-tool-label">{tool.label || tool.name}</span>
                           <code>{tool.name}</code>
                         </summary>

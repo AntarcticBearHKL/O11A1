@@ -2474,6 +2474,78 @@ impl FishEngine {
         Ok(())
     }
 
+    /// Delete one persisted conversation and its working directory. Deleting
+    /// the current conversation loads the newest remaining one, or starts a
+    /// fresh empty chat when this was the last one.
+    pub fn delete_chat(&self, id: &str) -> Result<()> {
+        if self.chat_busy.load(Ordering::SeqCst) {
+            bail!("Agent 正在回复，等它说完");
+        }
+        let id = id.trim();
+        if id.is_empty() {
+            bail!("需要对话 id");
+        }
+        let current = self
+            .chat
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|chat| chat.id.clone()));
+        let data: Option<String> = {
+            let db = self.db.lock().map_err(|_| anyhow!("对话数据库不可用"))?;
+            db.query_row(
+                "SELECT data FROM chats WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?
+        };
+        let Some(data) = data else {
+            bail!("对话不存在");
+        };
+        let is_current = current.as_deref() == Some(id);
+        if is_current {
+            let session = self.chat.lock().ok().and_then(|mut guard| guard.take());
+            if let Some(session) = session {
+                let _ = std::fs::remove_dir_all(&session.work_dir);
+            }
+            self.clear_agent_images();
+            if let Ok(mut slot) = self.agent_work_dir.lock() {
+                *slot = None;
+            }
+            if let Ok(mut slot) = self.agent.lock() {
+                *slot = None;
+            }
+            self.set_current(None);
+            self.set_state(FishState::Idle);
+        } else if let Ok(saved) = serde_json::from_str::<SavedChat>(&data) {
+            if !saved.work_dir.trim().is_empty() {
+                let _ = std::fs::remove_dir_all(&saved.work_dir);
+            }
+        }
+        {
+            let db = self.db.lock().map_err(|_| anyhow!("对话数据库不可用"))?;
+            db.execute("DELETE FROM chats WHERE id = ?1", params![id])?;
+        }
+        if is_current {
+            let next: Option<String> = {
+                let db = self.db.lock().map_err(|_| anyhow!("对话数据库不可用"))?;
+                db.query_row(
+                    "SELECT id FROM chats ORDER BY updated_at DESC LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()?
+            };
+            if let Some(next) = next {
+                self.select_chat(&next)?;
+            } else {
+                self.reset_chat()?;
+            }
+        }
+        self.publish();
+        Ok(())
+    }
+
     fn persist_current_chat(&self) -> Result<()> {
         let guard = self
             .chat
@@ -6119,49 +6191,17 @@ impl FishEngine {
         session: &Arc<Session>,
         args: &serde_json::Value,
     ) -> Result<AgentToolOutcome> {
-        let limit = args
-            .get("limit")
-            .and_then(|value| value.as_u64())
-            .unwrap_or(10)
-            .clamp(1, 30) as usize;
         let folder_id = args
             .get("folder_id")
             .and_then(|value| value.as_i64())
             .unwrap_or(0);
-        let (label, items) = if folder_id > 0 {
-            let folder_name = runtime()
-                .block_on(session.fav_folders_all(0))
-                .ok()
-                .and_then(|folders| {
-                    folders
-                        .into_iter()
-                        .find(|folder| folder.id == folder_id)
-                        .map(|folder| folder.name)
-                })
-                .unwrap_or_else(|| format!("收藏夹 {folder_id}"));
-            let (rows, _) = runtime().block_on(session.fav_items(folder_id, 1))?;
-            let items: Vec<serde_json::Value> = rows
-                .into_iter()
-                .take(limit)
-                .map(|row| {
-                    serde_json::json!({
-                        "bvid": row.bvid,
-                        "title": clip(&row.title, 120),
-                        "up_name": row.owner,
-                        "duration_s": row.duration,
-                        "view": row.view,
-                    })
-                })
-                .collect();
-            (folder_name, items)
-        } else {
+        if folder_id <= 0 {
             // `fav_folders` intentionally drops the default folder for the
             // 收藏夹推荐 stream. The Agent needs to see and read it too, so the
             // tool uses the full picker list and tags the default row.
             let folders = runtime().block_on(session.fav_folders_all(0))?;
             let items: Vec<serde_json::Value> = folders
                 .into_iter()
-                .take(limit)
                 .map(|folder| {
                     serde_json::json!({
                         "folder_id": folder.id,
@@ -6171,19 +6211,76 @@ impl FishEngine {
                     })
                 })
                 .collect();
-            ("收藏夹分类".to_string(), items)
-        };
+            let count = items.len();
+            return Ok(plain_tool_outcome(
+                serde_json::json!({
+                    "folder_id": 0,
+                    "label": "收藏夹分类",
+                    "count": count,
+                    "items": items,
+                }),
+                format!("收藏夹分类 · {count} 个"),
+            ));
+        }
+        let page = args
+            .get("page")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(1)
+            .clamp(1, 100_000) as i64;
+        // The favourites list endpoint rejects ps > 20 with -400; 20 is the
+        // real page size even though other feed endpoints accept up to 50.
+        let page_size = args
+            .get("page_size")
+            .or_else(|| args.get("limit"))
+            .and_then(|value| value.as_u64())
+            .unwrap_or(20)
+            .clamp(1, 20) as i64;
+        let folders = favorite_folders(session)?;
+        let folder = folders
+            .iter()
+            .find(|folder| folder.id == folder_id)
+            .cloned()
+            .ok_or_else(|| anyhow!("找不到收藏夹 folder_id={folder_id}"))?;
+        let page_data = runtime().block_on(session.fav_list(folder_id, page, page_size))?;
+        let items: Vec<serde_json::Value> = page_data
+            .items
+            .into_iter()
+            .map(|row| {
+                serde_json::json!({
+                    "bvid": row.bvid,
+                    "title": clip(&row.title, 120),
+                    "up_name": row.upper,
+                    "duration_s": row.duration,
+                    "view": row.play,
+                })
+            })
+            .collect();
         let count = items.len();
+        let total = folder.count as u64;
+        let total_pages = if page_size > 0 {
+            (total + page_size as u64 - 1) / page_size as u64
+        } else {
+            0
+        };
+        let next_page = page_data.has_more.then_some(page + 1);
         let output = serde_json::json!({
             "folder_id": folder_id,
-            "label": label,
+            "label": folder.name,
+            "page": page,
+            "page_size": page_size,
             "count": count,
+            "total": total,
+            "total_pages": total_pages,
+            "has_more": page_data.has_more,
+            "next_page": next_page,
             "items": items,
         });
-        Ok(plain_tool_outcome(
-            output,
-            format!("{} · {} 条", label, count),
-        ))
+        let summary = format!(
+            "{} · 第 {page}/{total_pages} 页 · {count} 条{}",
+            folder.name,
+            if page_data.has_more { " · 还有下一页" } else { "" }
+        );
+        Ok(plain_tool_outcome(output, summary))
     }
 
     /// Add / remove / overwrite one video's favourite membership. This is
@@ -9701,6 +9798,10 @@ mod tests {
         }
         let snapshot = engine.snapshot();
         assert_eq!(snapshot.agent.expect("agent").state, "idle");
+        engine.delete_chat("chat-test").expect("delete chat");
+        let list = engine.chat_list().expect("list after delete");
+        assert!(list["items"].as_array().expect("items").is_empty());
+        assert!(!work_dir.exists(), "deleted chat work dir removed");
         drop(engine);
         cleanup(&path);
     }

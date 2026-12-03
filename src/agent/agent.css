@@ -749,7 +749,7 @@
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: 14px;
-  background: var(--card);
+  background: var(--surface);
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.18);
   -webkit-app-region: no-drag;
 }
@@ -785,12 +785,17 @@
   overflow-y: auto;
   padding: 5px;
 }
+.agent-dev-chat-row {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+}
 .agent-dev-chat {
   display: flex;
   flex-direction: column;
   gap: 2px;
   width: 100%;
-  padding: 8px 9px;
+  padding: 8px 34px 8px 9px;
   border: 0;
   border-radius: 9px;
   background: transparent;
@@ -799,6 +804,42 @@
   text-align: left;
   cursor: pointer;
 }
+.agent-dev-chat-delete {
+  position: absolute;
+  top: 50%;
+  right: 5px;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 25px;
+  height: 25px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+  opacity: 0.45;
+  transform: translateY(-50%);
+  transition: opacity 0.15s var(--ease), background 0.15s var(--ease), color 0.15s var(--ease);
+}
+.agent-dev-chat-delete.confirm {
+  width: 38px;
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+  font: inherit;
+  font-size: 10px;
+  opacity: 1;
+}
+.agent-dev-chat-row:hover .agent-dev-chat-delete,
+.agent-dev-chat-delete:focus-visible {
+  opacity: 1;
+}
+.agent-dev-chat-delete:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+}
+.agent-dev-chat-delete:disabled { cursor: default; opacity: 0.2; }
 .agent-dev-chat:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
 .agent-dev-chat.active { background: var(--surface-2); color: var(--text); }
 .agent-dev-chat:disabled { opacity: 0.45; cursor: default; }
@@ -897,31 +938,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.agent-tool-move {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex: none;
-}
-.agent-tool-move button {
-  display: grid;
-  place-items: center;
-  width: 20px;
-  height: 15px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-dim);
-  font: inherit;
-  font-size: 12px;
-  line-height: 1;
-  cursor: pointer;
-}
-.agent-tool-move button:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
-.agent-tool-move button:focus,
-.agent-tool-move button:focus-visible { outline: none; }
-.agent-tool-move button:disabled { opacity: 0.2; cursor: default; }
 .agent-dev-tool summary code {
   color: var(--text-faint);
   font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;

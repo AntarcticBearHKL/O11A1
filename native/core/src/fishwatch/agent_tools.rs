@@ -121,7 +121,7 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
         AgentToolSpec {
             name: "favorites",
             label: "收藏夹",
-            description: "收藏夹分类（含默认收藏夹），以及每个分类里的视频。",
+            description: "收藏夹分类（含默认收藏夹），以及按 page / page_size 分页读取的视频。",
             timeout_s: 60,
         },
         AgentToolSpec {
@@ -587,12 +587,13 @@ fn extra_chat_tools() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "favorites",
-                "description": "读取收藏夹分类（包含默认收藏夹）：不传 folder_id 时列出所有分类、folder_id 及视频数；传 folder_id 时读取该分类里的视频。",
+                "description": "分页读取收藏夹（包含默认收藏夹）：不传 folder_id 时列出所有分类、folder_id 及视频数；传 folder_id 时按 page / page_size 读取该分类的一页，返回 has_more、next_page、total 和 total_pages。需要全部视频时从 page=1 开始逐页读到 has_more=false，不要重复请求同一页。",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "folder_id": { "type": "integer", "description": "收藏夹 id；省略时列出分类。" },
-                        "limit": { "type": "integer", "minimum": 1, "maximum": 30, "description": "返回条数，默认 10。" }
+                        "page": { "type": "integer", "minimum": 1, "description": "页码，1 开始，默认 1；下一页用返回值里的 next_page。" },
+                        "page_size": { "type": "integer", "minimum": 1, "maximum": 20, "description": "每页条数，默认 20，最大 20（B 站收藏夹接口上限）。" }
                     },
                     "required": []
                 }
@@ -761,6 +762,7 @@ pub const CHAT_SYSTEM_PROMPT: &str = "你是 O11A1 的 Bilibili Agent，和用�
 - 用户要求评分时，按评分卡给出分数、看 / 不看、一句话结论和依据。\n\
 - 收藏夹操作：先 favorites_audit 做只读审计；新建 / 改名 / 删除空夹用 favorites_manage；单个视频收藏用 favorite；按字典批量覆盖用 favorites_assign。默认收藏夹不能删除；非空夹先移动视频，删除前必须验证为空。\n\
 - 用户给出 bvid → 收藏夹字典时，用 favorites_assign 原样覆盖；不要改动字典之外的视频，也不要顺手取消或新增未要求的收藏。\n\
+- 收藏夹视频用 favorites 的 page / page_size 分页读取，next_page 继续，直到 has_more=false；B 站收藏夹单页上限 20，不要以为传 limit=30/50 就能一次拿到全部。\n\
 - 回答简短、直接，像聊天；需要展开时再用列表。";
 
 /// The stable system prompt. The owner's instruction is appended by `fish.rs`,
