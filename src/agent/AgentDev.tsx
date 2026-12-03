@@ -77,6 +77,18 @@ function MemoryIcon() {
   );
 }
 
+function TraceIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M4 6h16" />
+      <path d="M4 12h9" />
+      <path d="M4 18h13" />
+      <circle cx="18" cy="12" r="1.4" fill="currentColor" stroke="none" />
+      <circle cx="20" cy="18" r="1.4" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
 function chatTime(ts: number): string {
   if (!ts) return '';
   const date = new Date(ts * 1000);
@@ -179,6 +191,9 @@ function ActivePane({
   const current = snapshot?.active_current;
   const found = Number(snapshot?.active_found || 0);
   const skipped = Number(snapshot?.active_skipped || 0);
+  const tokensUsed =
+    Number(snapshot?.active_tokens_in || 0) + Number(snapshot?.active_tokens_out || 0);
+  const costCny = Number(snapshot?.active_cost_cny || 0);
   const stage = note.includes('找候选')
     ? 0
     : note.includes('正在看')
@@ -207,7 +222,10 @@ function ActivePane({
           <span>巡游 · 首页推荐</span>
           <span>低频持续</span>
           <span>自动学口味</span>
-          <span className="agent-active-count">发现 {found} · 跳过 {skipped}</span>
+          <span className="agent-active-count">
+            发现 {found} · 跳过 {skipped}
+            {tokensUsed > 0 ? ` · ${formatCount(tokensUsed)} tok · ¥${costCny.toFixed(4)}` : ''}
+          </span>
         </div>
         <div className="agent-active-stages" aria-hidden="true">
           {stages.map((label, index) => (
@@ -295,6 +313,7 @@ function AgentChat() {
   const [findingsBusy, setFindingsBusy] = useState(false);
   const [inboxOpen, setInboxOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
+  const [traceOpen, setTraceOpen] = useState(false);
   const [memoryLikes, setMemoryLikes] = useState('');
   const [memoryDislikes, setMemoryDislikes] = useState('');
   const [memoryNotes, setMemoryNotes] = useState('');
@@ -434,10 +453,13 @@ function AgentChat() {
   }, [demoMode, load, loadChats, loadInfo]);
 
   useEffect(() => {
-    const running = state?.snapshot?.state === 'Running' || state?.snapshot?.state === 'Waiting';
+    const running =
+      state?.snapshot?.state === 'Running' ||
+      state?.snapshot?.state === 'Waiting' ||
+      Boolean(state?.snapshot?.active_running);
     const timer = setInterval(() => load(true), running ? 1000 : 3000);
     return () => clearInterval(timer);
-  }, [load, state?.snapshot?.state]);
+  }, [load, state?.snapshot?.state, state?.snapshot?.active_running]);
 
   useEffect(() => {
     if (mode !== 'active') return;
@@ -479,6 +501,12 @@ function AgentChat() {
   const tokensCached = Number(agent?.tokens_cached || 0);
   const tokensTotal = tokensIn + tokensOut;
   const costCny = Number(agent?.cost_cny || 0);
+  const activeAgent = (snapshot?.active_agent || null) as FishAgent | null;
+  const activeTokensIn = Number(snapshot?.active_tokens_in || 0);
+  const activeTokensOut = Number(snapshot?.active_tokens_out || 0);
+  const activeTokensCached = Number(snapshot?.active_tokens_cached || 0);
+  const activeTokensTotal = activeTokensIn + activeTokensOut;
+  const activeCostCny = Number(snapshot?.active_cost_cny || 0);
   const usageTitle = tokensTotal > 0
     ? `本对话累计：输入 ${tokensIn}（缓存命中 ${tokensCached} / 未命中 ${Math.max(0, tokensIn - tokensCached)}） · 输出 ${tokensOut} · 合计 ${tokensTotal} tokens\n按 DeepSeek V4.1 Flash 官网价（峰/闲）估算，未扣法定节假日。`
     : '';
@@ -561,6 +589,7 @@ function AgentChat() {
     setChatsOpen(false);
     setInboxOpen(false);
     setMemoryOpen(false);
+    setTraceOpen(false);
   };
 
   const startActive = async () => {
@@ -699,11 +728,25 @@ function AgentChat() {
                 <>
                   <button
                     type="button"
+                    className={`agent-dev-icon${traceOpen ? ' active' : ''}`}
+                    title="本轮过程"
+                    onClick={() => {
+                      void load(true);
+                      setInboxOpen(false);
+                      setMemoryOpen(false);
+                      setTraceOpen((open) => !open);
+                    }}
+                  >
+                    <TraceIcon />
+                  </button>
+                  <button
+                    type="button"
                     className={`agent-dev-icon${inboxOpen ? ' active' : ''}`}
                     title="发现收件箱"
                     onClick={() => {
                       void loadFindings();
                       setMemoryOpen(false);
+                      setTraceOpen(false);
                       setInboxOpen((open) => !open);
                     }}
                   >
@@ -716,6 +759,7 @@ function AgentChat() {
                     onClick={() => {
                       void loadMemory();
                       setInboxOpen(false);
+                      setTraceOpen(false);
                       setMemoryOpen((open) => !open);
                     }}
                   >
@@ -970,6 +1014,42 @@ function AgentChat() {
                 <button type="button" className="agent-memory-save" onClick={saveMemory} disabled={memorySaving}>
                   {memorySaving ? '保存中…' : '保存口味'}
                 </button>
+              </div>
+            </aside>
+          ) : null}
+
+          {traceOpen ? (
+            <aside className="agent-panel agent-trace-panel">
+              <div className="agent-panel-head">
+                <span>本轮过程</span>
+                <button type="button" className="agent-dev-icon" title="关闭" onClick={() => setTraceOpen(false)}>
+                  <IconClose size={13} />
+                </button>
+              </div>
+              <div className="agent-trace-stats">
+                <span>{activeAgent?.model || 'deepseek-v4.1-flash'}</span>
+                <span>输入 {formatCount(activeTokensIn)}</span>
+                <span>输出 {formatCount(activeTokensOut)}</span>
+                <span>缓存 {formatCount(activeTokensCached)}</span>
+                <b>{formatCount(activeTokensTotal)} tok · ¥{activeCostCny.toFixed(4)}</b>
+              </div>
+              <div className="agent-trace-body">
+                {activeAgent ? (
+                  <AgentTrace
+                    agent={activeAgent}
+                    full
+                    systemPrompt={activeAgent.system_prompt}
+                    promptsOpen
+                    userPromptOpen={false}
+                    rawTools
+                    startAtTop
+                  />
+                ) : (
+                  <div className="agent-active-empty">
+                    <p>还没有过程。</p>
+                    <p>开启主动巡逻后，每一步工具、系统提示词和 token 都会出现在这里。</p>
+                  </div>
+                )}
               </div>
             </aside>
           ) : null}

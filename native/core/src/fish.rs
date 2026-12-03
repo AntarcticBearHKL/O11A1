@@ -411,6 +411,25 @@ pub struct FishSnapshot {
     pub active_found: u32,
     /// Candidates skipped by the current patrol run.
     pub active_skipped: u32,
+    /// Chat-style trace of the current (or most recent) patrol video: system
+    /// prompt, tool rows, model judgement and the finding reply.
+    pub active_agent: Option<AgentView>,
+    /// Cumulative model usage for the current patrol run.
+    pub active_tokens_in: u64,
+    pub active_tokens_out: u64,
+    pub active_tokens_cached: u64,
+    pub active_cost_cny: f64,
+}
+
+/// Model usage accumulated across every video the patrol has judged in this
+/// run. The per-video trace keeps its own numbers; this is the run total the
+/// header shows.
+#[derive(Clone, Debug, Default)]
+struct ActiveUsage {
+    tokens_in: u64,
+    tokens_out: u64,
+    tokens_cached: u64,
+    cost_cny: f64,
 }
 
 /// One live step row (metadata / subtitle / outline / comments / ASR / frames).
@@ -1155,6 +1174,10 @@ pub struct FishEngine {
     active_current: Mutex<Option<(String, String)>>,
     active_found: AtomicU64,
     active_skipped: AtomicU64,
+    /// Chat-style transcript for the current patrol video.
+    active_trace: Mutex<Option<AgentView>>,
+    /// Token / cost totals for the current patrol run.
+    active_usage: Mutex<ActiveUsage>,
     /// Last time `progress` was pushed to the snapshot hook (throttle).
     last_progress_publish: Mutex<Option<Instant>>,
     signals: Mutex<Option<Signals>>,
@@ -1255,6 +1278,8 @@ impl FishEngine {
             active_current: Mutex::new(None),
             active_found: AtomicU64::new(0),
             active_skipped: AtomicU64::new(0),
+            active_trace: Mutex::new(None),
+            active_usage: Mutex::new(ActiveUsage::default()),
             last_progress_publish: Mutex::new(None),
             signals: Mutex::new(None),
             hook: Mutex::new(None),
@@ -1370,6 +1395,12 @@ impl FishEngine {
         let current = self.current.lock().ok().and_then(|guard| guard.clone());
         let progress = self.progress.lock().ok().and_then(|guard| guard.clone());
         let agent = self.agent.lock().ok().and_then(|guard| guard.clone());
+        let active_agent = self.active_trace.lock().ok().and_then(|guard| guard.clone());
+        let active_usage = self
+            .active_usage
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
         let agent_waiting = self
             .step_gate
             .lock()
@@ -1397,6 +1428,11 @@ impl FishEngine {
                 .and_then(|current| current.clone()),
             active_found: self.active_found.load(Ordering::SeqCst) as u32,
             active_skipped: self.active_skipped.load(Ordering::SeqCst) as u32,
+            active_agent,
+            active_tokens_in: active_usage.tokens_in,
+            active_tokens_out: active_usage.tokens_out,
+            active_tokens_cached: active_usage.tokens_cached,
+            active_cost_cny: active_usage.cost_cny,
             ..FishSnapshot::default()
         };
         let Ok(db) = self.db.lock() else {
@@ -2382,6 +2418,15 @@ impl FishEngine {
         self.active_found.store(0, Ordering::SeqCst);
         self.active_skipped.store(0, Ordering::SeqCst);
         self.set_active_current(None);
+        if let Ok(mut usage) = self.active_usage.lock() {
+            *usage = ActiveUsage::default();
+        }
+        if let Ok(mut trace) = self.active_trace.lock() {
+            let mut view = AgentView::begin("主动巡逻", &config.model);
+            view.system_prompt = ACTIVE_SYSTEM_PROMPT.to_string();
+            view.note = "正在找候选…".to_string();
+            *trace = Some(view);
+        }
         self.active_set_note("准备巡逻…");
         let Some(engine) = self.self_ref.lock().ok().and_then(|slot| slot.upgrade()) else {
             self.active_running.store(false, Ordering::SeqCst);
@@ -2565,21 +2610,37 @@ impl FishEngine {
         let mut found = 0u32;
         while !self.active_cancel.load(Ordering::SeqCst) {
             self.active_set_note("正在找候选…");
+            self.active_trace_note("正在找候选…");
+            let candidates_started = Instant::now();
             let candidates = runtime().block_on(agent_tools::fetch_candidates(
                 &session, "home", 0, 12,
             ));
+            let candidates_ms = candidates_started.elapsed().as_millis() as u64;
             let videos = match candidates {
                 Ok(list) => list.videos,
                 Err(error) => {
-                    self.active_set_note(format!("找候选失败：{}", clip(&format!("{error:#}"), 120)));
+                    let reason = clip(&format!("{error:#}"), 120);
+                    self.active_trace_tool(
+                        "list_videos",
+                        "推荐视频",
+                        "failed",
+                        reason.clone(),
+                        serde_json::json!({ "source": "home", "limit": 12 }),
+                        serde_json::json!({ "error": reason }),
+                        candidates_ms,
+                        0,
+                    );
+                    self.active_trace_mark("error", format!("找候选失败：{reason}"));
+                    self.active_set_note(format!("找候选失败：{reason}"));
                     if !self.active_sleep(10) {
                         break;
                     }
                     continue;
                 }
             };
+            self.active_trace_note(format!("已找到 {} 条候选，正在挑选…", videos.len()));
             let mut picked = None;
-            for video in videos {
+            for video in &videos {
                 if self.active_cancel.load(Ordering::SeqCst) {
                     break;
                 }
@@ -2589,10 +2650,11 @@ impl FishEngine {
                     self.active_skipped.fetch_add(1, Ordering::SeqCst);
                     continue;
                 }
-                picked = Some(video);
+                picked = Some(video.clone());
                 break;
             }
             let Some(video) = picked else {
+                self.active_trace_note("暂时没有新候选，稍后再试");
                 self.active_set_note("暂时没有新候选，稍后再试");
                 if !self.active_sleep(20) {
                     break;
@@ -2601,42 +2663,199 @@ impl FishEngine {
             };
             self.mark_active_seen(&video.bvid);
             self.set_active_current(Some((video.bvid.clone(), video.title.clone())));
+            self.active_trace_begin_video(&video, &videos, candidates_ms);
             self.active_set_note(format!("正在看《{}》…", clip(&video.title, 30)));
+            let open_started = Instant::now();
             let opened = runtime().block_on(agent_tools::open_video(
                 &session,
                 &self.conclusion_gate,
                 &video.bvid,
                 30,
             ));
+            let open_ms = open_started.elapsed().as_millis() as u64;
             let opened = match opened {
                 Ok(opened) => opened,
                 Err(error) => {
+                    let reason = clip(&format!("{error:#}"), 120);
+                    self.active_trace_tool(
+                        "open_video",
+                        "视频信息",
+                        "failed",
+                        reason.clone(),
+                        serde_json::json!({ "bvid": video.bvid }),
+                        serde_json::json!({ "error": reason }),
+                        open_ms,
+                        0,
+                    );
+                    self.active_trace_mark("error", format!("读取失败：{reason}"));
                     self.active_skipped.fetch_add(1, Ordering::SeqCst);
-                    self.active_set_note(format!("读取失败：{}", clip(&format!("{error:#}"), 120)));
+                    self.active_set_note(format!("读取失败：{reason}"));
                     if !self.active_sleep(8) {
                         break;
                     }
                     continue;
                 }
             };
+            if let Ok(mut guard) = self.active_trace.lock() {
+                if let Some(view) = guard.as_mut() {
+                    view.set_video(
+                        &opened.bvid,
+                        &opened.title,
+                        &opened.up_name,
+                        &opened.cover,
+                        opened.duration_s,
+                    );
+                    view.updated_at = now();
+                }
+            }
+            self.active_trace_tool(
+                "open_video",
+                "视频信息",
+                "ok",
+                format!(
+                    "{} · {} · 字幕 {} 句 · 评论 {} 条",
+                    clip(&opened.title, 60),
+                    mmss(opened.duration_s),
+                    opened.cues.len(),
+                    opened.comments.len()
+                ),
+                serde_json::json!({ "bvid": opened.bvid }),
+                serde_json::json!({
+                    "bvid": opened.bvid,
+                    "title": opened.title,
+                    "up_name": opened.up_name,
+                    "duration": mmss(opened.duration_s),
+                    "duration_s": opened.duration_s,
+                    "view": opened.view,
+                    "tname": opened.tname,
+                    "desc": clip(&opened.desc, 600),
+                    "comments_total": opened.comments_total,
+                    "subtitle_cues": opened.cues.len(),
+                }),
+                open_ms,
+                0,
+            );
+            self.active_trace_tool(
+                "subtitles",
+                "字幕",
+                if opened.cues.is_empty() { "skipped" } else { "ok" },
+                if opened.cues.is_empty() {
+                    "无官方字幕".to_string()
+                } else {
+                    format!("{} 句官方字幕", opened.cues.len())
+                },
+                serde_json::json!({ "bvid": opened.bvid, "window_s": opened.duration_s }),
+                serde_json::json!({
+                    "count": opened.cues.len(),
+                    "cues": opened.cues.iter().take(8).map(|cue| {
+                        serde_json::json!({
+                            "at": mmss(cue.start_s.max(0.0) as u64),
+                            "text": clip(&cue.text, 200),
+                        })
+                    }).collect::<Vec<_>>(),
+                }),
+                0,
+                0,
+            );
+            self.active_trace_tool(
+                "comments",
+                "评论",
+                if opened.comments.is_empty() { "skipped" } else { "ok" },
+                format!("{} 条热门评论", opened.comments.len()),
+                serde_json::json!({ "bvid": opened.bvid, "sort": "hot", "limit": 30 }),
+                serde_json::json!({
+                    "count": opened.comments.len(),
+                    "total": opened.comments_total,
+                    "items": opened.comments.iter().take(5).map(|comment| {
+                        serde_json::json!({
+                            "user": comment.user,
+                            "like": comment.like,
+                            "text": clip(&comment.text, 300),
+                        })
+                    }).collect::<Vec<_>>(),
+                }),
+                0,
+                0,
+            );
             self.active_set_note("正在看弹幕反应…");
-            let peaks = self.active_danmaku_peaks(&session, &opened);
+            self.active_trace_note("正在看弹幕反应…");
+            let danmaku_started = Instant::now();
+            let (peaks, peak_items) = self.active_danmaku_peaks(&session, &opened);
+            let danmaku_ms = danmaku_started.elapsed().as_millis() as u64;
+            self.active_trace_tool(
+                "danmaku",
+                "弹幕",
+                if peak_items.is_empty() { "skipped" } else { "ok" },
+                if peak_items.is_empty() {
+                    "没有弹幕".to_string()
+                } else {
+                    format!("{} 个高能片段", peak_items.len())
+                },
+                serde_json::json!({ "bvid": opened.bvid, "window_s": 30 }),
+                serde_json::json!({
+                    "count": peak_items.len(),
+                    "peaks": peak_items,
+                }),
+                danmaku_ms,
+                0,
+            );
             let taste = self.taste_text();
             let (system, user) = active_prompt(&opened, &taste, &peaks);
+            self.active_trace_user_prompt(&user);
             self.active_set_note("正在提炼重点…");
+            self.active_trace_note("正在提炼重点…");
+            let think_id = self.active_trace_think_running(
+                &config.model,
+                "综合字幕、评论和弹幕判断是否值得看",
+            );
+            let ask_started = Instant::now();
             let asked = runtime().block_on(self.ask(&config, &config.model, &system, &user));
+            let ask_ms = ask_started.elapsed().as_millis() as u64;
             let asked = match asked {
                 Ok(asked) => asked,
                 Err(error) => {
+                    let reason = clip(&format!("{error:#}"), 160);
+                    self.active_trace_think_done(
+                        &think_id,
+                        "failed",
+                        reason.clone(),
+                        String::new(),
+                        ask_ms,
+                        0,
+                    );
+                    self.active_trace_mark("error", format!("模型失败：{reason}"));
                     self.active_skipped.fetch_add(1, Ordering::SeqCst);
-                    self.active_set_note(format!("模型失败：{}", clip(&format!("{error:#}"), 120)));
+                    self.active_set_note(format!("模型失败：{reason}"));
                     if !self.active_sleep(8) {
                         break;
                     }
                     continue;
                 }
             };
+            self.active_usage_add(&asked);
+            self.active_trace_think_done(
+                &think_id,
+                "ok",
+                format!(
+                    "输入 {} · 输出 {} · 缓存 {} tok",
+                    asked.tokens_in, asked.tokens_out, asked.tokens_cached
+                ),
+                String::new(),
+                ask_ms,
+                asked.tokens_in.saturating_add(asked.tokens_out),
+            );
             let Some(finding) = parse_active_finding(&asked.content, &opened) else {
+                self.active_trace_tool(
+                    "save_finding",
+                    "收件箱",
+                    "failed",
+                    "模型没有返回结构化结果",
+                    serde_json::json!({ "bvid": opened.bvid }),
+                    serde_json::json!({ "error": "模型没有返回结构化结果" }),
+                    0,
+                    0,
+                );
+                self.active_trace_mark("error", "模型没有返回结构化结果");
                 self.active_skipped.fetch_add(1, Ordering::SeqCst);
                 self.active_set_note("模型没有返回结构化结果");
                 if !self.active_sleep(8) {
@@ -2647,6 +2866,21 @@ impl FishEngine {
             // The inbox is for things worth spending time on; negative verdicts
             // stay out of it instead of becoming noise the owner must clear.
             if finding.verdict == "不值得" || finding.score < 4.0 {
+                self.active_trace_tool(
+                    "save_finding",
+                    "收件箱",
+                    "skipped",
+                    format!("跳过：{}", finding.one_line),
+                    serde_json::json!({ "bvid": opened.bvid }),
+                    serde_json::json!({
+                        "score": finding.score,
+                        "verdict": finding.verdict,
+                        "one_line": finding.one_line,
+                    }),
+                    0,
+                    0,
+                );
+                self.active_trace_mark("done", format!("跳过：{}", finding.one_line));
                 self.active_skipped.fetch_add(1, Ordering::SeqCst);
                 self.active_set_note(format!("跳过：{}", finding.one_line));
                 self.publish();
@@ -2657,13 +2891,46 @@ impl FishEngine {
             }
             match self.save_active_finding(&finding) {
                 Ok(()) => {
+                    self.active_trace_tool(
+                        "save_finding",
+                        "收件箱",
+                        "ok",
+                        "已放入发现收件箱",
+                        serde_json::json!({ "bvid": opened.bvid }),
+                        serde_json::json!({
+                            "score": finding.score,
+                            "verdict": finding.verdict,
+                            "one_line": finding.one_line,
+                            "why_you": finding.why_you,
+                            "highlights": finding.highlights,
+                            "best_segment": finding.best_segment,
+                            "time_cost_min": finding.time_cost_min,
+                            "risks": finding.risks,
+                            "tags": finding.tags,
+                        }),
+                        0,
+                        0,
+                    );
+                    self.active_trace_finding(&finding);
                     found = found.saturating_add(1);
                     self.active_found.store(found as u64, Ordering::SeqCst);
                     self.active_set_note(format!("发现：{}", finding.one_line));
                     self.publish();
                 }
                 Err(error) => {
-                    self.active_set_note(format!("保存发现失败：{}", clip(&format!("{error:#}"), 120)));
+                    let reason = clip(&format!("{error:#}"), 120);
+                    self.active_trace_tool(
+                        "save_finding",
+                        "收件箱",
+                        "failed",
+                        reason.clone(),
+                        serde_json::json!({ "bvid": opened.bvid }),
+                        serde_json::json!({ "error": reason }),
+                        0,
+                        0,
+                    );
+                    self.active_trace_mark("error", format!("保存发现失败：{reason}"));
+                    self.active_set_note(format!("保存发现失败：{reason}"));
                 }
             }
             // Keep patrolling until the owner stops it. The pace comes from the
@@ -2675,15 +2942,29 @@ impl FishEngine {
         }
         self.active_running.store(false, Ordering::SeqCst);
         self.set_active_current(None);
+        if let Ok(mut guard) = self.active_trace.lock() {
+            if let Some(view) = guard.as_mut() {
+                if view.state == "running" {
+                    view.state = "cancelled".to_string();
+                    view.note = "巡逻已停止".to_string();
+                    view.updated_at = now();
+                }
+            }
+        }
         self.active_set_note("巡逻已停止");
         self.publish();
     }
 
-    /// Top danmaku bursts across the whole video, as prompt-ready text. These
-    /// give the patrol audience evidence the uploader's own metadata cannot.
-    fn active_danmaku_peaks(&self, session: &Session, opened: &OpenedVideo) -> String {
+    /// Top danmaku bursts across the whole video: prompt-ready text plus the
+    /// structured rows the trace panel shows. These give the patrol audience
+    /// evidence the uploader's own metadata cannot.
+    fn active_danmaku_peaks(
+        &self,
+        session: &Session,
+        opened: &OpenedVideo,
+    ) -> (String, Vec<serde_json::Value>) {
         if opened.cid == 0 || opened.duration_s == 0 {
-            return String::new();
+            return (String::new(), Vec::new());
         }
         let rows = runtime().block_on(session.danmaku_range(
             opened.cid,
@@ -2691,7 +2972,7 @@ impl FishEngine {
             opened.duration_s,
         ));
         if rows.is_empty() {
-            return String::new();
+            return (String::new(), Vec::new());
         }
         let window_s = 30u64;
         let mut buckets: HashMap<u64, (usize, Vec<String>)> = HashMap::new();
@@ -2711,9 +2992,9 @@ impl FishEngine {
             .map(|(bucket, (count, samples))| (bucket, count, samples))
             .collect();
         peaks.sort_by(|a, b| b.1.cmp(&a.1));
-        peaks
-            .into_iter()
-            .take(6)
+        let peaks: Vec<_> = peaks.into_iter().take(6).collect();
+        let text = peaks
+            .iter()
             .map(|(bucket, count, samples)| {
                 let start = bucket * window_s;
                 format!(
@@ -2724,7 +3005,20 @@ impl FishEngine {
                     samples.join("；")
                 )
             })
-            .collect()
+            .collect();
+        let items = peaks
+            .iter()
+            .map(|(bucket, count, samples)| {
+                let start = bucket * window_s;
+                serde_json::json!({
+                    "at": format!("{}–{}", mmss(start), mmss((start + window_s).min(opened.duration_s))),
+                    "start_s": start,
+                    "danmaku_count": count,
+                    "samples": samples,
+                })
+            })
+            .collect();
+        (text, items)
     }
 
     fn active_sleep(&self, secs: u64) -> bool {
@@ -2748,6 +3042,272 @@ impl FishEngine {
         if let Ok(mut slot) = self.active_current.lock() {
             *slot = value;
         }
+    }
+
+    /// Start a fresh transcript for the next candidate, keeping the run's
+    /// system prompt and model. Candidate rows are part of the transcript so
+    /// the panel shows what the patrol chose from before it opened anything.
+    fn active_trace_begin_video(
+        &self,
+        video: &Candidate,
+        candidates: &[Candidate],
+        candidates_ms: u64,
+    ) {
+        if let Ok(mut guard) = self.active_trace.lock() {
+            let Some(view) = guard.as_mut() else {
+                return;
+            };
+            view.state = "running".to_string();
+            view.steps.clear();
+            view.reply = None;
+            view.user_prompt.clear();
+            view.note = format!("正在看《{}》…", clip(&video.title, 30));
+            view.set_video(
+                &video.bvid,
+                &video.title,
+                &video.up_name,
+                "",
+                video.duration_s,
+            );
+            view.updated_at = now();
+        }
+        let items: Vec<serde_json::Value> = candidates
+            .iter()
+            .take(20)
+            .map(|item| {
+                serde_json::json!({
+                    "bvid": item.bvid,
+                    "title": clip(&item.title, 120),
+                    "up_name": item.up_name,
+                    "duration_s": item.duration_s,
+                    "view": item.view,
+                })
+            })
+            .collect();
+        self.active_trace_tool(
+            "list_videos",
+            "推荐视频",
+            "ok",
+            format!("首页推荐 · {} 条候选", items.len()),
+            serde_json::json!({ "source": "home", "limit": 12 }),
+            serde_json::json!({
+                "label": "首页推荐",
+                "count": items.len(),
+                "videos": items,
+            }),
+            candidates_ms,
+            0,
+        );
+    }
+
+    /// Append one tool row to the patrol transcript.
+    #[allow(clippy::too_many_arguments)]
+    fn active_trace_tool(
+        &self,
+        tool: &str,
+        title: &str,
+        state: &str,
+        detail: impl Into<String>,
+        arguments: serde_json::Value,
+        output: serde_json::Value,
+        ms: u64,
+        tokens: u64,
+    ) {
+        let Ok(mut guard) = self.active_trace.lock() else {
+            return;
+        };
+        let Some(view) = guard.as_mut() else {
+            return;
+        };
+        let id = view.next_step_id(tool);
+        view.push_step(AgentStepView {
+            id,
+            kind: "tool".to_string(),
+            title: title.to_string(),
+            meta: match state {
+                "ok" => "完成".to_string(),
+                "skipped" => "跳过".to_string(),
+                "failed" => "失败".to_string(),
+                _ => "运行中".to_string(),
+            },
+            state: state.to_string(),
+            detail: detail.into(),
+            arguments: serde_json::to_string_pretty(&arguments).unwrap_or_default(),
+            output: serde_json::to_string_pretty(&output).unwrap_or_default(),
+            tool: tool.to_string(),
+            ms,
+            tokens,
+            ..AgentStepView::default()
+        });
+    }
+
+    /// Push the model row before the call so the panel can show it running;
+    /// [`Self::active_trace_think_done`] fills in tokens and duration.
+    fn active_trace_think_running(&self, model: &str, detail: &str) -> String {
+        let Ok(mut guard) = self.active_trace.lock() else {
+            return String::new();
+        };
+        let Some(view) = guard.as_mut() else {
+            return String::new();
+        };
+        let id = view.next_step_id("think");
+        view.push_step(AgentStepView {
+            id: id.clone(),
+            kind: "thinking".to_string(),
+            title: "模型判断".to_string(),
+            meta: model.to_string(),
+            state: "running".to_string(),
+            detail: detail.to_string(),
+            tool: "deepseek".to_string(),
+            ..AgentStepView::default()
+        });
+        id
+    }
+
+    fn active_trace_think_done(
+        &self,
+        id: &str,
+        state: &str,
+        detail: impl Into<String>,
+        thinking: impl Into<String>,
+        ms: u64,
+        tokens: u64,
+    ) {
+        let Ok(mut guard) = self.active_trace.lock() else {
+            return;
+        };
+        let Some(view) = guard.as_mut() else {
+            return;
+        };
+        if let Some(step) = view.steps.iter_mut().find(|step| step.id == id) {
+            step.state = state.to_string();
+            step.meta = view.model.clone();
+            step.detail = detail.into();
+            step.thinking = thinking.into();
+            step.ms = ms;
+            step.tokens = tokens;
+        }
+        view.updated_at = now();
+    }
+
+    fn active_trace_note(&self, note: impl Into<String>) {
+        if let Ok(mut guard) = self.active_trace.lock() {
+            if let Some(view) = guard.as_mut() {
+                view.note = note.into();
+                view.updated_at = now();
+            }
+        }
+    }
+
+    fn active_trace_user_prompt(&self, text: &str) {
+        if let Ok(mut guard) = self.active_trace.lock() {
+            if let Some(view) = guard.as_mut() {
+                view.user_prompt = text.to_string();
+                view.updated_at = now();
+            }
+        }
+    }
+
+    /// Close the current transcript with the parsed finding as a chat reply.
+    fn active_trace_finding(&self, finding: &ActiveFinding) {
+        let mut reply = format!(
+            "**{:.1} 分 · {}**\n\n{}\n\n{}",
+            finding.score, finding.verdict, finding.one_line, finding.why_you
+        );
+        if !finding.highlights.is_empty() {
+            reply.push_str("\n\n**重点**\n");
+            for point in &finding.highlights {
+                let at = if point.at.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!("`{}` ", point.at.trim())
+                };
+                reply.push_str(&format!(
+                    "- {at}**{}**：{}\n",
+                    point.title.trim(),
+                    point.why.trim()
+                ));
+            }
+        }
+        if !finding.best_segment.trim().is_empty() {
+            reply.push_str(&format!(
+                "\n建议片段：`{}`",
+                finding.best_segment.trim()
+            ));
+        }
+        if !finding.risks.is_empty() {
+            reply.push_str("\n\n**风险**\n");
+            for risk in &finding.risks {
+                reply.push_str(&format!("- {}\n", risk.trim()));
+            }
+        }
+        if let Ok(mut guard) = self.active_trace.lock() {
+            if let Some(view) = guard.as_mut() {
+                view.state = "done".to_string();
+                view.note = finding.one_line.clone();
+                view.reply = Some(AgentReplyView {
+                    score: finding.score,
+                    verdict: finding.verdict.clone(),
+                    one_line: finding.one_line.clone(),
+                    reasons: finding
+                        .highlights
+                        .iter()
+                        .map(|point| point.title.clone())
+                        .collect(),
+                    tags: finding.tags.clone(),
+                    quote: finding.why_you.clone(),
+                    ..AgentReplyView::default()
+                });
+                let id = view.next_step_id("reply");
+                view.push_step(AgentStepView {
+                    id,
+                    kind: "assistant".to_string(),
+                    title: "判断".to_string(),
+                    meta: format!("{:.1} 分", finding.score),
+                    state: "ok".to_string(),
+                    detail: finding.one_line.clone(),
+                    thinking: reply,
+                    tool: "deepseek".to_string(),
+                    tokens: 0,
+                    ..AgentStepView::default()
+                });
+                view.updated_at = now();
+            }
+        }
+    }
+
+    fn active_trace_mark(&self, state: &str, note: impl Into<String>) {
+        if let Ok(mut guard) = self.active_trace.lock() {
+            if let Some(view) = guard.as_mut() {
+                view.state = state.to_string();
+                view.note = note.into();
+                view.updated_at = now();
+            }
+        }
+    }
+
+    /// Add one model call to the run totals.
+    fn active_usage_add(&self, asked: &Asked) {
+        let usage = {
+            let Ok(mut guard) = self.active_usage.lock() else {
+                return;
+            };
+            guard.tokens_in = guard.tokens_in.saturating_add(asked.tokens_in);
+            guard.tokens_out = guard.tokens_out.saturating_add(asked.tokens_out);
+            guard.tokens_cached = guard.tokens_cached.saturating_add(asked.tokens_cached);
+            guard.cost_cny += asked.cost_cny;
+            guard.clone()
+        };
+        if let Ok(mut guard) = self.active_trace.lock() {
+            if let Some(view) = guard.as_mut() {
+                view.tokens_in = usage.tokens_in;
+                view.tokens_out = usage.tokens_out;
+                view.tokens_cached = usage.tokens_cached;
+                view.cost_cny = usage.cost_cny;
+                view.updated_at = now();
+            }
+        }
+        self.publish();
     }
 
     fn active_seen(&self, bvid: &str) -> bool {
@@ -8453,6 +9013,26 @@ mod tests {
         assert_eq!(message.content.as_deref(), Some("ok"));
         assert!(message.reasoning_content.is_empty());
         assert!(message.tool_calls.is_empty());
+    }
+
+    #[test]
+    fn active_usage_is_exposed_in_the_snapshot() {
+        let path = temp_db("active-usage");
+        let engine = FishEngine::open_at(&path).expect("open");
+        engine.active_usage_add(&Asked {
+            content: "{}".to_string(),
+            tokens_in: 1_200,
+            tokens_out: 300,
+            tokens_cached: 400,
+            cost_cny: 0.0021,
+            response: String::new(),
+        });
+        let snapshot = engine.snapshot();
+        assert_eq!(snapshot.active_tokens_in, 1_200);
+        assert_eq!(snapshot.active_tokens_out, 300);
+        assert_eq!(snapshot.active_tokens_cached, 400);
+        assert!((snapshot.active_cost_cny - 0.0021).abs() < 1e-9);
+        cleanup(&path);
     }
 
     #[test]

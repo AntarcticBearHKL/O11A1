@@ -776,7 +776,9 @@ export function AgentTrace({
   systemPrompt,
   userPrompt,
   promptsOpen = false,
+  userPromptOpen = promptsOpen,
   rawTools = false,
+  startAtTop = false,
 }: {
   agent: FishAgent | null;
   full?: boolean;
@@ -784,10 +786,14 @@ export function AgentTrace({
   systemPrompt?: string;
   userPrompt?: string;
   promptsOpen?: boolean;
+  userPromptOpen?: boolean;
   rawTools?: boolean;
+  /// Open at the prompt instead of the latest message. Used by the patrol
+  /// inspector, where the system prompt is the first thing to read.
+  startAtTop?: boolean;
 }) {
   const threadRef = useRef<HTMLDivElement>(null);
-  const stick = useRef(true);
+  const stick = useRef(!startAtTop);
   const seen = useRef(0);
   const parkedAt = useRef(0);
 
@@ -845,7 +851,7 @@ export function AgentTrace({
         {systemText || userText ? (
           <div className="agent-prompts">
             <PromptBlock title="系统提示词" text={systemText} defaultOpen={promptsOpen} />
-            <PromptBlock title="起始消息" text={userText} defaultOpen={promptsOpen} />
+            <PromptBlock title="起始消息" text={userText} defaultOpen={userPromptOpen} />
           </div>
         ) : null}
         {steps.map((step, index) => (
