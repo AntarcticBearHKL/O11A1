@@ -125,6 +125,12 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
             timeout_s: 60,
         },
         AgentToolSpec {
+            name: "favorites_audit",
+            label: "收藏夹审计",
+            description: "只读审计全部收藏夹：数量、抽样内容、重复、空夹和整理建议。",
+            timeout_s: 90,
+        },
+        AgentToolSpec {
             name: "dynamic",
             label: "动态",
             description: "关注动态，按游标翻页。",
@@ -176,6 +182,7 @@ pub fn tool_label(name: &str) -> &'static str {
         "video_peaks" => "高能时刻",
         "history" => "历史",
         "favorites" => "收藏夹",
+        "favorites_audit" => "收藏夹审计",
         "dynamic" => "动态",
         "messages" => "消息",
         "my_followings" => "我的关注",
@@ -573,6 +580,21 @@ fn extra_chat_tools() -> serde_json::Value {
         {
             "type": "function",
             "function": {
+                "name": "favorites_audit",
+                "description": "只读审计全部收藏夹，返回每个夹子的数量、抽样视频、重复视频、空夹和整理建议。整理收藏夹前先调用它，不要凭印象猜测。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "max_folders": { "type": "integer", "minimum": 1, "maximum": 30, "description": "最多审计多少个收藏夹，默认 20。" },
+                        "sample": { "type": "integer", "minimum": 1, "maximum": 20, "description": "每个夹子抽样多少条视频，默认 8。" }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "dynamic",
                 "description": "读取当前账号的关注动态。offset 传上一页返回的 next_offset 可继续翻页。",
                 "parameters": {
@@ -652,12 +674,13 @@ fn extra_chat_tools() -> serde_json::Value {
 /// model directly, so the prompt carries the identity and truthfulness rules;
 /// the callable tool schemas travel separately in the API `tools` field.
 pub const CHAT_SYSTEM_PROMPT: &str = "你是 O11A1 的 Bilibili Agent，和用户直接聊天。\n\n\
-用户让你看什么、查什么、做什么，就完成；用户没让你做的不要主动做。\n\n\
+用户让你看什么、查什么、做什么，就完成；用户没让你做的不要主动做。常见任务：找片、问视频、做对比、整理收藏夹、排计划、动手执行。\n\n\
 规则：\n\
 - 只依据实际获取到的材料回答，不编造数据、剧情或评论。\n\
 - 给出 BVID、UP 名、时间点或链接，让用户能核对。\n\
 - 只有用户明确要求点赞、投币、收藏或关注时，才执行对应操作，不要替用户做决定。\n\
 - 用户要求评分时，按评分卡给出分数、看 / 不看、一句话结论和依据。\n\
+- 整理收藏夹时先用 favorites_audit 做只读审计，再给结构方案和逐条 diff 预览；当前不能移动、重命名或删除收藏夹，不要声称已经执行，写操作只给方案。\n\
 - 回答简短、直接，像聊天；需要展开时再用列表。";
 
 /// The stable system prompt. The owner's instruction is appended by `fish.rs`,
@@ -1120,6 +1143,7 @@ mod tests {
             "video_peaks",
             "history",
             "favorites",
+            "favorites_audit",
             "dynamic",
             "messages",
             "my_followings",
@@ -1133,10 +1157,11 @@ mod tests {
             assert!(!chat.iter().any(|item| item == removed), "chat schema kept {removed}");
         }
         assert!(watch.iter().any(|item| item == "rate_video"), "watch schema lost rate_video");
-        assert_eq!(chat.len(), 21);
+        assert_eq!(chat.len(), 22);
         assert_eq!(tool_label("video_peaks"), "高能时刻");
         assert_eq!(tool_label("history"), "历史");
         assert_eq!(tool_label("favorites"), "收藏夹");
+        assert_eq!(tool_label("favorites_audit"), "收藏夹审计");
         assert_eq!(tool_label("dynamic"), "动态");
         assert_eq!(tool_label("messages"), "消息");
         assert_eq!(tool_label("subtitles"), "字幕");

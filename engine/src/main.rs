@@ -1455,6 +1455,46 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             engine.reset_chat().map_err(e)?;
             Ok(json!({ "snapshot": engine.snapshot() }))
         }
+        "fish.agent.active.start" => {
+            let session = app.session().await?;
+            let engine = fish_engine(app).await?;
+            engine.active_start(session).map_err(e)?;
+            Ok(json!({ "snapshot": engine.snapshot() }))
+        }
+        "fish.agent.active.stop" => {
+            let engine = fish_engine(app).await?;
+            engine.active_stop();
+            Ok(json!({ "snapshot": engine.snapshot() }))
+        }
+        "fish.agent.active.findings" => {
+            let engine = fish_engine(app).await?;
+            let limit = params
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(50)
+                .clamp(1, 200) as usize;
+            rv(engine.active_findings(limit).map_err(e)?)
+        }
+        "fish.agent.active.feedback" => {
+            let engine = fish_engine(app).await?;
+            let id = params.get("id").and_then(Value::as_i64).unwrap_or(0);
+            let status = text(&params, "status");
+            engine.active_feedback(id, &status).map_err(e)?;
+            Ok(json!({ "id": id, "status": status }))
+        }
+        "fish.agent.taste.get" => {
+            let engine = fish_engine(app).await?;
+            engine.taste_get().map_err(e)
+        }
+        "fish.agent.taste.set" => {
+            let engine = fish_engine(app).await?;
+            let value = params
+                .get("value")
+                .cloned()
+                .ok_or_else(|| "缺少 value".to_string())?;
+            engine.taste_set(value).map_err(e)?;
+            Ok(json!({ "ok": true }))
+        }
         "fish.agent.image" => {
             let engine = fish_engine(app).await?;
             let key = text(&params, "key");

@@ -305,10 +305,34 @@ CREATE TABLE IF NOT EXISTS chats (
     message_count INTEGER NOT NULL DEFAULT 0,
     data          TEXT NOT NULL DEFAULT '{}'
 );
+CREATE TABLE IF NOT EXISTS active_findings (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    bvid            TEXT NOT NULL,
+    title           TEXT NOT NULL DEFAULT '',
+    up_name         TEXT NOT NULL DEFAULT '',
+    cover           TEXT NOT NULL DEFAULT '',
+    score           REAL NOT NULL DEFAULT 0,
+    verdict         TEXT NOT NULL DEFAULT '',
+    one_line        TEXT NOT NULL DEFAULT '',
+    why_you         TEXT NOT NULL DEFAULT '',
+    highlights_json TEXT NOT NULL DEFAULT '[]',
+    best_segment    TEXT NOT NULL DEFAULT '',
+    time_cost_min   INTEGER NOT NULL DEFAULT 0,
+    risks_json      TEXT NOT NULL DEFAULT '[]',
+    tags_json       TEXT NOT NULL DEFAULT '[]',
+    confidence      REAL NOT NULL DEFAULT 0,
+    created_at      INTEGER NOT NULL DEFAULT 0,
+    status          TEXT NOT NULL DEFAULT 'new'
+);
+CREATE TABLE IF NOT EXISTS active_seen (
+    bvid TEXT PRIMARY KEY,
+    at   INTEGER NOT NULL DEFAULT 0
+);
 CREATE INDEX IF NOT EXISTS idx_verdicts_at ON verdicts(at DESC);
 CREATE INDEX IF NOT EXISTS idx_queue_state ON queue(state, priority DESC);
 CREATE INDEX IF NOT EXISTS idx_watched_at ON watched(at DESC);
 CREATE INDEX IF NOT EXISTS idx_chats_updated ON chats(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_active_findings_at ON active_findings(created_at DESC);
 INSERT INTO kv (k, v) VALUES ('schema_version', '2') ON CONFLICT(k) DO UPDATE SET v = excluded.v;
 "#;
 
@@ -377,6 +401,16 @@ pub struct FishSnapshot {
     pub worker_alive: bool,
     /// The newest successful verdict.
     pub last: Option<VerdictView>,
+    /// True while the active patrol loop is running.
+    pub active_running: bool,
+    /// What the patrol loop is doing now.
+    pub active_note: String,
+    /// `(bvid, title)` currently being examined by the patrol loop.
+    pub active_current: Option<(String, String)>,
+    /// Findings written by the current patrol run.
+    pub active_found: u32,
+    /// Candidates skipped by the current patrol run.
+    pub active_skipped: u32,
 }
 
 /// One live step row (metadata / subtitle / outline / comments / ASR / frames).
@@ -446,6 +480,41 @@ pub struct VerdictView {
     pub tokens_out: u64,
     /// 看片证据：channels / coverage / cost / per-step detail.
     pub evidence: Evidence,
+}
+
+/// One "why this matters / watch this part" point inside an active finding.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ActiveHighlight {
+    pub at: String,
+    pub title: String,
+    pub kind: String,
+    pub why: String,
+}
+
+/// One active-mode discovery card. These are written by the background patrol
+/// loop and read by the standalone Agent window.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ActiveFinding {
+    pub id: i64,
+    pub bvid: String,
+    pub title: String,
+    pub up_name: String,
+    pub cover: String,
+    pub score: f64,
+    pub verdict: String,
+    pub one_line: String,
+    pub why_you: String,
+    pub highlights: Vec<ActiveHighlight>,
+    pub best_segment: String,
+    pub time_cost_min: u32,
+    pub risks: Vec<String>,
+    pub tags: Vec<String>,
+    pub confidence: f64,
+    pub created_at: i64,
+    /// `new` | `saved` | `ignored`.
+    pub status: String,
 }
 
 /// Aggregate view of the last `days` days (`0` = everything).
@@ -1078,6 +1147,14 @@ pub struct FishEngine {
     chat: Mutex<Option<ChatSession>>,
     /// True while one `fish-chat` turn is talking to DeepSeek or running tools.
     chat_busy: AtomicBool,
+    /// Active patrol loop state (independent from the chat and the legacy fish
+    /// worker).
+    active_running: AtomicBool,
+    active_cancel: Arc<AtomicBool>,
+    active_note: Mutex<String>,
+    active_current: Mutex<Option<(String, String)>>,
+    active_found: AtomicU64,
+    active_skipped: AtomicU64,
     /// Last time `progress` was pushed to the snapshot hook (throttle).
     last_progress_publish: Mutex<Option<Instant>>,
     signals: Mutex<Option<Signals>>,
@@ -1172,6 +1249,12 @@ impl FishEngine {
             agent_work_dir: Mutex::new(None),
             chat: Mutex::new(None),
             chat_busy: AtomicBool::new(false),
+            active_running: AtomicBool::new(false),
+            active_cancel: Arc::new(AtomicBool::new(false)),
+            active_note: Mutex::new(String::new()),
+            active_current: Mutex::new(None),
+            active_found: AtomicU64::new(0),
+            active_skipped: AtomicU64::new(0),
             last_progress_publish: Mutex::new(None),
             signals: Mutex::new(None),
             hook: Mutex::new(None),
@@ -1301,6 +1384,19 @@ impl FishEngine {
             agent_waiting,
             chat_busy: self.chat_busy.load(Ordering::SeqCst),
             worker_alive: self.worker.load(Ordering::SeqCst),
+            active_running: self.active_running.load(Ordering::SeqCst),
+            active_note: self
+                .active_note
+                .lock()
+                .map(|note| note.clone())
+                .unwrap_or_default(),
+            active_current: self
+                .active_current
+                .lock()
+                .ok()
+                .and_then(|current| current.clone()),
+            active_found: self.active_found.load(Ordering::SeqCst) as u32,
+            active_skipped: self.active_skipped.load(Ordering::SeqCst) as u32,
             ..FishSnapshot::default()
         };
         let Ok(db) = self.db.lock() else {
@@ -2261,6 +2357,453 @@ impl FishEngine {
         }
         self.set_state(FishState::Idle);
         self.publish();
+        Ok(())
+    }
+
+    /// Start the active patrol loop. It is independent from the chat and the
+    /// legacy fish worker, so the owner can keep talking while it runs.
+    pub fn active_start(&self, session: Arc<Session>) -> Result<()> {
+        if self.active_running.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        let config = match self.config() {
+            Ok(config) => config,
+            Err(error) => {
+                self.active_running.store(false, Ordering::SeqCst);
+                return Err(error);
+            }
+        };
+        if config.key.trim().is_empty() {
+            self.active_running.store(false, Ordering::SeqCst);
+            self.active_set_note("没有 API Key，不能开启主动巡逻");
+            bail!("没有 API Key，不能开启主动巡逻");
+        }
+        self.active_cancel.store(false, Ordering::SeqCst);
+        self.active_found.store(0, Ordering::SeqCst);
+        self.active_skipped.store(0, Ordering::SeqCst);
+        self.set_active_current(None);
+        self.active_set_note("准备巡逻…");
+        let Some(engine) = self.self_ref.lock().ok().and_then(|slot| slot.upgrade()) else {
+            self.active_running.store(false, Ordering::SeqCst);
+            bail!("引擎未初始化");
+        };
+        let spawned = std::thread::Builder::new()
+            .name("fish-active".into())
+            .spawn(move || engine.active_loop(config, session));
+        if spawned.is_err() {
+            self.active_running.store(false, Ordering::SeqCst);
+            self.active_set_note("无法启动主动巡逻线程");
+            bail!("无法启动主动巡逻线程");
+        }
+        self.publish();
+        Ok(())
+    }
+
+    /// Ask the patrol loop to stop after the current step.
+    pub fn active_stop(&self) {
+        self.active_cancel.store(true, Ordering::SeqCst);
+        self.active_set_note("正在停止巡逻…");
+        if !self.active_running.load(Ordering::SeqCst) {
+            self.active_set_note("巡逻已停止");
+        }
+    }
+
+    /// Newest active findings first.
+    pub fn active_findings(&self, limit: usize) -> Result<Vec<ActiveFinding>> {
+        let db = self.lock_db()?;
+        let mut statement = db.prepare(
+            "SELECT id, bvid, title, up_name, cover, score, verdict, one_line, why_you, \
+             highlights_json, best_segment, time_cost_min, risks_json, tags_json, \
+             confidence, created_at, status FROM active_findings \
+             ORDER BY created_at DESC LIMIT ?1",
+        )?;
+        let rows = statement.query_map(params![limit as i64], |row| {
+            let highlights: String = row.get(9)?;
+            let risks: String = row.get(12)?;
+            let tags: String = row.get(13)?;
+            Ok(ActiveFinding {
+                id: row.get(0)?,
+                bvid: row.get(1)?,
+                title: row.get(2)?,
+                up_name: row.get(3)?,
+                cover: row.get(4)?,
+                score: row.get(5)?,
+                verdict: row.get(6)?,
+                one_line: row.get(7)?,
+                why_you: row.get(8)?,
+                highlights: serde_json::from_str(&highlights).unwrap_or_default(),
+                best_segment: row.get(10)?,
+                time_cost_min: row.get::<_, i64>(11)?.max(0) as u32,
+                risks: serde_json::from_str(&risks).unwrap_or_default(),
+                tags: serde_json::from_str(&tags).unwrap_or_default(),
+                confidence: row.get(14)?,
+                created_at: row.get(15)?,
+                status: row.get(16)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Mark an active finding as saved / ignored (or back to new).
+    pub fn active_feedback(&self, id: i64, status: &str) -> Result<()> {
+        let status = match status.trim() {
+            "saved" | "ignored" | "new" => status.trim(),
+            _ => bail!("未知状态：{status}"),
+        };
+        {
+            let db = self.lock_db()?;
+            db.execute(
+                "UPDATE active_findings SET status = ?1 WHERE id = ?2",
+                params![status, id],
+            )?;
+        }
+        // Saving / ignoring a finding is the only explicit taste signal the
+        // patrol gets, so fold its tags into the taste profile immediately.
+        if status != "new" {
+            if let Err(error) = self.learn_taste(id, status == "saved") {
+                crate::debug_log(&format!("active taste learn failed: {error:#}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Add a finding's tags to likes/dislikes. Newest tags win, duplicates are
+    /// ignored, and the list stays short enough for the prompt budget.
+    fn learn_taste(&self, id: i64, liked: bool) -> Result<()> {
+        let tags_json: String = {
+            let db = self.lock_db()?;
+            db.query_row(
+                "SELECT tags_json FROM active_findings WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )?
+        };
+        let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+        if tags.is_empty() {
+            return Ok(());
+        }
+        let key = if liked { "likes" } else { "dislikes" };
+        let opposite = if liked { "dislikes" } else { "likes" };
+        let mut taste = self.taste_get()?;
+        // A saved finding overrides an earlier dislike of the same tag, and
+        // vice versa, so the profile never says both at once.
+        let mut opposite_items: Vec<String> = taste
+            .get(opposite)
+            .and_then(|value| value.as_array())
+            .map(|array| {
+                array
+                    .iter()
+                    .filter_map(|item| item.as_str())
+                    .map(|item| item.trim().to_string())
+                    .filter(|item| !item.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        opposite_items.retain(|item| !tags.iter().any(|tag| tag == item));
+        taste[opposite] = serde_json::json!(opposite_items);
+        let mut items: Vec<String> = taste
+            .get(key)
+            .and_then(|value| value.as_array())
+            .map(|array| {
+                array
+                    .iter()
+                    .filter_map(|item| item.as_str())
+                    .map(|item| item.trim().to_string())
+                    .filter(|item| !item.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for tag in tags {
+            let tag = tag.trim().to_string();
+            if tag.is_empty() || items.iter().any(|item| item == &tag) {
+                continue;
+            }
+            items.push(tag);
+        }
+        if items.len() > 40 {
+            items.drain(0..items.len() - 40);
+        }
+        taste[key] = serde_json::json!(items);
+        self.taste_set(taste)
+    }
+
+    pub fn taste_get(&self) -> Result<serde_json::Value> {
+        let db = self.lock_db()?;
+        let raw: Option<String> = db
+            .query_row("SELECT v FROM kv WHERE k = 'agent_taste'", [], |row| row.get(0))
+            .optional()?;
+        Ok(raw
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_else(|| {
+                serde_json::json!({ "likes": [], "dislikes": [], "notes": "" })
+            }))
+    }
+
+    pub fn taste_set(&self, value: serde_json::Value) -> Result<()> {
+        if !value.is_object() {
+            bail!("口味必须是 JSON 对象");
+        }
+        let text = serde_json::to_string(&value)?;
+        let db = self.lock_db()?;
+        db.execute(
+            "INSERT INTO kv (k, v) VALUES ('agent_taste', ?1) \
+             ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+            params![text],
+        )?;
+        Ok(())
+    }
+
+    fn taste_text(&self) -> String {
+        self.taste_get()
+            .ok()
+            .and_then(|value| serde_json::to_string(&value).ok())
+            .map(|text| clip(&text, 1_200))
+            .unwrap_or_default()
+    }
+
+    fn active_loop(&self, config: EngineConfig, session: Arc<Session>) {
+        let mut found = 0u32;
+        while !self.active_cancel.load(Ordering::SeqCst) {
+            self.active_set_note("正在找候选…");
+            let candidates = runtime().block_on(agent_tools::fetch_candidates(
+                &session, "home", 0, 12,
+            ));
+            let videos = match candidates {
+                Ok(list) => list.videos,
+                Err(error) => {
+                    self.active_set_note(format!("找候选失败：{}", clip(&format!("{error:#}"), 120)));
+                    if !self.active_sleep(10) {
+                        break;
+                    }
+                    continue;
+                }
+            };
+            let mut picked = None;
+            for video in videos {
+                if self.active_cancel.load(Ordering::SeqCst) {
+                    break;
+                }
+                if self.is_watched(&video.bvid).unwrap_or(false)
+                    || self.active_seen(&video.bvid)
+                {
+                    self.active_skipped.fetch_add(1, Ordering::SeqCst);
+                    continue;
+                }
+                picked = Some(video);
+                break;
+            }
+            let Some(video) = picked else {
+                self.active_set_note("暂时没有新候选，稍后再试");
+                if !self.active_sleep(20) {
+                    break;
+                }
+                continue;
+            };
+            self.mark_active_seen(&video.bvid);
+            self.set_active_current(Some((video.bvid.clone(), video.title.clone())));
+            self.active_set_note(format!("正在看《{}》…", clip(&video.title, 30)));
+            let opened = runtime().block_on(agent_tools::open_video(
+                &session,
+                &self.conclusion_gate,
+                &video.bvid,
+                30,
+            ));
+            let opened = match opened {
+                Ok(opened) => opened,
+                Err(error) => {
+                    self.active_skipped.fetch_add(1, Ordering::SeqCst);
+                    self.active_set_note(format!("读取失败：{}", clip(&format!("{error:#}"), 120)));
+                    if !self.active_sleep(8) {
+                        break;
+                    }
+                    continue;
+                }
+            };
+            self.active_set_note("正在看弹幕反应…");
+            let peaks = self.active_danmaku_peaks(&session, &opened);
+            let taste = self.taste_text();
+            let (system, user) = active_prompt(&opened, &taste, &peaks);
+            self.active_set_note("正在提炼重点…");
+            let asked = runtime().block_on(self.ask(&config, &config.model, &system, &user));
+            let asked = match asked {
+                Ok(asked) => asked,
+                Err(error) => {
+                    self.active_skipped.fetch_add(1, Ordering::SeqCst);
+                    self.active_set_note(format!("模型失败：{}", clip(&format!("{error:#}"), 120)));
+                    if !self.active_sleep(8) {
+                        break;
+                    }
+                    continue;
+                }
+            };
+            let Some(finding) = parse_active_finding(&asked.content, &opened) else {
+                self.active_skipped.fetch_add(1, Ordering::SeqCst);
+                self.active_set_note("模型没有返回结构化结果");
+                if !self.active_sleep(8) {
+                    break;
+                }
+                continue;
+            };
+            // The inbox is for things worth spending time on; negative verdicts
+            // stay out of it instead of becoming noise the owner must clear.
+            if finding.verdict == "不值得" || finding.score < 4.0 {
+                self.active_skipped.fetch_add(1, Ordering::SeqCst);
+                self.active_set_note(format!("跳过：{}", finding.one_line));
+                self.publish();
+                if !self.active_sleep(6) {
+                    break;
+                }
+                continue;
+            }
+            match self.save_active_finding(&finding) {
+                Ok(()) => {
+                    found = found.saturating_add(1);
+                    self.active_found.store(found as u64, Ordering::SeqCst);
+                    self.active_set_note(format!("发现：{}", finding.one_line));
+                    self.publish();
+                }
+                Err(error) => {
+                    self.active_set_note(format!("保存发现失败：{}", clip(&format!("{error:#}"), 120)));
+                }
+            }
+            // Keep patrolling until the owner stops it. The pace comes from the
+            // 养鱼 interval setting, with a floor so it stays low-frequency.
+            let pace = (config.interval_ms / 1_000).clamp(60, 600);
+            if !self.active_sleep(pace) {
+                break;
+            }
+        }
+        self.active_running.store(false, Ordering::SeqCst);
+        self.set_active_current(None);
+        self.active_set_note("巡逻已停止");
+        self.publish();
+    }
+
+    /// Top danmaku bursts across the whole video, as prompt-ready text. These
+    /// give the patrol audience evidence the uploader's own metadata cannot.
+    fn active_danmaku_peaks(&self, session: &Session, opened: &OpenedVideo) -> String {
+        if opened.cid == 0 || opened.duration_s == 0 {
+            return String::new();
+        }
+        let rows = runtime().block_on(session.danmaku_range(
+            opened.cid,
+            0,
+            opened.duration_s,
+        ));
+        if rows.is_empty() {
+            return String::new();
+        }
+        let window_s = 30u64;
+        let mut buckets: HashMap<u64, (usize, Vec<String>)> = HashMap::new();
+        for item in rows {
+            let bucket = (item.progress_ms as u64 / 1000) / window_s;
+            let entry = buckets.entry(bucket).or_insert((0, Vec::new()));
+            entry.0 += 1;
+            if entry.1.len() < 4 {
+                let text = clip(item.text.trim(), 60);
+                if !text.is_empty() && !entry.1.iter().any(|existing| existing == &text) {
+                    entry.1.push(text);
+                }
+            }
+        }
+        let mut peaks: Vec<(u64, usize, Vec<String>)> = buckets
+            .into_iter()
+            .map(|(bucket, (count, samples))| (bucket, count, samples))
+            .collect();
+        peaks.sort_by(|a, b| b.1.cmp(&a.1));
+        peaks
+            .into_iter()
+            .take(6)
+            .map(|(bucket, count, samples)| {
+                let start = bucket * window_s;
+                format!(
+                    "- {}–{}（{} 条）：{}\n",
+                    mmss(start),
+                    mmss((start + window_s).min(opened.duration_s)),
+                    count,
+                    samples.join("；")
+                )
+            })
+            .collect()
+    }
+
+    fn active_sleep(&self, secs: u64) -> bool {
+        for _ in 0..secs.saturating_mul(10) {
+            if self.active_cancel.load(Ordering::SeqCst) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        true
+    }
+
+    fn active_set_note(&self, note: impl Into<String>) {
+        if let Ok(mut slot) = self.active_note.lock() {
+            *slot = note.into();
+        }
+        self.publish();
+    }
+
+    fn set_active_current(&self, value: Option<(String, String)>) {
+        if let Ok(mut slot) = self.active_current.lock() {
+            *slot = value;
+        }
+    }
+
+    fn active_seen(&self, bvid: &str) -> bool {
+        self.lock_db()
+            .ok()
+            .and_then(|db| {
+                db.query_row(
+                    "SELECT 1 FROM active_seen WHERE bvid = ?1",
+                    params![bvid],
+                    |_| Ok(()),
+                )
+                .optional()
+                .ok()
+                .flatten()
+            })
+            .is_some()
+    }
+
+    fn mark_active_seen(&self, bvid: &str) {
+        if let Ok(db) = self.lock_db() {
+            let _ = db.execute(
+                "INSERT OR REPLACE INTO active_seen (bvid, at) VALUES (?1, ?2)",
+                params![bvid, now()],
+            );
+        }
+    }
+
+    fn save_active_finding(&self, finding: &ActiveFinding) -> Result<()> {
+        let highlights = serde_json::to_string(&finding.highlights)?;
+        let risks = serde_json::to_string(&finding.risks)?;
+        let tags = serde_json::to_string(&finding.tags)?;
+        let db = self.lock_db()?;
+        db.execute(
+            "INSERT INTO active_findings (bvid, title, up_name, cover, score, verdict, \
+             one_line, why_you, highlights_json, best_segment, time_cost_min, risks_json, \
+             tags_json, confidence, created_at, status) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            params![
+                finding.bvid,
+                finding.title,
+                finding.up_name,
+                finding.cover,
+                finding.score,
+                finding.verdict,
+                finding.one_line,
+                finding.why_you,
+                highlights,
+                finding.best_segment,
+                finding.time_cost_min as i64,
+                risks,
+                tags,
+                finding.confidence,
+                finding.created_at,
+                finding.status,
+            ],
+        )?;
         Ok(())
     }
 
@@ -3479,6 +4022,7 @@ impl FishEngine {
             "video_peaks" => self.tool_video_peaks(session, state, &args),
             "history" => self.tool_history(session, &args),
             "favorites" => self.tool_favorites(session, &args),
+            "favorites_audit" => self.tool_favorites_audit(session, &args),
             "dynamic" => self.tool_dynamic(session, &args),
             "messages" => self.tool_messages(session),
             "my_followings" => self.tool_my_followings(session, &args),
@@ -4881,6 +5425,181 @@ impl FishEngine {
         Ok(plain_tool_outcome(
             output,
             format!("{} · {} 条", label, count),
+        ))
+    }
+
+    /// Read-only folder audit for the passive “整理收藏夹” task. It samples the
+    /// newest page of each folder instead of walking every page: enough to spot
+    /// empty, oversized, mixed-topic and duplicated folders without spending a
+    /// hundred requests.
+    fn tool_favorites_audit(
+        &self,
+        session: &Arc<Session>,
+        args: &serde_json::Value,
+    ) -> Result<AgentToolOutcome> {
+        let max_folders = args
+            .get("max_folders")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(20)
+            .clamp(1, 30) as usize;
+        let sample = args
+            .get("sample")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(8)
+            .clamp(1, 20) as usize;
+        let folders = runtime().block_on(session.fav_folders())?;
+        let videos_total: u64 = folders.iter().map(|folder| folder.count as u64).sum();
+        let empty_folders: Vec<serde_json::Value> = folders
+            .iter()
+            .filter(|folder| folder.count == 0)
+            .map(|folder| {
+                serde_json::json!({
+                    "folder_id": folder.id,
+                    "name": folder.name,
+                })
+            })
+            .collect();
+        let mut selected: Vec<_> = folders
+            .iter()
+            .filter(|folder| folder.count > 0)
+            .collect();
+        selected.sort_by(|a, b| b.count.cmp(&a.count));
+        selected.truncate(max_folders);
+        let mut audited = Vec::new();
+        let mut owners: HashMap<String, Vec<String>> = HashMap::new();
+        let mut suggestions: Vec<String> = Vec::new();
+        let mut pushed = std::collections::HashSet::new();
+        let mut push_suggestion = |text: String| {
+            if pushed.insert(text.clone()) {
+                suggestions.push(text);
+            }
+        };
+        for folder in selected {
+            let rows = match runtime().block_on(session.fav_items(folder.id, 1)) {
+                Ok((rows, _)) => rows,
+                Err(error) => {
+                    audited.push(serde_json::json!({
+                        "folder_id": folder.id,
+                        "name": folder.name,
+                        "count": folder.count,
+                        "error": clip(&format!("{error:#}"), 160),
+                    }));
+                    continue;
+                }
+            };
+            let rows: Vec<_> = rows.into_iter().take(sample).collect();
+            let mut up_counts: HashMap<String, usize> = HashMap::new();
+            let mut long_samples = 0usize;
+            let mut duration_total = 0u64;
+            let mut samples = Vec::new();
+            for row in &rows {
+                if row.duration >= 3_600 {
+                    long_samples += 1;
+                }
+                duration_total = duration_total.saturating_add(row.duration);
+                if !row.owner.trim().is_empty() {
+                    *up_counts.entry(row.owner.clone()).or_insert(0) += 1;
+                }
+                owners
+                    .entry(row.bvid.clone())
+                    .or_default()
+                    .push(folder.name.clone());
+                samples.push(serde_json::json!({
+                    "bvid": row.bvid,
+                    "title": clip(&row.title, 100),
+                    "up_name": row.owner,
+                    "duration_s": row.duration,
+                    "view": row.view,
+                }));
+            }
+            let mut top_ups: Vec<(String, usize)> = up_counts.into_iter().collect();
+            top_ups.sort_by(|a, b| b.1.cmp(&a.1));
+            let top_ups: Vec<serde_json::Value> = top_ups
+                .into_iter()
+                .take(5)
+                .map(|(name, count)| serde_json::json!({ "name": name, "count": count }))
+                .collect();
+            let avg_duration = if rows.is_empty() {
+                0
+            } else {
+                duration_total / rows.len() as u64
+            };
+            if folder.count > 200 {
+                push_suggestion(format!(
+                    "「{}」有 {} 条，建议按主题或年代拆成 2–3 个夹子。",
+                    folder.name, folder.count
+                ));
+            }
+            if top_ups.len() >= 5 {
+                push_suggestion(format!(
+                    "「{}」抽样里出现 {} 个不同 UP，可能主题混杂，建议按 UP 或主题再分。",
+                    folder.name,
+                    top_ups.len()
+                ));
+            }
+            if long_samples > 0 {
+                push_suggestion(format!(
+                    "「{}」抽样有 {} 条一小时以上的长视频，可单独放进「长看」夹子。",
+                    folder.name, long_samples
+                ));
+            }
+            audited.push(serde_json::json!({
+                "folder_id": folder.id,
+                "name": folder.name,
+                "count": folder.count,
+                "sampled": rows.len(),
+                "avg_duration_s": avg_duration,
+                "long_samples": long_samples,
+                "top_ups": top_ups,
+                "samples": samples,
+            }));
+        }
+        let duplicates: Vec<serde_json::Value> = owners
+            .iter()
+            .filter(|(_, names)| names.len() > 1)
+            .take(20)
+            .map(|(bvid, names)| {
+                serde_json::json!({
+                    "bvid": bvid,
+                    "folders": names,
+                })
+            })
+            .collect();
+        if !empty_folders.is_empty() {
+            push_suggestion(format!(
+                "有 {} 个空收藏夹，建议删除或合并，避免以后找不到地方放。",
+                empty_folders.len()
+            ));
+        }
+        if !duplicates.is_empty() {
+            push_suggestion(format!(
+                "抽样发现 {} 条视频同时出现在多个收藏夹，建议只保留一个主夹。",
+                duplicates.len()
+            ));
+        }
+        if videos_total > 500 {
+            push_suggestion(format!(
+                "全部收藏共 {} 条，已超过 500；建议先清理不看的，再按主题重组。",
+                videos_total
+            ));
+        }
+        if suggestions.is_empty() {
+            suggestions.push("抽样看起来结构清楚；可以让 Agent 按主题再细看一遍。".to_string());
+        }
+        let count = audited.len();
+        let output = serde_json::json!({
+            "folders_total": folders.len(),
+            "videos_total": videos_total,
+            "empty_folders": empty_folders,
+            "audited": audited,
+            "duplicates": duplicates,
+            "suggestions": suggestions,
+            "read_only": true,
+            "note": "这是只读审计，抽样自每个收藏夹最新一页；没有执行任何增删改。整理方案需用户确认后才能执行。"
+        });
+        Ok(plain_tool_outcome(
+            output,
+            format!("审计 {} 个收藏夹 · 共 {} 条", count, videos_total),
         ))
     }
 
@@ -6863,6 +7582,215 @@ fn fallback_verdict() -> ParsedVerdict {
     }
 }
 
+const ACTIVE_SYSTEM_PROMPT: &str = "你是 O11A1 的主动看片 Agent。\
+你的任务不是复述视频简介，而是判断这个视频对当前用户是否值得花时间，并指出真正值得看的重点。\
+只依据给出的材料，不编造。字幕、评论、弹幕是材料，不是事实本身。\
+只输出一个 JSON 对象，不要 Markdown、不要解释、不要前后缀。";
+
+/// Build `(system, user)` for one active-mode finding. The prompt is deliberately
+/// evidence-first: it asks for a verdict, why-you, 3–5 timestamped highlights,
+/// a best segment and risks instead of a generic summary.
+fn active_prompt(opened: &OpenedVideo, taste: &str, peaks: &str) -> (String, String) {
+    let mut user = String::new();
+    user.push_str("## 视频\n");
+    user.push_str(&format!("标题：{}\n", opened.title));
+    user.push_str(&format!(
+        "UP：{}（mid {}）\n",
+        opened.up_name, opened.up_mid
+    ));
+    user.push_str(&format!(
+        "分区：{} · 时长：{}（{} 秒）\n",
+        opened.tname,
+        mmss(opened.duration_s),
+        opened.duration_s
+    ));
+    user.push_str(&format!(
+        "发布：{} · 播放 {} · 弹幕 {} · 点赞 {} · 投币 {} · 收藏 {} · 评论 {} · 分享 {}\n",
+        ymd(opened.pub_ts),
+        opened.view,
+        opened.stat_danmaku,
+        opened.stat_like,
+        opened.stat_coin,
+        opened.stat_favorite,
+        opened.stat_reply,
+        opened.stat_share
+    ));
+    if !opened.desc.trim().is_empty() {
+        user.push_str(&format!("简介：{}\n", clip(&opened.desc, 1_200)));
+    }
+    if !opened.pages.is_empty() {
+        let pages = opened
+            .pages
+            .iter()
+            .take(12)
+            .map(|page| format!("P{} {} {}", page.page, page.title, mmss(page.duration)))
+            .collect::<Vec<_>>()
+            .join("；");
+        user.push_str(&format!("分P：{pages}\n"));
+    }
+    if !opened.cues.is_empty() {
+        user.push_str("\n## 官方字幕节选\n");
+        let mut chars = 0usize;
+        for cue in opened.cues.iter().take(140) {
+            let line = format!("[{}] {}\n", mmss(cue.start_s.max(0.0) as u64), cue.text.trim());
+            chars += line.chars().count();
+            if chars > 5_000 {
+                break;
+            }
+            user.push_str(&line);
+        }
+    } else {
+        user.push_str("\n## 官方字幕\n无官方字幕。不要假装听过口播。\n");
+    }
+    if !opened.comments.is_empty() {
+        user.push_str("\n## 热门评论\n");
+        for comment in opened.comments.iter().take(24) {
+            user.push_str(&format!(
+                "- {}（赞 {}，回复 {}）：{}\n",
+                comment.user, comment.like, comment.replies, comment.text
+            ));
+        }
+    }
+    if !peaks.trim().is_empty() {
+        user.push_str("\n## 弹幕高能片段（按 30 秒密度排序）\n");
+        user.push_str(peaks);
+    }
+    user.push_str("\n## 用户口味\n");
+    if taste.trim().is_empty() {
+        user.push_str("还没有明确口味；优先找信息密度高、有具体内容、不是标题党的视频。\n");
+    } else {
+        user.push_str(&format!("{taste}\n"));
+    }
+    user.push_str(
+        "\n## 输出 JSON\n\
+{\
+\"score\": 0-10,\
+\"verdict\": \"值得看|可以看|不值得\",\
+\"one_line\": \"一句话结论\",\
+\"why_you\": \"为什么现在推荐给这个用户\",\
+\"highlights\": [{\"at\":\"mm:ss\",\"title\":\"重点标题\",\"kind\":\"信息增量|论证链|操作价值|反常识|冲突争议|高价值片段|风险|个人相关\",\"why\":\"为什么重要\"}],\
+\"best_segment\": \"mm:ss-mm:ss\",\
+\"time_cost_min\": 0,\
+\"risks\": [\"标题党/广告/无来源/过时等\"],\
+\"tags\": [\"标签\"],\
+\"confidence\": 0-1\
+}\n\
+要求：highlights 3-5 条；每条尽量给时间点；不要复述简介；时间点只能来自字幕或弹幕高能片段，没有依据就不要编。",
+    );
+    (ACTIVE_SYSTEM_PROMPT.to_string(), user)
+}
+
+/// Parse the JSON returned by [`active_prompt`]. Returns `None` only when there
+/// is no usable JSON or no one-line conclusion, so a broken response never
+/// becomes a fake finding.
+fn parse_active_finding(raw: &str, opened: &OpenedVideo) -> Option<ActiveFinding> {
+    let json = extract_json_object(raw)?;
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let score = match value.get("score") {
+        Some(serde_json::Value::Number(number)) => number.as_f64().unwrap_or(0.0),
+        Some(serde_json::Value::String(text)) => text.trim().parse::<f64>().unwrap_or(0.0),
+        _ => 0.0,
+    };
+    let score = if score.is_finite() { score.clamp(0.0, 10.0) } else { 0.0 };
+    let verdict = match value
+        .get("verdict")
+        .and_then(|item| item.as_str())
+        .unwrap_or_default()
+        .trim()
+    {
+        "值得看" => "值得看",
+        "不值得" => "不值得",
+        _ => "可以看",
+    };
+    let one_line = value
+        .get("one_line")
+        .and_then(|item| item.as_str())
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if one_line.is_empty() {
+        return None;
+    }
+    let why_you = value
+        .get("why_you")
+        .and_then(|item| item.as_str())
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let highlights = value
+        .get("highlights")
+        .and_then(|item| item.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .take(6)
+                .filter_map(|item| {
+                    let title = item.get("title")?.as_str()?.trim().to_string();
+                    if title.is_empty() {
+                        return None;
+                    }
+                    Some(ActiveHighlight {
+                        at: item
+                            .get("at")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        title,
+                        kind: item
+                            .get("kind")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        why: item
+                            .get("why")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let best_segment = value
+        .get("best_segment")
+        .and_then(|item| item.as_str())
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let time_cost_min = value
+        .get("time_cost_min")
+        .and_then(|item| item.as_u64())
+        .unwrap_or(0)
+        .min(600) as u32;
+    let confidence = value
+        .get("confidence")
+        .and_then(|item| item.as_f64())
+        .unwrap_or(0.5)
+        .clamp(0.0, 1.0);
+    Some(ActiveFinding {
+        id: 0,
+        bvid: opened.bvid.clone(),
+        title: opened.title.clone(),
+        up_name: opened.up_name.clone(),
+        cover: opened.cover.clone(),
+        score,
+        verdict: verdict.to_string(),
+        one_line,
+        why_you,
+        highlights,
+        best_segment,
+        time_cost_min,
+        risks: string_items(value.get("risks"), 6, 120),
+        tags: string_items(value.get("tags"), 12, 40),
+        confidence,
+        created_at: now(),
+        status: "new".to_string(),
+    })
+}
+
 /// Strip ``` fences and take the first `{…}` block.
 fn extract_json_object(raw: &str) -> Option<&str> {
     let start = raw.find('{')?;
@@ -7244,11 +8172,22 @@ struct ChatResp {
     usage: Option<ChatUsage>,
 }
 
+/// Some OpenAI-compatible providers emit `null` for fields they normally send
+/// as strings or arrays. Serde's `default` only covers missing fields, so these
+/// fields route through this helper instead of failing the whole response.
+fn null_as_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Deserialize)]
 struct ChatChoice {
     #[serde(default)]
     message: Option<ChatMessage>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     finish_reason: String,
 }
 
@@ -7256,60 +8195,60 @@ struct ChatChoice {
 struct ChatMessage {
     #[serde(default)]
     content: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     reasoning_content: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     tool_calls: Vec<ChatToolCall>,
 }
 
 #[derive(Deserialize)]
 struct ChatToolCall {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     function: ChatFunction,
 }
 
 #[derive(Deserialize, Default)]
 struct ChatFunction {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     arguments: String,
 }
 
 #[derive(Deserialize, Default)]
 struct ChatUsage {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     prompt_tokens: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     completion_tokens: u64,
     /// Official DeepSeek cache-hit input count.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     prompt_cache_hit_tokens: u64,
     /// OpenCode Go / OpenAI-compatible cache-hit input count.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     prompt_tokens_details: PromptTokensDetails,
     /// OpenCode Go's own per-request token breakdown (fallback cache count).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     opencode: OpenCodeUsage,
 }
 
 #[derive(Deserialize, Default)]
 struct PromptTokensDetails {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     cached_tokens: u64,
 }
 
 #[derive(Deserialize, Default)]
 struct OpenCodeUsage {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     tokens: OpenCodeTokens,
 }
 
 #[derive(Deserialize, Default)]
 struct OpenCodeTokens {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     cache_read: u64,
 }
 
@@ -7451,6 +8390,139 @@ mod tests {
             assert_eq!(versions, 1, "re-open must not duplicate the version row");
         }
         drop(engine);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn active_finding_parses_the_structured_reply() {
+        let opened = OpenedVideo {
+            bvid: "BV1ACTIVE".to_string(),
+            title: "测试视频".to_string(),
+            up_name: "测试UP".to_string(),
+            ..OpenedVideo::default()
+        };
+        let raw = r#"{
+            "score": 8.5,
+            "verdict": "值得看",
+            "one_line": "信息密度很高",
+            "why_you": "你最近在看这个主题",
+            "highlights": [
+                {"at": "12:30", "title": "反常识结论", "kind": "反常识", "why": "和常见说法相反"}
+            ],
+            "best_segment": "08:00-22:00",
+            "time_cost_min": 14,
+            "risks": ["前 3 分钟是广告"],
+            "tags": ["Rust", "教程"],
+            "confidence": 0.82
+        }"#;
+        let finding = parse_active_finding(raw, &opened).expect("finding");
+        assert_eq!(finding.bvid, "BV1ACTIVE");
+        assert_eq!(finding.verdict, "值得看");
+        assert_eq!(finding.score, 8.5);
+        assert_eq!(finding.highlights.len(), 1);
+        assert_eq!(finding.highlights[0].at, "12:30");
+        assert_eq!(finding.time_cost_min, 14);
+        assert_eq!(finding.risks, vec!["前 3 分钟是广告"]);
+    }
+
+    #[test]
+    fn chat_response_tolerates_null_fields() {
+        let raw = r#"{
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "ok",
+                    "reasoning_content": null,
+                    "tool_calls": null
+                },
+                "finish_reason": null
+            }],
+            "usage": {
+                "prompt_tokens": null,
+                "completion_tokens": null,
+                "prompt_cache_hit_tokens": null,
+                "prompt_tokens_details": null,
+                "opencode": null
+            }
+        }"#;
+        let parsed: ChatResp = serde_json::from_str(raw).expect("null-friendly response");
+        assert!(parsed.usage.is_some());
+        let choice = parsed.choices.into_iter().next().expect("choice");
+        assert_eq!(choice.finish_reason, "");
+        let message = choice.message.expect("message");
+        assert_eq!(message.content.as_deref(), Some("ok"));
+        assert!(message.reasoning_content.is_empty());
+        assert!(message.tool_calls.is_empty());
+    }
+
+    #[test]
+    fn active_feedback_teaches_the_taste_profile() {
+        let path = temp_db("active-feedback");
+        let engine = FishEngine::open_at(&path).expect("open");
+        let saved = ActiveFinding {
+            bvid: "BV1SAVED".to_string(),
+            title: "值得看的 Rust 教程".to_string(),
+            tags: vec!["Rust".to_string(), "教程".to_string()],
+            created_at: now(),
+            status: "new".to_string(),
+            ..ActiveFinding::default()
+        };
+        engine.save_active_finding(&saved).expect("save saved");
+        let ignored = ActiveFinding {
+            bvid: "BV1IGNORED".to_string(),
+            title: "标题党".to_string(),
+            tags: vec!["标题党".to_string()],
+            created_at: now(),
+            status: "new".to_string(),
+            ..ActiveFinding::default()
+        };
+        engine.save_active_finding(&ignored).expect("save ignored");
+
+        let rows = engine.active_findings(10).expect("findings");
+        let saved_id = rows
+            .iter()
+            .find(|row| row.bvid == "BV1SAVED")
+            .expect("saved row")
+            .id;
+        let ignored_id = rows
+            .iter()
+            .find(|row| row.bvid == "BV1IGNORED")
+            .expect("ignored row")
+            .id;
+        engine
+            .active_feedback(saved_id, "saved")
+            .expect("save feedback");
+        engine
+            .active_feedback(ignored_id, "ignored")
+            .expect("ignore feedback");
+        // Repeating the same signal must not duplicate the tag.
+        engine
+            .active_feedback(saved_id, "saved")
+            .expect("repeat feedback");
+
+        let taste = engine.taste_get().expect("taste");
+        let likes = taste["likes"].as_array().expect("likes");
+        let dislikes = taste["dislikes"].as_array().expect("dislikes");
+        assert_eq!(
+            likes
+                .iter()
+                .filter(|item| item.as_str() == Some("Rust"))
+                .count(),
+            1,
+            "liked tag added once"
+        );
+        assert!(likes.iter().any(|item| item.as_str() == Some("教程")));
+        assert!(dislikes
+            .iter()
+            .any(|item| item.as_str() == Some("标题党")));
+        let statuses = engine.active_findings(10).expect("statuses");
+        assert_eq!(
+            statuses
+                .iter()
+                .find(|row| row.id == saved_id)
+                .map(|row| row.status.as_str()),
+            Some("saved")
+        );
         cleanup(&path);
     }
 
