@@ -1016,13 +1016,56 @@ impl Session {
         if resp.code != 0 {
             return Err(fav_error("获取收藏内容失败", resp.code, &resp.message));
         }
-        let (items, has_more) = fav_page_from(resp.data);
+        let total = resp
+            .data
+            .as_ref()
+            .and_then(|data| data.info.as_ref())
+            .map(|info| info.media_count)
+            .unwrap_or(0);
+        let (mut items, mut has_more) = fav_page_from(resp.data);
+        // Bilibili sometimes counts deleted entries but omits their slots from
+        // the list payload (the default folder is the known case). The ids
+        // endpoint still returns them, so on a complete one-page folder rebuild
+        // the page from its ids and keep one placeholder per missing entry.
+        if page == 1 && total > items.len() as i64 && total <= i64::from(FAV_PAGE_SIZE) {
+            if let Ok(ids) = self.fav_ids(media_id).await {
+                if ids.len() as i64 == total {
+                    items = fav_fill_missing(items, &ids);
+                    has_more = false;
+                }
+            }
+        }
         crate::debug_log(&format!(
-            "fav items media={media_id} page={page} n={} has_more={has_more}",
+            "fav items media={media_id} page={page} n={} total={total} has_more={has_more}",
             items.len()
         ));
         fav_page_store(media_id, page, &items, has_more);
         Ok((items, has_more))
+    }
+
+    /// Every `aid` in a folder, in the folder's own (mtime) order. Unlike the
+    /// list endpoint this includes entries whose video is no longer visible.
+    async fn fav_ids(&self, media_id: i64) -> Result<Vec<i64>> {
+        let resp: FavIdsResp = self
+            .client
+            .get(FAV_IDS_URL)
+            .query(&[
+                ("media_id", media_id.to_string()),
+                ("platform", "web".to_string()),
+            ])
+            .send()
+            .await?
+            .json()
+            .await?;
+        if resp.code != 0 {
+            return Err(fav_error("获取收藏视频列表失败", resp.code, &resp.message));
+        }
+        Ok(resp
+            .data
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|entry| (entry.id > 0).then_some(entry.id))
+            .collect())
     }
 }
 
@@ -2653,6 +2696,27 @@ struct FavListData {
 struct FavListInfo {
     #[serde(default)]
     title: String,
+    /// The folder's own count. It can exceed the visible `medias` length when
+    /// Bilibili hides deleted entries instead of returning a `null` slot.
+    #[serde(default)]
+    media_count: i64,
+}
+
+#[derive(Deserialize)]
+struct FavIdsResp {
+    #[serde(default)]
+    code: i64,
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    data: Option<Vec<FavIdEntry>>,
+}
+
+#[derive(Deserialize)]
+struct FavIdEntry {
+    /// The `aid`.
+    #[serde(default)]
+    id: i64,
 }
 
 #[derive(Deserialize)]
@@ -3089,8 +3153,8 @@ mod comment_tests {
 #[cfg(test)]
 mod fav_tests {
     use super::{
-        fav_cache, fav_folders_from, fav_page_from, fav_qa_picks, FavFolder, FavFoldersResp,
-        FavListResp, RelatedResp, FAV_RELATED_MAX,
+        fav_cache, fav_fill_missing, fav_folders_from, fav_page_from, fav_qa_picks, FeedVideo,
+        FavFolder, FavFoldersResp, FavListResp, RelatedResp, FAV_RELATED_MAX,
     };
     use crate::bilibili::feed::related_from;
 
@@ -3246,6 +3310,30 @@ mod fav_tests {
         let (items, has_more) = page(r#"{"code":0,"data":null}"#);
         assert!(items.is_empty());
         assert!(!has_more);
+    }
+
+    /// Bilibili's default folder reports `media_count == 3` but the list omits
+    /// two deleted slots; the ids endpoint still carries all three. The rebuilt
+    /// page keeps the real invalid row and puts placeholders in its gaps.
+    #[test]
+    fn complete_page_fills_hidden_deleted_ids() {
+        let visible = vec![FeedVideo {
+            bvid: "BV1oz4y177Ax".to_string(),
+            aid: 573525808,
+            title: "已失效视频".to_string(),
+            ..FeedVideo::default()
+        }];
+        let ids = [709204485, 573525808, 57013878];
+        let filled = fav_fill_missing(visible, &ids);
+        assert_eq!(filled.len(), 3);
+        assert_eq!(filled[0].aid, 709204485);
+        assert!(filled[0].bvid.is_empty());
+        assert_eq!(filled[0].title, "失效视频");
+        assert_eq!(filled[1].aid, 573525808);
+        assert_eq!(filled[1].bvid, "BV1oz4y177Ax");
+        assert_eq!(filled[2].aid, 57013878);
+        assert!(filled[2].bvid.is_empty());
+        assert_eq!(filled[2].title, "失效视频");
     }
 
     #[test]
@@ -4943,6 +5031,33 @@ fn fav_page_from(data: Option<FavListData>) -> (Vec<FeedVideo>, bool) {
         })
         .collect();
     (items, has_more)
+}
+
+/// Fill a complete one-page folder from its id list: visible videos keep their
+/// metadata, ids the list endpoint omitted become 失效视频 placeholders in the
+/// folder's own order.
+fn fav_fill_missing(items: Vec<FeedVideo>, ids: &[i64]) -> Vec<FeedVideo> {
+    let mut visible: std::collections::HashMap<i64, FeedVideo> = items
+        .into_iter()
+        .filter(|item| item.aid > 0)
+        .map(|item| (item.aid as i64, item))
+        .collect();
+    ids.iter()
+        .map(|id| {
+            visible.remove(id).unwrap_or(FeedVideo {
+                bvid: String::new(),
+                cid: 0,
+                aid: (*id).max(0) as u64,
+                title: "失效视频".to_string(),
+                pic: String::new(),
+                owner: String::new(),
+                owner_mid: 0,
+                view: 0,
+                duration: 0,
+                pub_ts: 0,
+            })
+        })
+        .collect()
 }
 
 /// `<label>（code=<code>）` with the API message appended when there is one.

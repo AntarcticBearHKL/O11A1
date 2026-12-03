@@ -1411,7 +1411,20 @@ input[type='number'] { font-variant-numeric: tabular-nums; }
   font-weight: 500;
   letter-spacing: 0.08em;
 }
-.video-card.invalid .body { opacity: 0.72; }
+.video-card.invalid .body { opacity: 1; }
+/* The placeholder title is the card's heading, not a caption: keep it larger
+   and bolder than the 视频已失效 line, the reverse of the normal card where the
+   author line carries the weight. */
+.video-card.invalid .video-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+.video-card.invalid .video-author {
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 500;
+}
 
 /* Every cover walks 480px thumbnail → original → retry → this neutral card, so
    a failed CDN request never leaves an empty hole in the feed. */

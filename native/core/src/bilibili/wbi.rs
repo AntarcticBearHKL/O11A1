@@ -110,6 +110,9 @@ pub(super) const FAV_DEAL_URL: &str = "https://api.bilibili.com/x/v3/fav/resourc
 
 pub(super) const FAV_LIST_URL: &str = "https://api.bilibili.com/x/v3/fav/resource/list";
 
+/// Every `aid` in a folder, including entries the list endpoint hides.
+pub(super) const FAV_IDS_URL: &str = "https://api.bilibili.com/x/v3/fav/resource/ids";
+
 /// 收藏推荐: one video's related list (`data[]`, archive-shaped entries).
 pub(super) const RELATED_URL: &str = "https://api.bilibili.com/x/web-interface/archive/related";
 
