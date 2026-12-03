@@ -47,13 +47,13 @@ use base64::Engine as _;
 use md5::{Digest, Md5};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::bilibili::Session;
+use crate::bilibili::{FavFolderState, Session};
 use crate::fishwatch::agent::{AgentImageView, AgentReplyView, AgentStepView, AgentView};
 use crate::fishwatch::agent_tools::{self, Candidate, OpenedVideo};
 use crate::fishwatch::evidence::{Evidence, StepRecord};
@@ -431,6 +431,187 @@ struct ActiveUsage {
     tokens_cached: u64,
     cost_cny: f64,
 }
+
+/// The membership delta for one video. `added` / `removed` carry the folder
+/// names so the tool result is readable without another lookup.
+#[derive(Clone, Debug, Default)]
+struct FavoriteChange {
+    added: Vec<FavFolderState>,
+    removed: Vec<FavFolderState>,
+}
+
+fn favorite_folders(session: &Session) -> Result<Vec<FavFolderState>> {
+    runtime().block_on(session.fav_folders_all(0))
+}
+
+fn favorite_folder_json(folder: &FavFolderState) -> serde_json::Value {
+    serde_json::json!({
+        "folder_id": folder.id,
+        "name": folder.name,
+        "count": folder.count,
+        "is_default": folder.is_default(),
+    })
+}
+
+/// Resolve one folder selector: a numeric media_id, a numeric string, or the
+/// exact (case-insensitive) folder name. Ambiguous names are rejected instead
+/// of silently picking the first folder.
+fn resolve_favorite_folder(
+    folders: &[FavFolderState],
+    selector: &serde_json::Value,
+) -> Result<FavFolderState> {
+    let text = selector
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let numeric = selector
+        .as_i64()
+        .or_else(|| text.and_then(|value| value.parse::<i64>().ok()))
+        .filter(|id| *id > 0);
+    if let Some(id) = numeric {
+        if let Some(folder) = folders.iter().find(|folder| folder.id == id) {
+            return Ok(folder.clone());
+        }
+    }
+    let Some(name) = text else {
+        bail!("收藏夹必须是 folder_id 或名称");
+    };
+    let matches: Vec<_> = folders
+        .iter()
+        .filter(|folder| folder.name.trim().eq_ignore_ascii_case(name))
+        .cloned()
+        .collect();
+    match matches.len() {
+        1 => Ok(matches[0].clone()),
+        0 => {
+            let available = folders
+                .iter()
+                .take(12)
+                .map(|folder| format!("{}（{}）", folder.name, folder.id))
+                .collect::<Vec<_>>()
+                .join("、");
+            bail!("找不到收藏夹「{name}」；现有：{available}")
+        }
+        _ => bail!("收藏夹名称「{name}」不唯一，请改用 folder_id"),
+    }
+}
+
+/// Resolve an array of selectors (a single selector is accepted too) and
+/// dedupe by media_id. Missing selectors use the default folder only when
+/// `default_when_missing` is set.
+fn favorite_targets(
+    folders: &[FavFolderState],
+    value: Option<&serde_json::Value>,
+    default_when_missing: bool,
+) -> Result<Vec<FavFolderState>> {
+    let Some(value) = value else {
+        if !default_when_missing {
+            return Ok(Vec::new());
+        }
+        let fallback = folders
+            .iter()
+            .find(|folder| folder.is_default())
+            .or_else(|| folders.first())
+            .cloned()
+            .ok_or_else(|| anyhow!("账号没有可用的收藏夹"))?;
+        return Ok(vec![fallback]);
+    };
+    let mut selected = Vec::new();
+    let mut seen = HashSet::new();
+    let items: Vec<&serde_json::Value> = match value {
+        serde_json::Value::Array(items) => items.iter().collect(),
+        other => vec![other],
+    };
+    for item in items {
+        let folder = resolve_favorite_folder(folders, item)?;
+        if seen.insert(folder.id) {
+            selected.push(folder);
+        }
+    }
+    Ok(selected)
+}
+
+fn favorite_aid(session: &Session, state: &AgentRunState, bvid: &str) -> Result<i64> {
+    if let Some(opened) = state.opened.as_ref() {
+        if opened.bvid == bvid {
+            return Ok(opened.aid);
+        }
+    }
+    Ok(runtime().block_on(session.fish_meta(bvid))?.aid)
+}
+
+/// Apply one exact/add/remove membership change. `set` is a true overwrite:
+/// the target folders become the video's complete favourite membership.
+fn apply_favorite_change(
+    session: &Session,
+    aid: i64,
+    target: &[FavFolderState],
+    mode: &str,
+) -> Result<FavoriteChange> {
+    if aid <= 0 {
+        bail!("收藏需要有效的 aid");
+    }
+    let current_states = runtime().block_on(session.fav_folders_all(aid))?;
+    let current: Vec<FavFolderState> = current_states
+        .iter()
+        .filter(|folder| folder.member == Some(true))
+        .cloned()
+        .collect();
+    // If the picker did not report membership for every folder, confirm the
+    // total from fav_state before deleting anything. A mismatch means we could
+    // leave an unknown folder behind, so the overwrite is refused.
+    if current_states.iter().any(|folder| folder.member.is_none()) {
+        let (_, count) = runtime().block_on(session.fav_state(aid))?;
+        if count.max(0) as usize != current.len() {
+            bail!("无法确认该视频当前所在的收藏夹，未做覆盖修改；请稍后重试");
+        }
+    }
+    let current_ids: HashSet<i64> = current.iter().map(|folder| folder.id).collect();
+    let target_ids: HashSet<i64> = target.iter().map(|folder| folder.id).collect();
+    let (added, removed) = match mode {
+        "add" => (
+            target
+                .iter()
+                .filter(|folder| !current_ids.contains(&folder.id))
+                .cloned()
+                .collect::<Vec<_>>(),
+            Vec::new(),
+        ),
+        "remove" => {
+            let removed = if target.is_empty() {
+                current.clone()
+            } else {
+                current
+                    .iter()
+                    .filter(|folder| target_ids.contains(&folder.id))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
+            (Vec::new(), removed)
+        }
+        "set" => (
+            target
+                .iter()
+                .filter(|folder| !current_ids.contains(&folder.id))
+                .cloned()
+                .collect::<Vec<_>>(),
+            current
+                .iter()
+                .filter(|folder| !target_ids.contains(&folder.id))
+                .cloned()
+                .collect::<Vec<_>>(),
+        ),
+        other => bail!("不支持的收藏操作：{other}"),
+    };
+    let add_ids: Vec<i64> = added.iter().map(|folder| folder.id).collect();
+    let del_ids: Vec<i64> = removed.iter().map(|folder| folder.id).collect();
+    if !add_ids.is_empty() || !del_ids.is_empty() {
+        runtime().block_on(session.fav_deal(aid, &add_ids, &del_ids))?;
+    }
+    Ok(FavoriteChange { added, removed })
+}
+
+
 
 /// One live step row (metadata / subtitle / outline / comments / ASR / frames).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -4582,6 +4763,9 @@ impl FishEngine {
             "video_peaks" => self.tool_video_peaks(session, state, &args),
             "history" => self.tool_history(session, &args),
             "favorites" => self.tool_favorites(session, &args),
+            "favorites_manage" => self.tool_favorites_manage(session, &args),
+            "favorites_assign" => self.tool_favorites_assign(session, state, &args),
+            "favorite" => self.tool_favorite(session, state, &args),
             "favorites_audit" => self.tool_favorites_audit(session, &args),
             "dynamic" => self.tool_dynamic(session, &args),
             "messages" => self.tool_messages(session),
@@ -5979,12 +6163,11 @@ impl FishEngine {
                 .into_iter()
                 .take(limit)
                 .map(|folder| {
-                    let is_default = folder.name.trim() == "默认收藏夹";
                     serde_json::json!({
                         "folder_id": folder.id,
                         "name": folder.name,
                         "count": folder.count,
-                        "is_default": is_default,
+                        "is_default": folder.is_default(),
                     })
                 })
                 .collect();
@@ -6000,6 +6183,295 @@ impl FishEngine {
         Ok(plain_tool_outcome(
             output,
             format!("{} · {} 条", label, count),
+        ))
+    }
+
+    /// Add / remove / overwrite one video's favourite membership. This is
+    /// deliberately separate from `collect`, which now only does like / coin.
+    fn tool_favorite(
+        &self,
+        session: &Arc<Session>,
+        state: &mut AgentRunState,
+        args: &serde_json::Value,
+    ) -> Result<AgentToolOutcome> {
+        let action = args
+            .get("action")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase();
+        if !matches!(action.as_str(), "add" | "remove" | "set") {
+            bail!("favorite 需要 action=add / remove / set");
+        }
+        let mut bvid = args
+            .get("bvid")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if bvid.is_empty() {
+            if let Some(opened) = state.opened.as_ref() {
+                bvid = opened.bvid.clone();
+            }
+        }
+        if bvid.is_empty() {
+            bail!("favorite 需要 bvid 或当前打开的视频");
+        }
+        let folders = favorite_folders(session)?;
+        let folders_arg = args.get("folders");
+        if action == "set" && folders_arg.is_none() {
+            bail!("set 需要 folders；取消全部收藏请传空数组");
+        }
+        let target = favorite_targets(&folders, folders_arg, action == "add")?;
+        if action == "add" && target.is_empty() {
+            bail!("add 需要至少一个收藏夹");
+        }
+        let aid = favorite_aid(session, state, &bvid)?;
+        let change = apply_favorite_change(session, aid, &target, &action)?;
+        let added_names = change
+            .added
+            .iter()
+            .map(|folder| folder.name.clone())
+            .collect::<Vec<_>>()
+            .join("、");
+        let removed_names = change
+            .removed
+            .iter()
+            .map(|folder| folder.name.clone())
+            .collect::<Vec<_>>()
+            .join("、");
+        let summary = match action.as_str() {
+            "add" if !added_names.is_empty() => format!("已收藏到 {added_names}"),
+            "add" => "已经在目标收藏夹里".to_string(),
+            "remove" if !removed_names.is_empty() => format!("已从 {removed_names} 移除"),
+            "remove" => "没有需要移除的收藏夹".to_string(),
+            "set" => format!(
+                "收藏已覆盖{}",
+                if added_names.is_empty() && removed_names.is_empty() {
+                    "，没有变化".to_string()
+                } else {
+                    format!(
+                        "：+{} / -{}",
+                        if added_names.is_empty() { "无".to_string() } else { added_names },
+                        if removed_names.is_empty() { "无".to_string() } else { removed_names }
+                    )
+                }
+            ),
+            _ => "收藏已更新".to_string(),
+        };
+        Ok(plain_tool_outcome(
+            serde_json::json!({
+                "action": action,
+                "bvid": bvid,
+                "aid": aid,
+                "folders": target.iter().map(favorite_folder_json).collect::<Vec<_>>(),
+                "added": change.added.iter().map(favorite_folder_json).collect::<Vec<_>>(),
+                "removed": change.removed.iter().map(favorite_folder_json).collect::<Vec<_>>(),
+            }),
+            summary,
+        ))
+    }
+
+    /// Create, rename or delete an empty favourite folder. The default folder
+    /// is protected from deletion; an empty folder is verified from the live
+    /// resource list, not just from the folder's cached media_count.
+    fn tool_favorites_manage(
+        &self,
+        session: &Arc<Session>,
+        args: &serde_json::Value,
+    ) -> Result<AgentToolOutcome> {
+        let action = args
+            .get("action")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase();
+        if !matches!(action.as_str(), "create" | "rename" | "delete_empty") {
+            bail!("favorites_manage 需要 action=create / rename / delete_empty");
+        }
+        let folders = favorite_folders(session)?;
+        let title = || -> Result<String> {
+            let title = args
+                .get("title")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            if title.is_empty() {
+                bail!("需要收藏夹名称 title");
+            }
+            if title.chars().count() > 40 {
+                bail!("收藏夹名称最多 40 个字");
+            }
+            Ok(title)
+        };
+        match action.as_str() {
+            "create" => {
+                let title = title()?;
+                if let Some(existing) = folders
+                    .iter()
+                    .find(|folder| folder.name.trim().eq_ignore_ascii_case(&title))
+                {
+                    bail!("已经有同名收藏夹「{}」（{}）", existing.name, existing.id);
+                }
+                let privacy = args
+                    .get("privacy")
+                    .and_then(|value| value.as_i64())
+                    .unwrap_or(0)
+                    .clamp(0, 1);
+                let id = runtime().block_on(session.fav_create(&title, privacy))?;
+                Ok(plain_tool_outcome(
+                    serde_json::json!({
+                        "action": "create",
+                        "folder_id": id,
+                        "name": title,
+                        "privacy": privacy,
+                        "count": 0,
+                    }),
+                    format!("已新建收藏夹「{title}」（{id}）"),
+                ))
+            }
+            "rename" => {
+                let new_title = title()?;
+                let selector = args
+                    .get("folder_id")
+                    .or_else(|| args.get("folder"))
+                    .ok_or_else(|| anyhow!("rename 需要 folder_id 或 folder（当前名称）"))?;
+                let folder = resolve_favorite_folder(&folders, selector)?;
+                if let Some(existing) = folders.iter().find(|item| {
+                    item.id != folder.id && item.name.trim().eq_ignore_ascii_case(&new_title)
+                }) {
+                    bail!("已经有同名收藏夹「{}」（{}）", existing.name, existing.id);
+                }
+                if folder.name.trim() == new_title {
+                    bail!("新名称和当前名称相同");
+                }
+                runtime().block_on(session.fav_folder_rename(folder.id, &new_title))?;
+                Ok(plain_tool_outcome(
+                    serde_json::json!({
+                        "action": "rename",
+                        "folder_id": folder.id,
+                        "old_name": folder.name,
+                        "name": new_title,
+                    }),
+                    format!("已将「{}」改名为「{new_title}」", folder.name),
+                ))
+            }
+            "delete_empty" => {
+                let selector = args
+                    .get("folder_id")
+                    .or_else(|| args.get("folder"))
+                    .ok_or_else(|| anyhow!("delete_empty 需要 folder_id 或 folder（名称）"))?;
+                let folder = resolve_favorite_folder(&folders, selector)?;
+                if folder.is_default() {
+                    bail!("默认收藏夹不能删除");
+                }
+                if folder.count > 0 {
+                    bail!(
+                        "「{}」还有 {} 条视频，不是空收藏夹；先移动或取消收藏后再删",
+                        folder.name,
+                        folder.count
+                    );
+                }
+                let (rows, _) = runtime().block_on(session.fav_items(folder.id, 1))?;
+                if !rows.is_empty() {
+                    bail!(
+                        "「{}」实际还有 {} 条视频，拒绝删除；请刷新后先清空",
+                        folder.name,
+                        rows.len()
+                    );
+                }
+                runtime().block_on(session.fav_folder_delete(folder.id))?;
+                Ok(plain_tool_outcome(
+                    serde_json::json!({
+                        "action": "delete_empty",
+                        "folder_id": folder.id,
+                        "name": folder.name,
+                        "verified_empty": true,
+                    }),
+                    format!("已删除空收藏夹「{}」", folder.name),
+                ))
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    /// Batch overwrite: `assignments` maps each bvid to its complete target
+    /// favourite folders. Videos not named in the dictionary are untouched.
+    fn tool_favorites_assign(
+        &self,
+        session: &Arc<Session>,
+        state: &mut AgentRunState,
+        args: &serde_json::Value,
+    ) -> Result<AgentToolOutcome> {
+        let assignments = args
+            .get("assignments")
+            .and_then(|value| value.as_object())
+            .ok_or_else(|| anyhow!("favorites_assign 需要 assignments 字典"))?;
+        if assignments.is_empty() {
+            bail!("assignments 不能为空");
+        }
+        if assignments.len() > 30 {
+            bail!("一次最多覆盖 30 个视频，请分批调用");
+        }
+        let folders = favorite_folders(session)?;
+        // Resolve every folder selector and every bvid before writing, so an
+        // invalid entry cannot leave a half-applied batch behind.
+        let mut prepared = Vec::new();
+        for (bvid, value) in assignments {
+            let bvid = bvid.trim().to_string();
+            if bvid.is_empty() {
+                bail!("assignments 里有空 bvid");
+            }
+            let target = favorite_targets(&folders, Some(value), false)?;
+            let aid = favorite_aid(session, state, &bvid)?;
+            prepared.push((bvid, aid, target));
+        }
+        let total = prepared.len();
+        let mut updated = Vec::new();
+        let mut errors = Vec::new();
+        let mut changed = 0usize;
+        for (bvid, aid, target) in prepared {
+            match apply_favorite_change(session, aid, &target, "set") {
+                Ok(change) => {
+                    if !change.added.is_empty() || !change.removed.is_empty() {
+                        changed += 1;
+                    }
+                    updated.push(serde_json::json!({
+                        "bvid": bvid,
+                        "aid": aid,
+                        "added": change.added.iter().map(favorite_folder_json).collect::<Vec<_>>(),
+                        "removed": change.removed.iter().map(favorite_folder_json).collect::<Vec<_>>(),
+                        "final": target.iter().map(favorite_folder_json).collect::<Vec<_>>(),
+                    }));
+                }
+                Err(error) => {
+                    errors.push(serde_json::json!({
+                        "bvid": bvid,
+                        "error": clip(&format!("{error:#}"), 300),
+                    }));
+                }
+            }
+        }
+        Ok(plain_tool_outcome(
+            serde_json::json!({
+                "mode": "overwrite",
+                "videos": total,
+                "changed": changed,
+                "unchanged": total.saturating_sub(changed + errors.len()),
+                "updated": updated,
+                "errors": errors,
+            }),
+            format!(
+                "覆盖 {} 个视频 · {} 个已更新{}",
+                total,
+                changed,
+                if errors.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {} 个失败", errors.len())
+                }
+            ),
         ))
     }
 
@@ -6034,13 +6506,13 @@ impl FishEngine {
                 serde_json::json!({
                     "folder_id": folder.id,
                     "name": folder.name,
-                    "is_default": folder.name.trim() == "默认收藏夹",
+                    "is_default": folder.is_default(),
                 })
             })
             .collect();
         let empty_removable = folders
             .iter()
-            .filter(|folder| folder.count == 0 && folder.name.trim() != "默认收藏夹")
+            .filter(|folder| folder.count == 0 && !folder.is_default())
             .count();
         let mut selected: Vec<_> = folders
             .iter()
@@ -6130,7 +6602,7 @@ impl FishEngine {
                 "folder_id": folder.id,
                 "name": folder.name,
                 "count": folder.count,
-                "is_default": folder.name.trim() == "默认收藏夹",
+                "is_default": folder.is_default(),
                 "sampled": rows.len(),
                 "avg_duration_s": avg_duration,
                 "long_samples": long_samples,
@@ -6303,11 +6775,8 @@ impl FishEngine {
         if action.is_empty() {
             bail!("collect 需要 action");
         }
-        if !matches!(
-            action.as_str(),
-            "like" | "unlike" | "coin" | "favorite" | "unfavorite"
-        ) {
-            bail!("collect 不支持 action={action}");
+        if !matches!(action.as_str(), "like" | "unlike" | "coin") {
+            bail!("collect 只支持 like / unlike / coin；收藏请用 favorite 或 favorites_assign");
         }
         let mut bvid = args
             .get("bvid")
@@ -6320,17 +6789,9 @@ impl FishEngine {
                 bvid = opened.bvid.clone();
             }
         }
-        let mut folder_id = args
-            .get("folder_id")
-            .and_then(|value| value.as_i64())
-            .unwrap_or(0);
         if bvid.is_empty() {
             bail!("{action} 需要 bvid 或当前打开的视频");
         }
-        let aid = match state.opened.as_ref() {
-            Some(opened) if opened.bvid == bvid => opened.aid,
-            _ => runtime().block_on(session.fish_meta(&bvid))?.aid,
-        };
         match action.as_str() {
             "like" | "unlike" => {
                 runtime().block_on(session.like(&bvid, action == "like"))?;
@@ -6347,38 +6808,18 @@ impl FishEngine {
                     .unwrap_or(false);
                 runtime().block_on(session.add_coin(&bvid, multiply, select_like))?;
             }
-            "favorite" | "unfavorite" => {
-                if aid <= 0 {
-                    bail!("收藏需要有效的 aid");
-                }
-                if folder_id <= 0 {
-                    folder_id = runtime()
-                        .block_on(session.fav_folders())?
-                        .into_iter()
-                        .next()
-                        .map(|folder| folder.id)
-                        .ok_or_else(|| anyhow!("没有可用的收藏夹"))?;
-                }
-                let add: &[i64] = if action == "favorite" { &[folder_id] } else { &[] };
-                let del: &[i64] = if action == "favorite" { &[] } else { &[folder_id] };
-                runtime().block_on(session.fav_deal(aid, add, del))?;
-            }
             _ => unreachable!(),
         }
         let summary = format!("已{}", match action.as_str() {
             "like" => "点赞",
             "unlike" => "取消点赞",
             "coin" => "投币",
-            "favorite" => "收藏",
-            "unfavorite" => "取消收藏",
             _ => "完成",
         });
         let output = serde_json::json!({
             "accepted": true,
             "action": action,
             "bvid": bvid,
-            "aid": aid,
-            "folder_id": folder_id,
         });
         Ok(plain_tool_outcome(output, summary))
     }
@@ -9037,6 +9478,51 @@ mod tests {
         assert_eq!(message.content.as_deref(), Some("ok"));
         assert!(message.reasoning_content.is_empty());
         assert!(message.tool_calls.is_empty());
+    }
+
+    fn fav_folder(id: i64, name: &str, count: u32, attr: i64) -> FavFolderState {
+        FavFolderState {
+            id,
+            name: name.to_string(),
+            count,
+            attr,
+            member: None,
+        }
+    }
+
+    #[test]
+    fn favorite_targets_resolve_ids_names_and_remove_duplicates() {
+        let folders = vec![
+            fav_folder(153937615, "默认收藏夹", 131, 0),
+            fav_folder(4875280315, "宣传", 2, 22),
+            fav_folder(3631060615, "Blender", 1, 22),
+        ];
+        let targets = favorite_targets(
+            &folders,
+            Some(&serde_json::json!(["默认收藏夹", 153937615, "宣传"])),
+            false,
+        )
+        .expect("resolve");
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[0].id, 153937615);
+        assert_eq!(targets[1].id, 4875280315);
+        assert!(targets[0].is_default());
+    }
+
+    #[test]
+    fn favorite_targets_use_default_only_when_asked() {
+        let folders = vec![
+            fav_folder(1, "默认收藏夹", 10, 0),
+            fav_folder(2, "学习", 4, 22),
+        ];
+        let missing = favorite_targets(&folders, None, true).expect("default");
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].id, 1);
+        assert!(favorite_targets(&folders, None, false).expect("none").is_empty());
+        let empty = favorite_targets(&folders, Some(&serde_json::json!([])), false).expect("empty");
+        assert!(empty.is_empty());
+        let named = favorite_targets(&folders, Some(&serde_json::json!("学习")), false).expect("name");
+        assert_eq!(named[0].id, 2);
     }
 
     #[test]

@@ -125,6 +125,24 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
             timeout_s: 60,
         },
         AgentToolSpec {
+            name: "favorites_manage",
+            label: "收藏夹管理",
+            description: "新建、改名、删除空收藏夹；删除前验证实际为空，默认收藏夹不可删。",
+            timeout_s: 90,
+        },
+        AgentToolSpec {
+            name: "favorite",
+            label: "收藏",
+            description: "对单个视频添加、移除或覆盖收藏夹；与点赞 / 投币分开。",
+            timeout_s: 60,
+        },
+        AgentToolSpec {
+            name: "favorites_assign",
+            label: "批量收藏",
+            description: "按 bvid → 收藏夹列表的字典，覆盖设置多个视频的收藏关系。",
+            timeout_s: 300,
+        },
+        AgentToolSpec {
             name: "favorites_audit",
             label: "收藏夹审计",
             description: "只读审计全部收藏夹：数量、抽样内容、重复、空夹和整理建议。",
@@ -182,6 +200,9 @@ pub fn tool_label(name: &str) -> &'static str {
         "video_peaks" => "高能时刻",
         "history" => "历史",
         "favorites" => "收藏夹",
+        "favorites_manage" => "收藏夹管理",
+        "favorite" => "收藏",
+        "favorites_assign" => "批量收藏",
         "favorites_audit" => "收藏夹审计",
         "dynamic" => "动态",
         "messages" => "消息",
@@ -580,6 +601,65 @@ fn extra_chat_tools() -> serde_json::Value {
         {
             "type": "function",
             "function": {
+                "name": "favorites_manage",
+                "description": "管理收藏夹：create 新建、rename 改名、delete_empty 删除空收藏夹。删除前会重新验证夹子实际为空；默认收藏夹不能删除。只有用户明确要求时才调用。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": { "type": "string", "enum": ["create", "rename", "delete_empty"] },
+                        "title": { "type": "string", "description": "新建或改名后的名称，最多 40 个字。" },
+                        "folder_id": { "type": "integer", "description": "要改名或删除的收藏夹 id。" },
+                        "folder": { "type": "string", "description": "要改名或删除的收藏夹当前名称；folder_id 和 folder 至少给一个。" },
+                        "privacy": { "type": "integer", "enum": [0, 1], "description": "新建时的可见性：0 公开，1 私密，默认 0。" }
+                    },
+                    "required": ["action"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "favorite",
+                "description": "对单个视频设置收藏：add 添加、remove 移除、set 覆盖为指定收藏夹。folders 可传收藏夹 id 或名称；add 省略时用默认收藏夹；remove 省略时取消全部收藏；set 必须给 folders（空数组表示取消全部）。只有用户明确要求时才调用。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": { "type": "string", "enum": ["add", "remove", "set"] },
+                        "bvid": { "type": "string", "description": "省略时用当前打开的视频。" },
+                        "folders": {
+                            "type": "array",
+                            "items": { "anyOf": [{ "type": "integer" }, { "type": "string" }] },
+                            "description": "收藏夹 id 或名称。"
+                        }
+                    },
+                    "required": ["action"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "favorites_assign",
+                "description": "按字典批量覆盖视频收藏关系：assignments 的每个 key 是 bvid，value 是该视频最终所属的收藏夹数组。只改字典里出现的视频，未出现的视频不动；空数组表示取消该视频的全部收藏。一次最多 30 个视频。只有用户明确要求时才调用。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "assignments": {
+                            "type": "object",
+                            "description": "bvid → 收藏夹数组（id 或名称）。",
+                            "additionalProperties": {
+                                "type": "array",
+                                "items": { "anyOf": [{ "type": "integer" }, { "type": "string" }] }
+                            }
+                        }
+                    },
+                    "required": ["assignments"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "favorites_audit",
                 "description": "只读审计全部收藏夹，返回每个夹子的数量、抽样视频、重复视频、空夹和整理建议。整理收藏夹前先调用它，不要凭印象猜测。",
                 "parameters": {
@@ -637,13 +717,12 @@ fn extra_chat_tools() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "collect",
-                "description": "对视频执行明确要求的互动：点赞/取消点赞、投币、收藏/取消收藏。只有用户明确要求时才调用，不要主动做。",
+                "description": "对视频执行明确要求的互动：点赞/取消点赞、投币。收藏已经拆到 favorite / favorites_assign。只有用户明确要求时才调用，不要主动做。",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "action": { "type": "string", "enum": ["like", "unlike", "coin", "favorite", "unfavorite"] },
+                        "action": { "type": "string", "enum": ["like", "unlike", "coin"] },
                         "bvid": { "type": "string", "description": "省略时用当前打开的视频。" },
-                        "folder_id": { "type": "integer", "description": "收藏夹 id；省略时用默认收藏夹。" },
                         "multiply": { "type": "integer", "minimum": 1, "maximum": 2, "description": "投币数，默认 1。" },
                         "select_like": { "type": "boolean", "description": "投币时同时点赞，默认 false。" }
                     },
@@ -678,9 +757,10 @@ pub const CHAT_SYSTEM_PROMPT: &str = "你是 O11A1 的 Bilibili Agent，和用�
 规则：\n\
 - 只依据实际获取到的材料回答，不编造数据、剧情或评论。\n\
 - 给出 BVID、UP 名、时间点或链接，让用户能核对。\n\
-- 只有用户明确要求点赞、投币、收藏或关注时，才执行对应操作，不要替用户做决定。\n\
+- 只有用户明确要求点赞、投币、收藏、改收藏夹或关注时，才执行对应操作，不要替用户做决定。\n\
 - 用户要求评分时，按评分卡给出分数、看 / 不看、一句话结论和依据。\n\
-- 整理收藏夹时先用 favorites_audit 做只读审计，再给结构方案和逐条 diff 预览；当前不能移动、重命名或删除收藏夹，不要声称已经执行，写操作只给方案。\n\
+- 收藏夹操作：先 favorites_audit 做只读审计；新建 / 改名 / 删除空夹用 favorites_manage；单个视频收藏用 favorite；按字典批量覆盖用 favorites_assign。默认收藏夹不能删除；非空夹先移动视频，删除前必须验证为空。\n\
+- 用户给出 bvid → 收藏夹字典时，用 favorites_assign 原样覆盖；不要改动字典之外的视频，也不要顺手取消或新增未要求的收藏。\n\
 - 回答简短、直接，像聊天；需要展开时再用列表。";
 
 /// The stable system prompt. The owner's instruction is appended by `fish.rs`,
@@ -1143,6 +1223,9 @@ mod tests {
             "video_peaks",
             "history",
             "favorites",
+            "favorites_manage",
+            "favorite",
+            "favorites_assign",
             "favorites_audit",
             "dynamic",
             "messages",
@@ -1157,10 +1240,13 @@ mod tests {
             assert!(!chat.iter().any(|item| item == removed), "chat schema kept {removed}");
         }
         assert!(watch.iter().any(|item| item == "rate_video"), "watch schema lost rate_video");
-        assert_eq!(chat.len(), 22);
+        assert_eq!(chat.len(), 25);
         assert_eq!(tool_label("video_peaks"), "高能时刻");
         assert_eq!(tool_label("history"), "历史");
         assert_eq!(tool_label("favorites"), "收藏夹");
+        assert_eq!(tool_label("favorites_manage"), "收藏夹管理");
+        assert_eq!(tool_label("favorite"), "收藏");
+        assert_eq!(tool_label("favorites_assign"), "批量收藏");
         assert_eq!(tool_label("favorites_audit"), "收藏夹审计");
         assert_eq!(tool_label("dynamic"), "动态");
         assert_eq!(tool_label("messages"), "消息");

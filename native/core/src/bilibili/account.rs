@@ -882,8 +882,11 @@ impl Session {
             bail!("收藏夹 ID 无效");
         }
         let csrf = self.csrf_cookie()?;
+        // The delete endpoint takes `media_ids` (plural), unlike rename which
+        // takes `media_id`. Sending `media_id` returns `-400 请求错误` even
+        // when the folder is empty.
         let body = format!(
-            "media_id={media_id}&platform=web&csrf={}",
+            "media_ids={media_id}&csrf={}",
             encode_component(&csrf),
         );
         let (code, message) = self
@@ -1122,6 +1125,7 @@ impl Session {
         let title = data.info.map(|info| info.title).unwrap_or_default();
         let items = data
             .medias
+            .unwrap_or_default()
             .into_iter()
             .flatten()
             .map(|media| FavVideo {
@@ -2556,6 +2560,9 @@ struct FavFolderItem {
     title: String,
     #[serde(default)]
     media_count: u32,
+    /// `0` is the built-in default folder, `22` a normal user folder.
+    #[serde(default)]
+    attr: i64,
     /// Only present when the request carried `rid`: 1 = that video is in this
     /// folder, 0 = it is not. Missing (`None`) means the payload did not say,
     /// which the picker shows as 未确认.
@@ -2609,9 +2616,10 @@ struct FavListResp {
 struct FavListData {
     #[serde(default)]
     info: Option<FavListInfo>,
-    /// Deleted or otherwise broken entries come back as `null`.
+    /// Deleted or otherwise broken entries come back as `null`; an empty
+    /// folder returns the whole list as `null` too.
     #[serde(default)]
-    medias: Vec<Option<FavMedia>>,
+    medias: Option<Vec<Option<FavMedia>>>,
     #[serde(default)]
     has_more: bool,
 }
@@ -3069,13 +3077,13 @@ mod fav_tests {
                 { "id": 0, "fid": 0, "mid": 1675575430, "attr": 0,
                   "title": "默认收藏夹", "media_count": 9, "fav_state": 0 },
                 { "id": 3917874230, "fid": 39178742, "mid": 1675575430,
-                  "title": "练习", "media_count": 43 },
+                  "attr": 22, "title": "练习", "media_count": 43 },
                 { "id": 4093664630, "fid": 40936646, "mid": 1675575430,
-                  "title": "服装", "media_count": 1 },
+                  "attr": 22, "title": "服装", "media_count": 1 },
                 { "id": 4000000000, "fid": 40000000, "mid": 1675575430,
-                  "title": "空的", "media_count": 0 },
+                  "attr": 22, "title": "空的", "media_count": 0 },
                 { "id": 4000000001, "fid": 40000001, "mid": 1675575430,
-                  "name": "别名夹", "media_count": 2 }
+                  "attr": 22, "name": "别名夹", "media_count": 2 }
             ],
             "season": null
         }
@@ -3156,16 +3164,19 @@ mod fav_tests {
                     id: 3917874230,
                     name: "练习".to_string(),
                     count: 43,
+                    attr: 22,
                 },
                 FavFolder {
                     id: 4093664630,
                     name: "服装".to_string(),
                     count: 1,
+                    attr: 22,
                 },
                 FavFolder {
                     id: 4000000001,
                     name: "别名夹".to_string(),
                     count: 2,
+                    attr: 22,
                 },
             ]
         );
@@ -3425,6 +3436,14 @@ pub struct FavFolder {
     pub id: i64,
     pub name: String,
     pub count: u32,
+    /// `0` is the built-in default folder, `22` a normal user folder.
+    pub attr: i64,
+}
+
+impl FavFolder {
+    pub fn is_default(&self) -> bool {
+        self.attr == 0
+    }
 }
 
 /// One row of the player's 收藏 picker: a folder of any size (default and empty
@@ -3434,9 +3453,17 @@ pub struct FavFolderState {
     pub id: i64,
     pub name: String,
     pub count: u32,
+    /// `0` is the built-in default folder, `22` a normal user folder.
+    pub attr: i64,
     /// `Some(true)` = already in this folder, `Some(false)` = not in it,
     /// `None` = the payload did not report it (shown as 未确认, never guessed).
     pub member: Option<bool>,
+}
+
+impl FavFolderState {
+    pub fn is_default(&self) -> bool {
+        self.attr == 0
+    }
 }
 
 /// One page of a favourite folder's contents.
@@ -4761,6 +4788,7 @@ fn fav_folders_from(data: Option<FavFoldersData>) -> Vec<FavFolder> {
             id: item.id,
             name: item.title,
             count: item.media_count,
+            attr: item.attr,
         })
         .collect()
 }
@@ -4780,6 +4808,7 @@ fn fav_folder_states_from(data: Option<FavFoldersData>) -> Vec<FavFolderState> {
             id: item.id,
             name: item.title,
             count: item.media_count,
+            attr: item.attr,
             member: item.fav_state.map(|state| state != 0),
         })
         .collect()
@@ -4795,6 +4824,7 @@ fn fav_page_from(data: Option<FavListData>) -> (Vec<FeedVideo>, bool) {
     let has_more = data.has_more;
     let items = data
         .medias
+        .unwrap_or_default()
         .into_iter()
         .flatten()
         .filter(|media| !media.bvid.trim().is_empty())
