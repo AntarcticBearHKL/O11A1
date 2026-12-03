@@ -4844,6 +4844,7 @@ impl FishEngine {
             "my_followings" => self.tool_my_followings(session, &args),
             "collect" => self.tool_collect(session, state, &args),
             "follow" => self.tool_follow(session, state, &args),
+            "wait" => self.tool_wait(&args),
             other => Err(anyhow!("未知工具：{other}")),
         }?;
         if outcome.content.trim().is_empty() {
@@ -6919,6 +6920,21 @@ impl FishEngine {
             "bvid": bvid,
         });
         Ok(plain_tool_outcome(output, summary))
+    }
+
+    /// Pause between Bilibili requests. The model uses this instead of
+    /// hammering the API when it has to read many pages in a row.
+    fn tool_wait(&self, args: &serde_json::Value) -> Result<AgentToolOutcome> {
+        let seconds = args
+            .get("seconds")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(2)
+            .clamp(1, 5);
+        std::thread::sleep(Duration::from_secs(seconds));
+        Ok(plain_tool_outcome(
+            serde_json::json!({ "waited_s": seconds }),
+            format!("已等待 {seconds} 秒"),
+        ))
     }
 
     fn tool_follow(

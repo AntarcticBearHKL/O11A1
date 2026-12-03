@@ -178,6 +178,12 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
             description: "关注或取关 UP 主；可用 mid 或 bvid。",
             timeout_s: 30,
         },
+        AgentToolSpec {
+            name: "wait",
+            label: "等待",
+            description: "在连续调用 B 站接口之间暂停 1–5 秒，避免请求过密。",
+            timeout_s: 10,
+        },
     ]
 }
 
@@ -209,6 +215,7 @@ pub fn tool_label(name: &str) -> &'static str {
         "my_followings" => "我的关注",
         "collect" => "互动",
         "follow" => "关注",
+        "wait" => "等待",
         _ => "工具",
     }
 }
@@ -746,6 +753,20 @@ fn extra_chat_tools() -> serde_json::Value {
                     "required": ["action"]
                 }
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "wait",
+                "description": "在连续调用 B 站接口之间暂停 1–5 秒，避免请求过密。单次最多 5 秒；需要更久就多次调用。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "seconds": { "type": "integer", "minimum": 1, "maximum": 5, "description": "等待秒数，默认 2，最大 5。" }
+                    },
+                    "required": []
+                }
+            }
         }
     ])
 }
@@ -763,6 +784,7 @@ pub const CHAT_SYSTEM_PROMPT: &str = "你是 O11A1 的 Bilibili Agent，和用�
 - 收藏夹操作：先 favorites_audit 做只读审计；新建 / 改名 / 删除空夹用 favorites_manage；单个视频收藏用 favorite；按字典批量覆盖用 favorites_assign。默认收藏夹不能删除；非空夹先移动视频，删除前必须验证为空。\n\
 - 用户给出 bvid → 收藏夹字典时，用 favorites_assign 原样覆盖；不要改动字典之外的视频，也不要顺手取消或新增未要求的收藏。\n\
 - 收藏夹视频用 favorites 的 page / page_size 分页读取，next_page 继续，直到 has_more=false；B 站收藏夹单页上限 20，不要以为传 limit=30/50 就能一次拿到全部。\n\
+- 连续调用 B 站接口比较密集时，先用 wait 等 1–5 秒；wait 单次最多 5 秒，需要更久就重复调用，不要用一次超长等待。\n\
 - 回答简短、直接，像聊天；需要展开时再用列表。";
 
 /// The stable system prompt. The owner's instruction is appended by `fish.rs`,
@@ -1234,6 +1256,7 @@ mod tests {
             "my_followings",
             "collect",
             "follow",
+            "wait",
         ] {
             assert!(chat.iter().any(|item| item == name), "chat schema misses {name}");
             assert!(!watch.iter().any(|item| item == name), "watch schema gained {name}");
@@ -1242,7 +1265,7 @@ mod tests {
             assert!(!chat.iter().any(|item| item == removed), "chat schema kept {removed}");
         }
         assert!(watch.iter().any(|item| item == "rate_video"), "watch schema lost rate_video");
-        assert_eq!(chat.len(), 25);
+        assert_eq!(chat.len(), 26);
         assert_eq!(tool_label("video_peaks"), "高能时刻");
         assert_eq!(tool_label("history"), "历史");
         assert_eq!(tool_label("favorites"), "收藏夹");
@@ -1250,6 +1273,7 @@ mod tests {
         assert_eq!(tool_label("favorite"), "收藏");
         assert_eq!(tool_label("favorites_assign"), "批量收藏");
         assert_eq!(tool_label("favorites_audit"), "收藏夹审计");
+        assert_eq!(tool_label("wait"), "等待");
         assert_eq!(tool_label("dynamic"), "动态");
         assert_eq!(tool_label("messages"), "消息");
         assert_eq!(tool_label("subtitles"), "字幕");
