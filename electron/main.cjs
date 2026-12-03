@@ -1795,7 +1795,7 @@ ipcMain.handle('share:open', async (_event, text) => {
 
 ipcMain.handle('player:launch', async (_event, options, newWindow) => {
   // Left-click: take over the most recently focused player window, keeping
-  // its rectangle and chrome. Right-click asks for a new window explicitly.
+  // its rectangle and chrome. Ctrl+left-click asks for a new window explicitly.
   if (!newWindow) {
     const target = mostRecentNativePlayer();
     if (target) {

@@ -10,6 +10,7 @@ export interface AppContextValue {
   route: Route;
   toast: (text: string, error?: boolean) => void;
   launch: (options: Record<string, any>, newWindow?: boolean) => Promise<void>;
+  enqueue: (item: Record<string, any>) => Promise<void>;
   refreshAccount: () => Promise<void>;
   openSearch: () => void;
 }

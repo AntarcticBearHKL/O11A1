@@ -36,7 +36,7 @@ function dynamicFull(url: string) {
 }
 
 export default function Dynamic() {
-  const { navigate, launch, toast, account } = useApp();
+  const { navigate, launch, enqueue, toast, account } = useApp();
   const [tab, setTab] = useState(0);
   const [items, setItems] = useState<DynamicItem[]>([]);
   const [offset, setOffset] = useState('');
@@ -115,22 +115,22 @@ export default function Dynamic() {
           {item.archive_bvid ? (
             <div
               className="dynamic-archive"
-              onClick={() => launch({
+              onClick={(event) => launch({
                 bvid: item.archive_bvid,
                 title: item.archive_title,
                 cover: item.archive_cover,
                 owner: item.author_name,
-              }).catch((reason) => toast(reason.message, true))}
+              }, event.ctrlKey || event.metaKey).catch((reason) => toast(reason.message, true))}
               onContextMenu={(event) => {
                 event.preventDefault();
-                scheduleCardRightClick(
-                  () => launch({
+                scheduleCardRightClick(() => {
+                  void enqueue({
                     bvid: item.archive_bvid,
                     title: item.archive_title,
                     cover: item.archive_cover,
                     owner: item.author_name,
-                  }, true).catch((reason) => toast(reason.message, true)),
-                );
+                  });
+                });
               }}
               style={{ cursor: 'pointer' }}
             >

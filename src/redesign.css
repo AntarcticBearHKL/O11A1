@@ -4336,6 +4336,8 @@ input[type='number'] { font-variant-numeric: tabular-nums; }
 .queue-remove:hover { background: color-mix(in srgb, var(--danger) 13%, transparent); color: var(--danger); }
 .queue-foot { display: flex; align-items: center; justify-content: flex-end; padding: 10px 4px 2px; border-top: 1px solid var(--card-border); margin-top: 4px; }
 .queue-clear { padding: 0 4px; color: var(--danger); font-size: 10.5px; }
+.queue-clear.armed,
+.btn.armed { font-weight: 700; text-decoration: underline; text-underline-offset: 2px; }
 
 /* ----------------------------------------------------------- legacy bits */
 

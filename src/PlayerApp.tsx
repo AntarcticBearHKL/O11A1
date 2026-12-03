@@ -58,6 +58,8 @@ export default function PlayerApp() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [showQuality, setShowQuality] = useState(false);
   const [showPlaylist, setShowPlaylist] = useState(false);
+  const [clearArmed, setClearArmed] = useState(false);
+  const clearTimer = useRef<any>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [showDanmakuSettings, setShowDanmakuSettings] = useState(false);
   const [qualities, setQualities] = useState<any[]>([]);
@@ -606,10 +608,15 @@ export default function PlayerApp() {
     return () => clearTimeout(sleepTimer.current);
   }, [sleepMinutes]);
 
+  useEffect(() => {
+    if (!showPlaylist) setClearArmed(false);
+  }, [showPlaylist]);
+
   useEffect(() => () => {
     clearTimeout(undoTimer.current);
     clearTimeout(chromeTimer.current);
     clearTimeout(clickTimer.current);
+    clearTimeout(clearTimer.current);
   }, []);
 
   useEffect(() => {
@@ -835,6 +842,19 @@ export default function PlayerApp() {
       });
       show('已加入稍后再看');
     } catch (error: any) { show(error.message, true); }
+  };
+
+  const clearQueue = () => {
+    if (!clearArmed) {
+      setClearArmed(true);
+      clearTimeout(clearTimer.current);
+      clearTimer.current = setTimeout(() => setClearArmed(false), 3000);
+      return;
+    }
+    clearTimeout(clearTimer.current);
+    setClearArmed(false);
+    call('toview.clear').catch(() => {});
+    saveSettings({ playlist: [], playlist_current: null });
   };
 
   const openReplies = async (comment: Comment) => {
@@ -1244,11 +1264,11 @@ export default function PlayerApp() {
             <button className={`chip small ${settings?.playlist_autoplay ? 'active' : ''}`} onClick={() => saveSettings({ playlist_autoplay: !settings?.playlist_autoplay })}>自动连播</button>
             <button className={`chip small ${settings?.playlist_random ? 'active' : ''}`} onClick={() => saveSettings({ playlist_random: !settings?.playlist_random })}>随机</button>
             <button className={`chip small ${Number(settings?.loop_mode ?? (settings?.loop_one ? 1 : 2)) !== 2 ? 'active' : ''}`} onClick={() => { const loopMode = Number(settings?.loop_mode ?? (settings?.loop_one ? 1 : 2)); const next = (loopMode + 1) % 4; saveSettings({ loop_mode: next, loop_one: next === 1 }); }}>{['循环：暂停', '循环：单曲', '循环：下一首', '循环：下一分P'][Number(settings?.loop_mode ?? (settings?.loop_one ? 1 : 2))]}</button>
-            <button className="btn sm danger" style={{ marginLeft: 'auto' }} onClick={() => {
-              if (!window.confirm('清空 B 站稍后再看里的全部视频？')) return;
-              call('toview.clear').catch(() => {});
-              saveSettings({ playlist: [], playlist_current: null });
-            }}>清空</button>
+            <button
+              className={`btn sm danger${clearArmed ? ' armed' : ''}`}
+              style={{ marginLeft: 'auto' }}
+              onClick={clearQueue}
+            >{clearArmed ? '确认清空' : '清空'}</button>
           </div>
         </div>
       ) : null}

@@ -272,10 +272,11 @@ if (typeof window !== 'undefined') {
   window.addEventListener('scroll', () => { lastScrollAt = performance.now(); }, { capture: true, passive: true });
 }
 
-function VideoCardItem({ item, index, onPlay, getProgress, renderAction, navigate }: {
+function VideoCardItem({ item, index, onPlay, onQueue, getProgress, renderAction, navigate }: {
   item: any;
   index: number;
   onPlay: (item: any, newWindow?: boolean) => void;
+  onQueue: (item: any) => void;
   getProgress?: (item: any) => number | undefined;
   renderAction?: (item: any) => React.ReactNode;
   navigate: (to: string) => void;
@@ -416,20 +417,21 @@ function VideoCardItem({ item, index, onPlay, getProgress, renderAction, navigat
       }}
       onPointerUp={() => setPressed(false)}
       onPointerCancel={() => setPressed(false)}
-      onClick={() => {
+      onClick={(event) => {
         setPressed(false);
         setTip(null);
         stopPreview();
-        onPlay(item);
+        // Ctrl+left-click opens another player window; a plain click reuses the
+        // most recently focused one.
+        onPlay(item, event.ctrlKey || event.metaKey);
       }}
       onContextMenu={(event) => {
-        // A short right click always opens a new player window. If the shell's
-        // refresh ring owns this press, the pending open is cancelled when the
-        // ring fires; a held menu delivered before mouseup waits for release.
+        // Right-click only queues the card (and mirrors it to 稍后再看); it
+        // must not open or replace a player window.
         event.preventDefault();
         setTip(null);
         stopPreview();
-        scheduleCardRightClick(() => onPlay(item, true));
+        scheduleCardRightClick(() => onQueue(item));
       }}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return;
@@ -525,7 +527,7 @@ export function VideoGrid({ items, onPlay, getProgress, renderAction }: {
   getProgress?: (item: any) => number | undefined;
   renderAction?: (item: any) => React.ReactNode;
 }) {
-  const { navigate } = useApp();
+  const { navigate, enqueue } = useApp();
   if (!items.length) return <Empty title="这里还没有内容" hint="试试刷新或换个关键词" />;
   return (
     <div className="video-grid">
@@ -535,6 +537,7 @@ export function VideoGrid({ items, onPlay, getProgress, renderAction }: {
           item={item}
           index={index}
           onPlay={onPlay}
+          onQueue={enqueue}
           getProgress={getProgress}
           renderAction={renderAction}
           navigate={navigate}

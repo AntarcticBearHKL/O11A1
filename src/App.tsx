@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { call, callRaw, cover } from './api';
+import { call, callRaw, cover, formatDuration } from './api';
 import { AppContext, Route } from './context';
 import { readLastAccount } from './components/LoginSurface';
 import { useToast } from './hooks';
@@ -22,7 +22,7 @@ import Member from './pages/Member';
 import SettingsPage from './pages/Settings';
 import Downloads from './pages/Downloads';
 import Fish from './pages/Fish';
-import { launchPlayer, syncWatchLaterPlaylist } from './player';
+import { addToPlaylist, launchPlayer, syncWatchLaterPlaylist } from './player';
 import { CoverImage } from './components/CoverImage';
 import { WindowResizeGrip } from './components/WindowResizeGrip';
 import { clearPreloadedData } from './preload';
@@ -103,6 +103,8 @@ export default function App({ initial }: { initial?: AppInitial }) {
   const searchHotCache = useRef<HotSearchItem[]>([]);
   const [accountOpen, setAccountOpen] = useState(false);
   const [playlistOpen, setPlaylistOpen] = useState(false);
+  const [clearArmed, setClearArmed] = useState(false);
+  const clearTimer = useRef<any>(null);
   const appRef = useRef<HTMLDivElement>(null);
   const [playlistScroll, setPlaylistScroll] = useState(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -467,11 +469,33 @@ export default function App({ initial }: { initial?: AppInitial }) {
 
   const launch = useCallback(async (options: Record<string, any>, newWindow = false) => {
     // The native shell owns the queue update: a left-click replaces the
-    // focused window's row (delete old, insert new), a right-click enqueues a
-    // new row. Doing it here too would fight that bookkeeping.
+    // focused window's row (delete old, insert new), a Ctrl+left-click opens a
+    // fresh window and enqueues a new row.
     // Every card/row click here is an explicit open, so it syncs history.
     await launchPlayer({ ...options, reportHistory: true }, newWindow);
   }, []);
+
+  /// Right-click on a card: add it to the mirror queue and Bilibili's
+  /// 稍后再看 without opening or replacing a player window.
+  const enqueue = useCallback(async (item: Record<string, any>) => {
+    if (!item?.bvid) return;
+    try {
+      await addToPlaylist({
+        bvid: item.bvid,
+        cid: Number(item.cid) || 0,
+        aid: Number(item.aid) || 0,
+        title: item.title || '',
+        owner: item.owner || item.author || item.uname || '',
+        duration: typeof item.duration === 'number'
+          ? formatDuration(item.duration)
+          : String(item.duration || ''),
+        cover: item.pic || item.cover || '',
+      });
+      show('已加入稍后再看');
+    } catch (error: any) {
+      show(error?.message || String(error), true);
+    }
+  }, [show]);
 
   /// Drag the shell from any non-interactive surface. Native app regions are
   /// deliberately absent: they swallowed real hover/click events on the feed.
@@ -616,12 +640,25 @@ export default function App({ initial }: { initial?: AppInitial }) {
   }, [playlist, playlistCurrent, saveSettings]);
 
   const clearQueue = useCallback(async () => {
-    if (!window.confirm('清空 B 站稍后再看里的全部视频？')) return;
+    if (!clearArmed) {
+      setClearArmed(true);
+      clearTimeout(clearTimer.current);
+      clearTimer.current = setTimeout(() => setClearArmed(false), 3000);
+      return;
+    }
+    clearTimeout(clearTimer.current);
+    setClearArmed(false);
     await call('toview.clear').catch(() => {});
     await saveSettings({ playlist: [], playlist_current: null });
     setPlaylistScroll(0);
     setPlaylistOpen(false);
-  }, [saveSettings]);
+  }, [clearArmed, saveSettings]);
+
+  useEffect(() => {
+    if (!playlistOpen) setClearArmed(false);
+  }, [playlistOpen]);
+
+  useEffect(() => () => clearTimeout(clearTimer.current), []);
 
   // The active pill is one shared element, so switching tabs slides it under
   // the vinyl instead of swapping two unrelated backgrounds.
@@ -736,7 +773,7 @@ export default function App({ initial }: { initial?: AppInitial }) {
   })();
 
   return (
-    <AppContext.Provider value={{ settings, account, saveSettings, reloadSettings, navigate, route, toast: show, launch, refreshAccount, openSearch: openSearchMorph }}>
+    <AppContext.Provider value={{ settings, account, saveSettings, reloadSettings, navigate, route, toast: show, launch, enqueue, refreshAccount, openSearch: openSearchMorph }}>
       <div
         className={`app${maximized ? ' maximized' : ''}`}
         ref={appRef}
@@ -978,7 +1015,9 @@ export default function App({ initial }: { initial?: AppInitial }) {
               </div>
               {playlist.length ? (
                 <div className="queue-foot">
-                  <button className="queue-clear" onClick={clearQueue}>清空</button>
+                  <button className={`queue-clear${clearArmed ? ' armed' : ''}`} onClick={clearQueue}>
+                    {clearArmed ? '确认清空' : '清空'}
+                  </button>
                 </div>
               ) : null}
             </div>

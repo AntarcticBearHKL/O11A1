@@ -21,7 +21,7 @@ export interface LaunchOptions {
 }
 
 /// Left-click reuses the most recently focused player window (the shell
-/// decides); `newWindow` (right-click) always opens a fresh one.
+/// decides); `newWindow` (Ctrl+left-click) always opens a fresh one.
 export async function launchPlayer(options: LaunchOptions, newWindow = false): Promise<void> {
   await window.o11a1.player.launch(options, newWindow);
 }
