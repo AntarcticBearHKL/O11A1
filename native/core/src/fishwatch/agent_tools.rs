@@ -184,6 +184,12 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
             description: "在连续调用 B 站接口之间暂停 1–5 秒，避免请求过密。",
             timeout_s: 10,
         },
+        AgentToolSpec {
+            name: "web_search",
+            label: "网页搜索",
+            description: "用 Bing 的免费 RSS 搜索接口搜索网页，返回标题、链接和摘要；不需要 API Key。",
+            timeout_s: 30,
+        },
     ]
 }
 
@@ -216,6 +222,7 @@ pub fn tool_label(name: &str) -> &'static str {
         "collect" => "互动",
         "follow" => "关注",
         "wait" => "等待",
+        "web_search" => "网页搜索",
         _ => "工具",
     }
 }
@@ -767,6 +774,21 @@ fn extra_chat_tools() -> serde_json::Value {
                     "required": []
                 }
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "web_search",
+                "description": "用 Bing 的免费 RSS 搜索接口搜索互联网，返回标题、链接和摘要；不需要 API Key。适合查站外资料、核实事实和补充背景，不替代 B 站站内搜索。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "搜索关键词，写成完整问题或几个关键词。" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 10, "description": "返回条数，默认 6。" }
+                    },
+                    "required": ["query"]
+                }
+            }
         }
     ])
 }
@@ -785,6 +807,7 @@ pub const CHAT_SYSTEM_PROMPT: &str = "你是 O11A1 的 Bilibili Agent，和用�
 - 用户给出 bvid → 收藏夹字典时，用 favorites_assign 原样覆盖；不要改动字典之外的视频，也不要顺手取消或新增未要求的收藏。\n\
 - 收藏夹视频用 favorites 的 page / page_size 分页读取，next_page 继续，直到 has_more=false；B 站收藏夹单页上限 20，不要以为传 limit=30/50 就能一次拿到全部。\n\
 - 连续调用 B 站接口比较密集时，先用 wait 等 1–5 秒；wait 单次最多 5 秒，需要更久就重复调用，不要用一次超长等待。\n\
+- 需要站外资料时用 web_search 搜网页；引用结果时给出标题和链接，不要把摘要当原文，也不要编造搜索结果。\n\
 - 回答简短、直接，像聊天；需要展开时再用列表。";
 
 /// The stable system prompt. The owner's instruction is appended by `fish.rs`,
@@ -1257,6 +1280,7 @@ mod tests {
             "collect",
             "follow",
             "wait",
+            "web_search",
         ] {
             assert!(chat.iter().any(|item| item == name), "chat schema misses {name}");
             assert!(!watch.iter().any(|item| item == name), "watch schema gained {name}");
@@ -1265,7 +1289,8 @@ mod tests {
             assert!(!chat.iter().any(|item| item == removed), "chat schema kept {removed}");
         }
         assert!(watch.iter().any(|item| item == "rate_video"), "watch schema lost rate_video");
-        assert_eq!(chat.len(), 26);
+        assert_eq!(chat.len(), 27);
+        assert_eq!(tool_label("web_search"), "网页搜索");
         assert_eq!(tool_label("video_peaks"), "高能时刻");
         assert_eq!(tool_label("history"), "历史");
         assert_eq!(tool_label("favorites"), "收藏夹");

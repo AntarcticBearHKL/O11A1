@@ -27,6 +27,7 @@ pub mod frames;
 pub mod proc;
 pub mod steps;
 pub mod transcript;
+pub mod websearch;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
