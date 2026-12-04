@@ -523,7 +523,6 @@ export default function Dynamic() {
                   <section className="dy-day" key={group.key}>
                     <div className="dy-day-head">
                       <span className="dy-day-label">{group.label}</span>
-                      <span className="dy-day-line" />
                       <span className="dy-day-count">{group.items.length} 条</span>
                     </div>
                     {group.items.map((item, index) => (
