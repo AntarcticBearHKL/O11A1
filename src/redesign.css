@@ -5929,7 +5929,18 @@ button.dy-stat:hover { color: var(--text); }
 }
 .dy-open:hover { color: var(--accent); }
 
-.dy-side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+/* The rail follows the feed while scrolling. The page reserves 104px for the
+   window chrome, so -8px parks it 24px below the chrome instead of letting it
+   drift under the top bar. */
+.dy-side {
+  position: sticky;
+  top: -8px;
+  align-self: start;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
 .dy-side-block { padding: 18px; border: 1px solid var(--line); border-radius: 16px; background: var(--card); }
 .dy-side-kicker {
   color: var(--text-faint);
@@ -6004,17 +6015,6 @@ button.dy-stat:hover { color: var(--text); }
 }
 .dy-author-row:hover .dy-author-row-name { color: var(--text); }
 .dy-author-row-count { color: var(--text-faint); font-size: 9.5px; font-variant-numeric: tabular-nums; }
-.dy-side-note {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 0 2px;
-  color: var(--text-faint);
-  font-size: 10px;
-  line-height: 1.6;
-}
-.dy-side-note svg { flex: 0 0 auto; margin-top: 1px; }
-
 .dy-initial-loading {
   display: flex;
   flex-direction: column;

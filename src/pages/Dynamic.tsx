@@ -609,11 +609,6 @@ export default function Dynamic() {
                     </div>
                   </section>
                 ) : null}
-
-                <div className="dy-side-note">
-                  <IconRefresh size={13} />
-                  <span>滚动到底部会自动加载；也可以点「加载更多动态」。</span>
-                </div>
               </aside>
             </div>
           )}
