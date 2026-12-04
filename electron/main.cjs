@@ -1841,6 +1841,17 @@ ipcMain.handle('player:options', (event) => {
   const entry = entryForEvent(event);
   return entry ? entry.options || {} : {};
 });
+ipcMain.handle('player:native-list', () => [...nativePlayers.values()]
+  .filter((record) => record && record.opened)
+  .map((record) => ({
+    playerId: record.playerId,
+    bvid: String(record.options?.bvid || ''),
+    title: String(record.options?.title || ''),
+    cid: Number(record.options?.cid) || 0,
+    cover: String(record.options?.cover || record.options?.pic || ''),
+    lastFocused: Number(record.lastFocused) || 0,
+  }))
+  .sort((a, b) => b.lastFocused - a.lastFocused));
 ipcMain.handle('player:open', async (event, options) => {
   const entry = entryForEvent(event);
   if (!entry) throw new Error('播放器窗口未创建');

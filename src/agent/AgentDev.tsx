@@ -5,6 +5,7 @@ import { IconClose, IconList, IconMax, IconMin, IconRestore } from '../component
 import { WindowResizeGrip } from '../components/WindowResizeGrip';
 import { useToast } from '../hooks';
 import { createDemoState } from './demo';
+import { WatchCompanion } from './WatchCompanion';
 import type { FishAgent, FishChatList, FishChatMeta, FishState } from '../types';
 
 function applyTheme(settings: any) {
@@ -94,6 +95,16 @@ function TrashIcon() {
       <path d="M10 11v6M14 11v6" />
       <path d="M6 7l1 13h10l1-13" />
       <path d="M9 7V4h6v3" />
+    </svg>
+  );
+}
+
+function WatchIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="2.5" y="5" width="15" height="12" rx="3" />
+      <path d="M17.5 9.2 21 7.5v9l-3.5-1.7" />
+      <circle cx="8.5" cy="16" r="2.6" fill="currentColor" stroke="none" />
     </svg>
   );
 }
@@ -602,9 +613,12 @@ function AgentChat() {
   const [chatsOpen, setChatsOpen] = useState(false);
   const [switchingChat, setSwitchingChat] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState('');
-  const [mode, setMode] = useState<'active' | 'chat'>(() =>
-    localStorage.getItem('o11a1:agent-mode') === 'active' ? 'active' : 'chat',
-  );
+  const [mode, setMode] = useState<'active' | 'chat' | 'watch'>(() => {
+    const saved = localStorage.getItem('o11a1:agent-mode');
+    return saved === 'active' || saved === 'watch' ? saved : 'chat';
+  });
+  const [watchStarting, setWatchStarting] = useState(false);
+  const [watchError, setWatchError] = useState('');
   const [findings, setFindings] = useState<any[]>([]);
   const [findingsBusy, setFindingsBusy] = useState(false);
   const autoSelected = useRef(false);
@@ -867,7 +881,7 @@ function AgentChat() {
     }
   };
 
-  const switchMode = (next: 'active' | 'chat') => {
+  const switchMode = (next: 'active' | 'chat' | 'watch') => {
     setMode(next);
     try {
       localStorage.setItem('o11a1:agent-mode', next);
@@ -950,6 +964,93 @@ function AgentChat() {
     }
   };
 
+  const watchClock = (seconds: number) => {
+    const total = Math.max(0, Math.floor(Number(seconds) || 0));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    return h > 0
+      ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+      : `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  };
+
+  const waitAgentIdle = async (timeout = 15000) => {
+    const deadline = Date.now() + timeout;
+    for (;;) {
+      const state = await call<any>('fish.state');
+      if (!state?.snapshot?.chat_busy) return;
+      if (Date.now() > deadline) throw new Error('Agent 正在忙，稍后再开始一起看');
+      await new Promise((resolve) => window.setTimeout(resolve, 500));
+    }
+  };
+
+  const startWatch = async (raw: string) => {
+    setWatchStarting(true);
+    setWatchError('');
+    try {
+      const match = raw.match(/BV[0-9A-Za-z]{10}/i);
+      if (!match) throw new Error('请输入有效的 BV 号或视频链接');
+      const bvid = `BV${match[0].slice(2)}`;
+      const meta = await call<any>('fish.video.meta', { bvid });
+      const durationS = Number(meta?.duration_s || 0);
+      const title = String(meta?.title || bvid);
+      await window.o11a1.player.launch({
+        bvid,
+        cid: meta?.cid,
+        aid: meta?.aid,
+        title,
+        owner: meta?.up_name || '',
+        cover: meta?.cover || '',
+        duration: durationS,
+        reportHistory: true,
+      }, true);
+      let playerId = '';
+      for (let attempt = 0; attempt < 20 && !playerId; attempt += 1) {
+        await new Promise((resolve) => window.setTimeout(resolve, 300));
+        const rows = await window.o11a1?.player?.nativeList?.();
+        const row = (Array.isArray(rows) ? rows : []).find((item: any) => item.bvid === bvid);
+        if (row?.playerId) playerId = String(row.playerId);
+      }
+      if (!playerId) throw new Error('播放窗口没有出现，请重试');
+      await call('fish.agent.watch.bind', {
+        playerId,
+        bvid,
+        title,
+        duration: durationS * 1000,
+      });
+      switchMode('watch');
+      await waitAgentIdle();
+      await call('fish.agent.chat', {
+        text:
+          `一起看开始：player_id=${playerId}，bvid=${bvid}《${title}》，总时长 ${watchClock(durationS)}。` +
+          '请主动预看整部视频并打点：先粗扫字幕、弹幕和评论，再对可疑片段细看。' +
+          '用 cue_plan 给这个 player_id 安排 comment / ask / skip_offer / highlight；不要直接控制播放器，skip_offer 只提案。',
+      });
+      await load(true);
+    } catch (reason: any) {
+      setWatchError(reason?.message || String(reason));
+    } finally {
+      setWatchStarting(false);
+    }
+  };
+
+  const extendWatch = async (positionS: number) => {
+    if (agentBusy) return;
+    try {
+      await call('fish.agent.chat', {
+        text:
+          `继续一起看：当前播放到 ${watchClock(positionS)}。不要重复已有打点；` +
+          '只补充这个时间之后 5–8 分钟内的 comment / ask / skip_offer / highlight，' +
+          '继续用 cue_plan append 到同一个 player_id。不要直接控制播放器。',
+      });
+      await load(true);
+    } catch (reason: any) {
+      setWatchError(reason?.message || String(reason));
+    }
+  };
+
+
+
   const shellPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     const target = event.target as Element | null;
@@ -996,6 +1097,15 @@ function AgentChat() {
               >
                 对话
               </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'watch'}
+                className={mode === 'watch' ? 'on' : ''}
+                onClick={() => switchMode('watch')}
+              >
+                一起看
+              </button>
             </div>
             {mode === 'chat' && tokensTotal > 0 ? (
               <span className="agent-dev-usage" title={usageTitle}>
@@ -1030,7 +1140,7 @@ function AgentChat() {
                     <MemoryIcon />
                   </button>
                 </>
-              ) : (
+              ) : mode === 'chat' ? (
                 <>
                   <button
                     type="button"
@@ -1047,7 +1157,7 @@ function AgentChat() {
                     <HistoryIcon />
                   </button>
                 </>
-              )}
+              ) : null}
               <button
                 type="button"
                 className="agent-dev-icon"
@@ -1232,6 +1342,16 @@ function AgentChat() {
             )}
           </footer>
             </>
+          ) : mode === 'watch' ? (
+            <WatchCompanion
+              onStart={(raw) => void startWatch(raw)}
+              starting={watchStarting}
+              startError={watchError}
+              agentBusy={agentBusy}
+              agentNote={agent?.note || ''}
+              onExtend={(positionS) => void extendWatch(positionS)}
+              onOpenChat={() => switchMode('chat')}
+            />
           ) : (
             <ActivePane
               snapshot={state?.snapshot}

@@ -542,6 +542,525 @@
   overflow: hidden;
 }
 
+/* Watch companion sits beside the chat, not in a separate page. */
+.agent-dev-chatbody {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  gap: 16px;
+}
+.agent-dev-chatcol {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.agent-watch {
+  display: flex;
+  flex: 0 0 304px;
+  flex-direction: column;
+  min-height: 0;
+  margin: 0 0 22px;
+  padding: 13px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--card) 74%, transparent);
+  scrollbar-width: none;
+}
+.agent-watch::-webkit-scrollbar { display: none; }
+.agent-watch-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  min-height: 24px;
+}
+.agent-watch-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+.agent-watch-dot.live {
+  background: var(--success);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--success) 12%, transparent);
+}
+.agent-watch-kicker {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.agent-watch-state {
+  color: var(--text-faint);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+}
+.agent-watch-icon {
+  width: 22px;
+  height: 22px;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-faint);
+  font: inherit;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.agent-watch-icon:hover { background: var(--surface-2); color: var(--text); }
+.agent-watch-empty { padding-top: 10px; }
+.agent-watch-empty > p {
+  margin: 0 0 10px;
+  color: var(--text-dim);
+  font-size: 10.5px;
+  line-height: 1.6;
+}
+.agent-watch-player-list { display: flex; flex-direction: column; gap: 6px; }
+.agent-watch-player {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.agent-watch-player-main { flex: 1; min-width: 0; }
+.agent-watch-player-main strong {
+  display: block;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-watch-player-main span {
+  display: block;
+  overflow: hidden;
+  margin-top: 2px;
+  color: var(--text-faint);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 8.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-watch-connect {
+  flex: none;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+.agent-watch-connect:disabled { opacity: 0.45; cursor: default; }
+.agent-watch-hint {
+  padding: 8px 2px;
+  color: var(--text-faint);
+  font-size: 10px;
+  line-height: 1.6;
+}
+.agent-watch-link {
+  margin-left: 5px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+.agent-watch-video { padding: 10px 1px 0; }
+.agent-watch-video strong {
+  display: block;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-watch-video > span {
+  display: block;
+  overflow: hidden;
+  margin-top: 3px;
+  color: var(--text-faint);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 8.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-watch-progress {
+  height: 3px;
+  margin-top: 10px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--surface-3);
+}
+.agent-watch-progress i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.35s linear;
+}
+.agent-watch-clock {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 4px;
+  color: var(--text-faint);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+}
+.agent-watch-actions {
+  display: flex;
+  gap: 5px;
+  margin-top: 10px;
+}
+.agent-watch-primary,
+.agent-watch-action {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 9.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.agent-watch-primary {
+  flex: 1;
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.agent-watch-primary:hover { filter: brightness(1.05); }
+.agent-watch-primary:disabled,
+.agent-watch-action:disabled { opacity: 0.45; cursor: default; }
+.agent-watch-cues { display: flex; flex-direction: column; gap: 7px; margin-top: 12px; }
+.agent-watch-cue {
+  padding: 9px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.agent-watch-cue.skip { border-left-color: #c99a4f; }
+.agent-watch-cue.ask { border-left-color: #8a78b8; }
+.agent-watch-cue.highlight { border-left-color: #4f9a82; }
+.agent-watch-cue-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-faint);
+  font-size: 9px;
+}
+.agent-watch-cue-head span { font-weight: 600; color: var(--text-dim); }
+.agent-watch-cue-head time { font-variant-numeric: tabular-nums; }
+.agent-watch-cue p {
+  margin: 5px 0 0;
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.6;
+}
+.agent-watch-cue-actions { display: flex; gap: 5px; margin-top: 7px; }
+.agent-watch-cue-actions button {
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font: inherit;
+  font-size: 9.5px;
+  cursor: pointer;
+}
+.agent-watch-cue-actions button.ghost {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text-dim);
+}
+.agent-watch-cue-actions button:disabled { opacity: 0.45; cursor: default; }
+.agent-watch-upcoming { margin-top: 14px; }
+.agent-watch-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-faint);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.agent-watch-section-head button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-faint);
+  font: inherit;
+  font-size: 9px;
+  cursor: pointer;
+}
+.agent-watch-section-head button:hover { color: var(--accent); }
+.agent-watch-row {
+  display: grid;
+  grid-template-columns: 36px auto minmax(0, 1fr);
+  gap: 5px;
+  align-items: baseline;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
+}
+.agent-watch-row time {
+  color: var(--text-faint);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 8.5px;
+  font-variant-numeric: tabular-nums;
+}
+.agent-watch-tag {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 8px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.agent-watch-tag.skip { background: rgba(201,154,79,.14); color: #a97a2f; }
+.agent-watch-tag.ask { background: rgba(138,120,184,.14); color: #705e9e; }
+.agent-watch-tag.highlight { background: rgba(79,154,130,.14); color: #397965; }
+.agent-watch-row p {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 9.5px;
+  line-height: 1.5;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.agent-watch-error {
+  margin-top: 8px;
+  padding: 7px 8px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger);
+  font-size: 9.5px;
+  line-height: 1.5;
+}
+.agent-watch-notice {
+  margin-top: 8px;
+  padding: 7px 8px;
+  border-radius: 7px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 9.5px;
+  line-height: 1.5;
+}
+@media (max-width: 900px) {
+  .agent-dev-chatbody { position: relative; }
+  .agent-watch {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 304px;
+    z-index: 4;
+    margin: 0;
+    background: var(--bg);
+    box-shadow: -16px 0 36px -24px rgba(50, 38, 25, 0.38);
+  }
+}
+
+/* The standalone watch mode. A full page beside 主动 / 对话, not a chat rail. */
+.agent-watch-page {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  width: 100%;
+  max-width: 760px;
+  min-height: 0;
+  margin: 0 auto 22px;
+  padding: 20px 22px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--card) 76%, transparent);
+  scrollbar-width: none;
+}
+.agent-watch-page::-webkit-scrollbar { display: none; }
+.agent-watch-page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  flex: none;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.agent-watch-eyebrow {
+  color: var(--text-faint);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+}
+.agent-watch-page-head h2 {
+  margin: 4px 0 0;
+  color: var(--text);
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.045em;
+  line-height: 1.1;
+}
+.agent-watch-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text-faint);
+  font-size: 9.5px;
+  white-space: nowrap;
+}
+.agent-watch-live.on { color: var(--text-dim); }
+.agent-watch-live .agent-watch-dot { background: var(--text-faint); }
+.agent-watch-live.on .agent-watch-dot { background: var(--success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 12%, transparent); }
+.agent-watch-start { padding: 24px 0 8px; }
+.agent-watch-start > p {
+  max-width: 56ch;
+  margin: 0 0 14px;
+  color: var(--text-dim);
+  font-size: 12px;
+  line-height: 1.7;
+}
+.agent-watch-inputrow {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 5px 5px 5px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.agent-watch-inputrow input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+.agent-watch-inputrow input::placeholder { color: var(--text-faint); }
+.agent-watch-startbtn {
+  flex: none;
+  height: 34px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.agent-watch-startbtn:disabled { opacity: 0.45; cursor: default; }
+.agent-watch-start-note {
+  margin-top: 10px;
+  color: var(--text-faint);
+  font-size: 9.5px;
+  line-height: 1.7;
+}
+.agent-watch-start-note button {
+  margin-left: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+.agent-watch-page .agent-watch-error { margin-top: 10px; }
+.agent-watch-page-video { padding: 18px 1px 0; }
+.agent-watch-page-title strong {
+  display: block;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-watch-page-title span {
+  display: block;
+  overflow: hidden;
+  margin-top: 5px;
+  color: var(--text-faint);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-watch-page .agent-watch-progress { margin-top: 15px; }
+.agent-watch-page .agent-watch-clock { margin-top: 5px; }
+.agent-watch-page-actions { display: flex; gap: 6px; margin-top: 13px; }
+.agent-watch-page-actions .agent-watch-primary {
+  flex: 1;
+  height: 30px;
+  font-size: 10.5px;
+}
+.agent-watch-page-actions .agent-watch-action { height: 30px; font-size: 10px; }
+.agent-watch-agent-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  line-height: 1.55;
+}
+.agent-watch-agent-status i {
+  width: 5px;
+  height: 5px;
+  flex: 0 0 5px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: agent-pulse 1.4s ease-in-out infinite;
+}
+.agent-watch-page-cues { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+.agent-watch-page .agent-watch-cue { padding: 11px 12px; }
+.agent-watch-page .agent-watch-cue p { font-size: 12px; }
+.agent-watch-page .agent-watch-upcoming { margin-top: 18px; }
+.agent-watch-page .agent-watch-row { padding: 9px 0; }
+.agent-watch-page .agent-watch-row p { font-size: 10.5px; }
+.agent-watch-page .agent-watch-hint { padding: 12px 2px; }
+
+
 .agent-dev-thread {
   display: flex;
   flex-direction: column;

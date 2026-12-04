@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 //! Slint-free core: Bilibili endpoints, sessions, accounts, settings, paths,
 //! danmaku decoding, theme resolution and the 养鱼 engine.
 //!

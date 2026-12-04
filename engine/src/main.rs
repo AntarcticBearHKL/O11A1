@@ -1567,6 +1567,75 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             let approved = engine.approve_agent_step();
             Ok(json!({ "approved": approved, "snapshot": engine.snapshot() }))
         }
+        "fish.agent.watch.state" => {
+            let engine = fish_engine(app).await?;
+            Ok(engine.watch_state())
+        }
+        "fish.agent.watch.bind" => {
+            let engine = fish_engine(app).await?;
+            let player_id = text(&params, "playerId");
+            let bvid = text(&params, "bvid");
+            let title = text(&params, "title");
+            let duration = params
+                .get("duration")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            engine
+                .watch_bind(&player_id, &bvid, &title, duration)
+                .map_err(|error| error.to_string())?;
+            Ok(engine.watch_state())
+        }
+        "fish.agent.watch.tick" => {
+            let engine = fish_engine(app).await?;
+            let player_id = text(&params, "playerId");
+            let position = params
+                .get("position")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let duration = params
+                .get("duration")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let paused = params
+                .get("paused")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            engine.watch_tick(&player_id, position, duration, paused);
+            Ok(json!({ "ok": true }))
+        }
+        "fish.agent.watch.unbind" => {
+            let engine = fish_engine(app).await?;
+            engine.watch_unbind();
+            Ok(engine.watch_state())
+        }
+        "fish.agent.watch.plan" => {
+            let engine = fish_engine(app).await?;
+            let player_id = text(&params, "playerId");
+            let mode = text(&params, "mode");
+            let cues = params.get("cues").cloned().unwrap_or(Value::Array(Vec::new()));
+            let saved = engine
+                .watch_plan(&player_id, &cues, if mode.is_empty() { "append" } else { &mode })
+                .map_err(|error| error.to_string())?;
+            Ok(json!({ "cues": saved }))
+        }
+        "fish.agent.watch.ack" => {
+            let engine = fish_engine(app).await?;
+            let player_id = text(&params, "playerId");
+            let cue_id = text(&params, "cueId");
+            let status = text(&params, "status");
+            engine
+                .watch_ack(&player_id, &cue_id, if status.is_empty() { "dismissed" } else { &status })
+                .map_err(|error| error.to_string())?;
+            Ok(engine.watch_state())
+        }
+        "fish.agent.watch.clear" => {
+            let engine = fish_engine(app).await?;
+            let player_id = text(&params, "playerId");
+            engine
+                .watch_clear(&player_id)
+                .map_err(|error| error.to_string())?;
+            Ok(engine.watch_state())
+        }
         "fish.agent.chat" => {
             let engine = fish_engine(app).await?;
             let text = text(&params, "text");

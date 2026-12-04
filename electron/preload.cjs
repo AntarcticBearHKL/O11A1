@@ -47,6 +47,7 @@ contextBridge.exposeInMainWorld('o11a1', {
   player: {
     launch: (options, newWindow) => ipcRenderer.invoke('player:launch', options, !!newWindow),
     options: () => ipcRenderer.invoke('player:options'),
+    nativeList: () => ipcRenderer.invoke('player:native-list'),
     open: (options) => ipcRenderer.invoke('player:open', options),
     rect: (rect) => ipcRenderer.invoke('player:rect', rect),
     visible: (visible) => ipcRenderer.invoke('player:visible', visible),

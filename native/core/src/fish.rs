@@ -1380,6 +1380,36 @@ struct ChatMeta {
     message_count: i64,
 }
 
+/// The native player window the Agent is currently watching with the owner.
+/// `watch_tick` keeps the playhead fresh; tools read this to resolve the
+/// window id and video without asking the model to invent either.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct WatchBinding {
+    pub player_id: String,
+    pub bvid: String,
+    pub title: String,
+    pub position_ms: u64,
+    pub duration_ms: u64,
+    pub paused: bool,
+    pub updated_at: i64,
+}
+
+/// One scheduled moment in the watch timeline. The UI fires cues against the
+/// live playhead; the engine only stores them so tools and the window agree.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct WatchCue {
+    pub id: String,
+    pub player_id: String,
+    pub at_s: f64,
+    pub kind: String,
+    pub text: String,
+    pub start_s: f64,
+    pub end_s: f64,
+    pub confidence: f64,
+    pub status: String,
+    pub created_at: i64,
+}
+
 /// What one tool call produced for the transcript and the model.
 struct AgentToolOutcome {
     /// JSON/text handed back in the `tool` message.
@@ -1428,6 +1458,12 @@ pub struct FishEngine {
     agent_work_dir: Mutex<Option<PathBuf>>,
     /// Conversational Agent state (API messages + the open video/clips).
     chat: Mutex<Option<ChatSession>>,
+    /// Native player window the standalone Agent is currently watching with.
+    watch: Mutex<Option<WatchBinding>>,
+    /// Cue sheet for that window. The renderer schedules these against the
+    /// live playhead; no model thread sleeps waiting for a timestamp.
+    watch_cues: Mutex<Vec<WatchCue>>,
+    watch_cue_seq: AtomicU64,
     /// True while one `fish-chat` turn is talking to DeepSeek or running tools.
     chat_busy: AtomicBool,
     /// Active patrol loop state (independent from the chat and the legacy fish
@@ -1535,6 +1571,9 @@ impl FishEngine {
             agent_image_seq: AtomicU64::new(1),
             agent_work_dir: Mutex::new(None),
             chat: Mutex::new(None),
+            watch: Mutex::new(None),
+            watch_cues: Mutex::new(Vec::new()),
+            watch_cue_seq: AtomicU64::new(1),
             chat_busy: AtomicBool::new(false),
             active_running: AtomicBool::new(false),
             active_cancel: Arc::new(AtomicBool::new(false)),
@@ -1592,6 +1631,274 @@ impl FishEngine {
         Ok(format!(
             "data:image/jpeg;base64,{}",
             base64::engine::general_purpose::STANDARD.encode(bytes)
+        ))
+    }
+
+    // -- watch companion ---------------------------------------------------
+
+    /// Bind the standalone Agent to one native player window. Rebinding the
+    /// same window/video keeps its cue sheet; a different window starts clean.
+    pub fn watch_bind(
+        &self,
+        player_id: &str,
+        bvid: &str,
+        title: &str,
+        duration_ms: u64,
+    ) -> Result<()> {
+        let player_id = player_id.trim();
+        if player_id.is_empty() {
+            bail!("缺少播放窗口编号");
+        }
+        let bvid = bvid.trim();
+        let title = title.trim();
+        let mut watch = self
+            .watch
+            .lock()
+            .map_err(|_| anyhow!("一起看状态锁被污染"))?;
+        let same = watch
+            .as_ref()
+            .map(|row| row.player_id == player_id && row.bvid == bvid)
+            .unwrap_or(false);
+        *watch = Some(WatchBinding {
+            player_id: player_id.to_string(),
+            bvid: bvid.to_string(),
+            title: title.to_string(),
+            position_ms: 0,
+            duration_ms,
+            paused: false,
+            updated_at: now(),
+        });
+        drop(watch);
+        if !same {
+            if let Ok(mut cues) = self.watch_cues.lock() {
+                cues.retain(|cue| cue.player_id != player_id);
+            }
+        }
+        Ok(())
+    }
+
+    /// Merge one live playhead reading from the Agent window. Unknown windows
+    /// are ignored so a late poll cannot revive a cleared binding.
+    pub fn watch_tick(
+        &self,
+        player_id: &str,
+        position_ms: u64,
+        duration_ms: u64,
+        paused: bool,
+    ) {
+        let Ok(mut watch) = self.watch.lock() else {
+            return;
+        };
+        let Some(binding) = watch.as_mut() else {
+            return;
+        };
+        if binding.player_id != player_id {
+            return;
+        }
+        binding.position_ms = if duration_ms > 0 {
+            position_ms.min(duration_ms)
+        } else {
+            position_ms
+        };
+        if duration_ms > 0 {
+            binding.duration_ms = duration_ms;
+        }
+        binding.paused = paused;
+        binding.updated_at = now();
+    }
+
+    pub fn watch_unbind(&self) {
+        if let Ok(mut watch) = self.watch.lock() {
+            *watch = None;
+        }
+        if let Ok(mut cues) = self.watch_cues.lock() {
+            cues.clear();
+        }
+    }
+
+    pub fn watch_state(&self) -> serde_json::Value {
+        let binding = self
+            .watch
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone());
+        let cues = self
+            .watch_cues
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
+        serde_json::json!({ "binding": binding, "cues": cues })
+    }
+
+    fn watch_binding(&self) -> Option<WatchBinding> {
+        self.watch.lock().ok().and_then(|guard| guard.clone())
+    }
+
+    /// Append or replace the Agent's cue sheet for the bound window. This is
+    /// called by the `cue_plan` tool, never by a sleeping model thread.
+    pub fn watch_plan(
+        &self,
+        player_id: &str,
+        cues: &serde_json::Value,
+        mode: &str,
+    ) -> Result<Vec<WatchCue>> {
+        let binding = self
+            .watch_binding()
+            .ok_or_else(|| anyhow!("请先在 Agent 的一起看面板连接播放窗口"))?;
+        if binding.player_id != player_id.trim() {
+            bail!("cue_plan 的 player_id 与当前连接的播放窗口不一致");
+        }
+        let rows = cues
+            .as_array()
+            .ok_or_else(|| anyhow!("cue_plan 需要 cues 数组"))?;
+        if rows.is_empty() {
+            return Ok(self
+                .watch_cues
+                .lock()
+                .map(|guard| guard.clone())
+                .unwrap_or_default());
+        }
+        if rows.len() > 100 {
+            bail!("一次最多写入 100 条打点");
+        }
+        let replace = mode.eq_ignore_ascii_case("replace");
+        let mut store = self
+            .watch_cues
+            .lock()
+            .map_err(|_| anyhow!("打点状态锁被污染"))?;
+        if replace {
+            store.retain(|cue| cue.player_id != binding.player_id);
+        }
+        let duration_s = binding.duration_ms as f64 / 1000.0;
+        for row in rows {
+            let kind = row
+                .get("kind")
+                .and_then(|value| value.as_str())
+                .unwrap_or("comment")
+                .trim()
+                .to_string();
+            if !matches!(kind.as_str(), "comment" | "ask" | "skip_offer" | "highlight") {
+                bail!("不支持的打点类型：{kind}");
+            }
+            let text = row
+                .get("text")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            if text.is_empty() {
+                bail!("打点 {kind} 缺少 text");
+            }
+            let mut start_s = row
+                .get("start_s")
+                .and_then(|value| value.as_f64())
+                .unwrap_or(0.0)
+                .max(0.0);
+            let end_s = row
+                .get("end_s")
+                .and_then(|value| value.as_f64())
+                .unwrap_or(0.0)
+                .max(0.0);
+            let at_s = row
+                .get("at_s")
+                .and_then(|value| value.as_f64())
+                .unwrap_or(start_s);
+            if kind == "skip_offer" {
+                if start_s <= 0.0 {
+                    start_s = at_s;
+                }
+                if end_s <= start_s {
+                    bail!("skip_offer 需要 end_s 大于 start_s");
+                }
+                if at_s <= 0.0 {
+                    start_s = start_s.max(0.0);
+                }
+            }
+            let at_s = if kind == "skip_offer" { start_s.max(0.0) } else { at_s };
+            if !at_s.is_finite() || at_s < 0.0 {
+                bail!("打点 at_s 无效");
+            }
+            let at_s = if duration_s > 0.0 {
+                at_s.min(duration_s)
+            } else {
+                at_s
+            };
+            let end_s = if duration_s > 0.0 {
+                end_s.min(duration_s)
+            } else {
+                end_s
+            };
+            let confidence = row
+                .get("confidence")
+                .and_then(|value| value.as_f64())
+                .unwrap_or(0.7)
+                .clamp(0.0, 1.0);
+            let id = format!(
+                "cue-{}",
+                self.watch_cue_seq.fetch_add(1, Ordering::SeqCst)
+            );
+            store.push(WatchCue {
+                id,
+                player_id: binding.player_id.clone(),
+                at_s,
+                kind,
+                text: clip(&text, 500),
+                start_s,
+                end_s,
+                confidence,
+                status: "pending".to_string(),
+                created_at: now(),
+            });
+        }
+        Ok(store
+            .iter()
+            .filter(|cue| cue.player_id == binding.player_id)
+            .cloned()
+            .collect())
+    }
+
+    pub fn watch_ack(&self, player_id: &str, cue_id: &str, status: &str) -> Result<()> {
+        let status = status.trim();
+        if !matches!(status, "fired" | "accepted" | "dismissed" | "expired") {
+            bail!("无效的打点状态");
+        }
+        let mut cues = self
+            .watch_cues
+            .lock()
+            .map_err(|_| anyhow!("打点状态锁被污染"))?;
+        let cue = cues
+            .iter_mut()
+            .find(|cue| cue.id == cue_id && cue.player_id == player_id.trim())
+            .ok_or_else(|| anyhow!("找不到这条打点"))?;
+        cue.status = status.to_string();
+        Ok(())
+    }
+
+    pub fn watch_clear(&self, player_id: &str) -> Result<()> {
+        let mut cues = self
+            .watch_cues
+            .lock()
+            .map_err(|_| anyhow!("打点状态锁被污染"))?;
+        cues.retain(|cue| cue.player_id != player_id.trim());
+        Ok(())
+    }
+
+    fn watch_context_text(&self) -> Option<String> {
+        let binding = self.watch_binding()?;
+        let total = if binding.duration_ms > 0 {
+            mmss(binding.duration_ms / 1000)
+        } else {
+            "--:--".to_string()
+        };
+        Some(format!(
+            "【一起看上下文】\n播放窗口: player_id={}；视频: {}《{}》；当前 {:02}:{:02} / {}；{}\n规则：预看可直接用这个 bvid 调用 subtitles / danmaku / watch_clip；所有打点必须调用 cue_plan 并带 player_id；skip_offer 只提案，等用户点确认，绝不能直接控制播放器。",
+            binding.player_id,
+            binding.bvid,
+            binding.title,
+            binding.position_ms / 60_000,
+            (binding.position_ms / 1_000) % 60,
+            total,
+            if binding.paused { "已暂停" } else { "播放中" },
         ))
     }
 
@@ -2352,9 +2659,13 @@ impl FishEngine {
         };
         drop(guard);
 
+        let wire_text = match self.watch_context_text() {
+            Some(context) => format!("{context}\n\n用户：{text}"),
+            None => text.clone(),
+        };
         chat.messages.push(serde_json::json!({
             "role": "user",
-            "content": text.clone(),
+            "content": wire_text,
         }));
         self.agent_push(AgentStepView {
             id: self.agent_next_id("msg"),
@@ -4927,6 +5238,9 @@ impl FishEngine {
             "dm_sessions" => self.tool_dm_sessions(session, &args),
             "dm_thread" => self.tool_dm_thread(session, &args),
             "dm_send" => self.tool_dm_send(session, &args),
+            "player_now" => self.tool_player_now(),
+            "cue_plan" => self.tool_cue_plan(&args),
+            "cue_clear" => self.tool_cue_clear(&args),
             "my_followings" => self.tool_my_followings(session, &args),
             "collect" => self.tool_collect(session, state, &args),
             "follow" => self.tool_follow(session, state, &args),
@@ -7073,6 +7387,94 @@ impl FishEngine {
         Ok(plain_tool_outcome(
             output,
             format!("已发送私信 · {chars} 字"),
+        ))
+    }
+
+    /// The bound watch window, its playhead and current cue sheet. This is the
+    /// hand-off point between the free-form prewatch loop and the live player.
+    fn tool_player_now(&self) -> Result<AgentToolOutcome> {
+        let binding = self
+            .watch_binding()
+            .ok_or_else(|| anyhow!("请先在 Agent 的一起看面板连接播放窗口"))?;
+        let cues = self
+            .watch_cues
+            .lock()
+            .map(|guard| {
+                guard
+                    .iter()
+                    .filter(|cue| cue.player_id == binding.player_id)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let output = serde_json::json!({
+            "player_id": binding.player_id,
+            "bvid": binding.bvid,
+            "title": binding.title,
+            "position_ms": binding.position_ms,
+            "duration_ms": binding.duration_ms,
+            "position": mmss(binding.position_ms / 1000),
+            "duration": mmss(binding.duration_ms / 1000),
+            "paused": binding.paused,
+            "cues": cues,
+        });
+        Ok(plain_tool_outcome(
+            output,
+            format!(
+                "一起看 · {} · {}",
+                clip(&binding.title, 40),
+                mmss(binding.position_ms / 1000)
+            ),
+        ))
+    }
+
+    fn tool_cue_plan(&self, args: &serde_json::Value) -> Result<AgentToolOutcome> {
+        let player_id = args
+            .get("player_id")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if player_id.is_empty() {
+            bail!("cue_plan 需要 player_id（先用 player_now 获取）");
+        }
+        let cues = args
+            .get("cues")
+            .cloned()
+            .ok_or_else(|| anyhow!("cue_plan 需要 cues 数组"))?;
+        let mode = args
+            .get("mode")
+            .and_then(|value| value.as_str())
+            .unwrap_or("append");
+        let saved = self.watch_plan(&player_id, &cues, mode)?;
+        let count = saved.len();
+        let output = serde_json::json!({
+            "player_id": player_id,
+            "count": count,
+            "mode": mode,
+            "cues": saved,
+            "note": "播放器到点会触发；skip_offer 需要用户确认后才会跳转。",
+        });
+        Ok(plain_tool_outcome(
+            output,
+            format!("时间轴打点 · {count} 条"),
+        ))
+    }
+
+    fn tool_cue_clear(&self, args: &serde_json::Value) -> Result<AgentToolOutcome> {
+        let player_id = args
+            .get("player_id")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if player_id.is_empty() {
+            bail!("cue_clear 需要 player_id");
+        }
+        self.watch_clear(&player_id)?;
+        Ok(plain_tool_outcome(
+            serde_json::json!({ "player_id": player_id, "cleared": true }),
+            "已清除时间轴打点",
         ))
     }
 

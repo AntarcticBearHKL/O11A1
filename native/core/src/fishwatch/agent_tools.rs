@@ -179,6 +179,24 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
             timeout_s: 30,
         },
         AgentToolSpec {
+            name: "player_now",
+            label: "播放状态",
+            description: "读取当前绑定的播放窗口、视频和播放头。",
+            timeout_s: 15,
+        },
+        AgentToolSpec {
+            name: "cue_plan",
+            label: "时间轴打点",
+            description: "为绑定窗口预置说话、提问和跳过提议的时间点。",
+            timeout_s: 30,
+        },
+        AgentToolSpec {
+            name: "cue_clear",
+            label: "清除打点",
+            description: "清除绑定窗口的时间轴打点。",
+            timeout_s: 15,
+        },
+        AgentToolSpec {
             name: "my_followings",
             label: "我的关注",
             description: "关注了多少个 UP 主，并按页返回关注列表（每页 20 个）。",
@@ -239,6 +257,9 @@ pub fn tool_label(name: &str) -> &'static str {
         "dm_sessions" => "私信会话",
         "dm_thread" => "私信对话",
         "dm_send" => "发送私信",
+        "player_now" => "播放状态",
+        "cue_plan" => "时间轴打点",
+        "cue_clear" => "清除打点",
         "my_followings" => "我的关注",
         "collect" => "互动",
         "follow" => "关注",
@@ -782,6 +803,63 @@ fn extra_chat_tools() -> serde_json::Value {
         {
             "type": "function",
             "function": {
+                "name": "player_now",
+                "description": "读取一起看面板当前绑定的播放窗口：player_id、bvid、标题、当前播放头、总时长、是否暂停，以及已有打点。用户问“现在看到哪了”或准备预看/打点时先调用它。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "cue_plan",
+                "description": "为当前绑定的播放窗口预置时间轴打点。Agent 预看后调用；播放器到点由一起看面板触发。player_id 必须来自 player_now。kind=skip_offer 只弹确认卡，不会自动跳转。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "player_id": { "type": "string", "description": "当前播放窗口编号，来自 player_now。" },
+                        "mode": { "type": "string", "enum": ["append", "replace"], "description": "append 追加（默认），replace 替换该窗口的旧打点。" },
+                        "cues": {
+                            "type": "array",
+                            "maxItems": 100,
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "at_s": { "type": "number", "minimum": 0, "description": "触发时间，秒。" },
+                                    "kind": { "type": "string", "enum": ["comment", "ask", "skip_offer", "highlight"] },
+                                    "text": { "type": "string", "description": "到点显示给用户的话。" },
+                                    "start_s": { "type": "number", "minimum": 0, "description": "skip_offer 的片段起点。" },
+                                    "end_s": { "type": "number", "minimum": 0, "description": "skip_offer 的片段终点。" },
+                                    "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+                                },
+                                "required": ["at_s", "kind", "text"]
+                            }
+                        }
+                    },
+                    "required": ["player_id", "cues"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "cue_clear",
+                "description": "清除当前绑定窗口的全部时间轴打点。只有用户要求取消预看计划或重新打点时调用。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "player_id": { "type": "string", "description": "当前播放窗口编号。" }
+                    },
+                    "required": ["player_id"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "my_followings",
                 "description": "读取当前账号关注了多少个 UP 主，并按页返回关注列表。page 从 1 开始，每页 20 个。",
                 "parameters": {
@@ -868,6 +946,7 @@ pub const CHAT_SYSTEM_PROMPT: &str = "你是 O11A1 的 Bilibili Agent，和用�
 - 给出 BVID、UP 名、时间点或链接，让用户能核对。\n\
 - 只有用户明确要求点赞、投币、收藏、改收藏夹、关注或发私信时，才执行对应操作，不要替用户做决定。\n\
 - 私信操作：先用 dm_sessions 找到对方的 talker_id，再用 dm_thread 读取上下文；只有用户明确要求回复某人、且收件人和内容都清楚时才用 dm_send。收件人不确定时先问用户，不要猜。\n\
+- 一起看：先用 player_now 确认真实窗口和 bvid。可以自由调用 subtitles / danmaku / watch_clip 预看；把计划用 cue_plan 写到同一个 player_id。skip_offer 只提案，等用户确认，不要直接控制播放器。\n\
 - 用户要求评分时，按评分卡给出分数、看 / 不看、一句话结论和依据。\n\
 - 收藏夹操作：先 favorites_audit 做只读审计；新建 / 改名 / 删除空夹用 favorites_manage；单个视频收藏用 favorite；按字典批量覆盖用 favorites_assign。默认收藏夹不能删除；非空夹先移动视频，删除前必须验证为空。\n\
 - 用户给出 bvid → 收藏夹字典时，用 favorites_assign 原样覆盖；不要改动字典之外的视频，也不要顺手取消或新增未要求的收藏。\n\
@@ -1345,6 +1424,9 @@ mod tests {
             "dm_sessions",
             "dm_thread",
             "dm_send",
+            "player_now",
+            "cue_plan",
+            "cue_clear",
             "my_followings",
             "collect",
             "follow",
@@ -1358,7 +1440,7 @@ mod tests {
             assert!(!chat.iter().any(|item| item == removed), "chat schema kept {removed}");
         }
         assert!(watch.iter().any(|item| item == "rate_video"), "watch schema lost rate_video");
-        assert_eq!(chat.len(), 30);
+        assert_eq!(chat.len(), 33);
         assert_eq!(tool_label("web_search"), "网页搜索");
         assert_eq!(tool_label("video_peaks"), "高能时刻");
         assert_eq!(tool_label("history"), "历史");
@@ -1373,6 +1455,9 @@ mod tests {
         assert_eq!(tool_label("dm_sessions"), "私信会话");
         assert_eq!(tool_label("dm_thread"), "私信对话");
         assert_eq!(tool_label("dm_send"), "发送私信");
+        assert_eq!(tool_label("player_now"), "播放状态");
+        assert_eq!(tool_label("cue_plan"), "时间轴打点");
+        assert_eq!(tool_label("cue_clear"), "清除打点");
         assert_eq!(tool_label("subtitles"), "字幕");
         assert_eq!(tool_label("danmaku"), "弹幕");
         assert_eq!(tool_label("comments"), "评论");
