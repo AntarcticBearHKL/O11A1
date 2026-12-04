@@ -6435,7 +6435,7 @@ button.dy-stat:hover { color: var(--text); }
 /* Private messages use the whole canvas: flat tabs, a full-bleed split and no
    inner window/card around the conversation. */
 .page.page-messages:has(.dmx-shell) {
-  padding: 102px 0 104px;
+  padding: 88px 0 0;
 }
 .page.page-messages:has(.dmx-shell) .page-inner {
   max-width: none;
@@ -6523,12 +6523,30 @@ button.dy-stat:hover { color: var(--text); }
   background: transparent;
 }
 .dmx-side { background: transparent; }
+.dmx-sessions { padding-bottom: 130px; }
 .dmx-thread { background: transparent; }
-.dmx-composer { background: transparent; }
+
+/* The chat now fills to the bottom of the window. The composer floats above
+   the global dock instead of sitting under it, so it stays visible. */
+.dmx-composer {
+  margin: 0 18px 116px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: 0 16px 32px -28px rgba(20, 18, 14, 0.45);
+}
+.dmx-composer:focus-within { border-color: var(--accent); }
+.dmx-composer-input {
+  border: 0;
+  background: transparent;
+  padding-left: 10px;
+}
+.dmx-composer-input:focus { border: 0; }
 
 @media (max-width: 900px) {
   .page.page-messages:has(.dmx-shell) {
-    padding: 102px 0 120px;
+    padding: 88px 0 120px;
   }
   .page.page-messages:has(.dmx-shell) .page-inner {
     height: auto;
@@ -6536,4 +6554,5 @@ button.dy-stat:hover { color: var(--text); }
   }
   .dmx-shell { flex: none; }
   .page.page-messages:has(.dmx-shell) .tabs { padding: 0 20px; }
+  .dmx-composer { margin-bottom: 12px; }
 }
