@@ -6428,3 +6428,88 @@ button.dy-stat:hover { color: var(--text); }
   .dmx-chat-actions { width: 100%; }
   .dmx-composer-input { min-width: 0; }
 }
+
+/* Private messages use the whole canvas: flat tabs, a full-bleed split and no
+   inner window/card around the conversation. */
+.page.page-messages:has(.dmx-shell) {
+  padding: 102px 0 104px;
+}
+.page.page-messages:has(.dmx-shell) .page-inner {
+  max-width: none;
+  height: 100%;
+}
+.page.page-messages:has(.dmx-shell) .page-head {
+  margin: 0;
+  padding: 0;
+}
+.page.page-messages:has(.dmx-shell) .page-actions {
+  width: 100%;
+}
+.page.page-messages .tabs {
+  display: flex;
+  width: 100%;
+  gap: 26px;
+  padding: 0;
+  border-bottom: 1px solid var(--line);
+}
+.page.page-messages:has(.dmx-shell) .tabs {
+  padding: 0 32px;
+}
+.page.page-messages .tab {
+  position: relative;
+  height: 42px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 12.5px;
+  animation: none;
+  box-shadow: none;
+}
+.page.page-messages .tab:hover {
+  background: transparent;
+  color: var(--text);
+  transform: none;
+}
+.page.page-messages .tab.active {
+  background: transparent;
+  color: var(--text);
+  font-weight: 600;
+  animation: none;
+  box-shadow: none;
+}
+.page.page-messages .tab.active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.dmx-shell {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.dmx-side { background: transparent; }
+.dmx-thread { background: transparent; }
+.dmx-composer { background: transparent; }
+
+@media (max-width: 900px) {
+  .page.page-messages:has(.dmx-shell) {
+    padding: 102px 0 120px;
+  }
+  .page.page-messages:has(.dmx-shell) .page-inner {
+    height: auto;
+    min-height: 100%;
+  }
+  .dmx-shell { flex: none; }
+  .page.page-messages:has(.dmx-shell) .tabs { padding: 0 20px; }
+}
