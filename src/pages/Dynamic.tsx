@@ -475,7 +475,7 @@ export default function Dynamic() {
                   className={`dy-tab${filter === tab.key ? ' active' : ''}`}
                   onClick={() => setFilter(tab.key)}
                 >
-                  {tab.label}<span>{counts[tab.key]}</span>
+                  <span className="dy-tab-label">{tab.label}<span className="dy-tab-count">{counts[tab.key]}</span></span>
                 </button>
               ))}
             </div>

@@ -5539,15 +5539,17 @@ html, body, #root {
 
 .dy-toolbar {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   gap: 24px;
+  min-height: 46px;
   margin: 0 0 18px;
   border-bottom: 1px solid var(--line);
 }
 .dy-tabs {
   display: flex;
-  align-items: flex-end;
+  align-items: stretch;
+  height: 46px;
   gap: 26px;
   overflow-x: auto;
   scrollbar-width: none;
@@ -5555,10 +5557,9 @@ html, body, #root {
 .dy-tabs::-webkit-scrollbar { display: none; }
 .dy-tab {
   position: relative;
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  height: 41px;
+  display: flex;
+  align-items: center;
+  height: 46px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -5568,7 +5569,8 @@ html, body, #root {
   white-space: nowrap;
   cursor: pointer;
 }
-.dy-tab span { color: var(--text-faint); font-size: 10px; font-variant-numeric: tabular-nums; }
+.dy-tab-label { display: inline-flex; align-items: baseline; gap: 6px; }
+.dy-tab-count { color: var(--text-faint); font-size: 10px; font-variant-numeric: tabular-nums; }
 .dy-tab::after {
   content: '';
   position: absolute;
@@ -5585,8 +5587,8 @@ html, body, #root {
 .dy-toolbar-meta {
   display: flex;
   align-items: center;
+  height: 46px;
   gap: 8px;
-  padding-bottom: 6px;
   color: var(--text-faint);
   font-size: 10px;
   white-space: nowrap;
@@ -6074,7 +6076,7 @@ button.dy-stat:hover { color: var(--text); }
 @media (max-width: 780px) {
   .page.page-dynamic { padding: 100px 18px 124px; }
   .dy-toolbar { align-items: flex-start; flex-direction: column; gap: 0; }
-  .dy-toolbar-meta { padding: 0 0 8px; }
+  .dy-toolbar-meta { height: auto; min-height: 34px; padding: 0 0 8px; }
   .dy-video { grid-template-columns: minmax(0, 1fr); }
   .dy-video-cover { aspect-ratio: 16 / 9; }
   .dy-media { grid-template-columns: repeat(2, minmax(0, 1fr)); }
