@@ -2066,7 +2066,103 @@ impl Session {
         Ok(page)
     }
 
+    // -- 发送私信 -----------------------------------------------------------
+}
+
+impl Session {
+    /// Send one text private message through the web IM endpoint. The web
+    /// client signs the receiver fields with WBI and sends both `csrf` and
+    /// `csrf_token`; Bilibili applies its own privacy/risk checks on top.
+    pub async fn dm_send(&self, talker_id: i64, text: &str) -> Result<()> {
+        let text = text.trim();
+        if text.is_empty() {
+            bail!("私信内容不能为空");
+        }
+        if talker_id <= 0 {
+            bail!("私信会话无效");
+        }
+        let sender_uid = self.account_mid().await?;
+        let csrf = self.csrf_cookie()?;
+        let dev_id = dm_device_id();
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|value| value.as_secs())
+            .unwrap_or(0);
+        let content = serde_json::json!({ "content": text }).to_string();
+        let fields = [
+            ("msg[sender_uid]", sender_uid.to_string()),
+            ("msg[receiver_id]", talker_id.to_string()),
+            ("msg[receiver_type]", "1".to_string()),
+            ("msg[msg_type]", "1".to_string()),
+            ("msg[msg_status]", "0".to_string()),
+            ("msg[dev_id]", dev_id.to_string()),
+            ("msg[timestamp]", timestamp.to_string()),
+            ("msg[content]", content),
+            ("msg[new_face_version]", "1".to_string()),
+            ("from_firework", "0".to_string()),
+            ("build", "0".to_string()),
+            ("mobi_app", "web".to_string()),
+            ("csrf", csrf.clone()),
+            ("csrf_token", csrf),
+        ];
+        let body = fields
+            .iter()
+            .map(|(key, value)| format!("{}={}", encode_component(key), encode_component(value)))
+            .collect::<Vec<_>>()
+            .join("&");
+        // The web client sends the same receiver fields as signed WBI query
+        // parameters. Keep an unsigned fallback for an endpoint/key hiccup.
+        let signed = self
+            .sign(
+                vec![
+                    ("w_sender_uid".to_string(), sender_uid.to_string()),
+                    ("w_receiver_id".to_string(), talker_id.to_string()),
+                    ("w_dev_id".to_string(), dev_id.to_string()),
+                ],
+                false,
+            )
+            .await
+            .ok();
+        let url = match signed {
+            Some(query) => format!("{DM_SEND_URL}?{query}"),
+            None => DM_SEND_URL.to_string(),
+        };
+        let (code, message) = self
+            .post_form_code("dm_send", &url, "https://message.bilibili.com/", body)
+            .await?;
+        if code != 0 {
+            bail!("发送私信失败：{message}（code={code}）");
+        }
+        Ok(())
+    }
+
     // -- 关注 / 粉丝 (relations) -------------------------------------------
+}
+
+/// Stable per-process web-IM device id. Bilibili only needs a UUID-shaped
+/// value; keeping one for the process avoids rotating the device on every
+/// message.
+fn dm_device_id() -> &'static str {
+    static DEVICE: OnceLock<String> = OnceLock::new();
+    DEVICE.get_or_init(|| {
+        use md5::{Digest, Md5};
+        let seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|value| value.as_nanos())
+            .unwrap_or(0);
+        let mut hasher = Md5::new();
+        hasher.update(format!("{seed}-{}-dm", std::process::id()).as_bytes());
+        let digest = format!("{:x}", hasher.finalize());
+        format!(
+            "{}-{}-4{}-{}-{}",
+            &digest[0..8],
+            &digest[8..12],
+            &digest[12..15],
+            &digest[15..19],
+            &digest[19..31]
+        )
+        .to_uppercase()
+    })
 }
 
 impl Session {

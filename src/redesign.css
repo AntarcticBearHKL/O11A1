@@ -6401,11 +6401,13 @@ button.dy-stat:hover { color: var(--text); }
   border: 1px solid var(--line);
   border-radius: 9px;
   background: var(--surface);
-  color: var(--text-faint);
+  color: var(--text);
   font-size: 11px;
-  cursor: default;
+  outline: none;
+  cursor: text;
 }
 .dmx-composer-input::placeholder { color: var(--text-faint); }
+.dmx-composer-input:focus { border-color: var(--accent); }
 .dmx-composer-send {
   height: 34px;
   padding: 0 13px;
@@ -6418,7 +6420,8 @@ button.dy-stat:hover { color: var(--text); }
   white-space: nowrap;
   cursor: pointer;
 }
-.dmx-composer-send:hover { background: color-mix(in srgb, var(--accent) 88%, #000); }
+.dmx-composer-send:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, #000); }
+.dmx-composer-send:disabled { opacity: 0.5; cursor: default; }
 
 @media (max-width: 900px) {
   .dmx-shell { grid-template-columns: minmax(0, 1fr); height: auto; }
@@ -6444,6 +6447,8 @@ button.dy-stat:hover { color: var(--text); }
 }
 .page.page-messages:has(.dmx-shell) .page-actions {
   width: 100%;
+  padding: 0 32px;
+  border-bottom: 1px solid var(--line);
 }
 .page.page-messages .tabs {
   display: flex;
@@ -6453,8 +6458,27 @@ button.dy-stat:hover { color: var(--text); }
   border-bottom: 1px solid var(--line);
 }
 .page.page-messages:has(.dmx-shell) .tabs {
-  padding: 0 32px;
+  flex: 1;
+  width: auto;
+  padding: 0;
+  border-bottom: 0;
 }
+.dmx-tab-refresh {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  margin-left: 10px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+.dmx-tab-refresh:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.dmx-tab-refresh:disabled { opacity: 0.5; cursor: default; }
 .page.page-messages .tab {
   position: relative;
   height: 42px;

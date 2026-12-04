@@ -1366,6 +1366,14 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 .await
                 .map_err(e)?)
         }
+        "messages.dm.send" => {
+            let session = app.session().await?;
+            session
+                .dm_send(num(&params, "talker"), &text(&params, "text"))
+                .await
+                .map_err(e)?;
+            Ok(json!(true))
+        }
 
         // ---- member --------------------------------------------------------
         "member.vip" => {

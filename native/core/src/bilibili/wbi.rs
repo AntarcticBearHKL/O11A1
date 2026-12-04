@@ -233,9 +233,13 @@ pub(super) const MSG_LIKE_URL: &str = "https://api.bilibili.com/x/msgfeed/like";
 pub(super) const DM_SESSIONS_URL: &str =
     "https://api.vc.bilibili.com/session_svr/v1/session_svr/get_sessions";
 
-/// 私信内容 (`svr_sync`, READ ONLY).
+/// 私信内容 (`svr_sync`).
 pub(super) const DM_MESSAGES_URL: &str =
     "https://api.vc.bilibili.com/svr_sync/v1/svr_sync/fetch_session_msgs";
+
+/// 发送私信 (`web_im`).
+pub(super) const DM_SEND_URL: &str =
+    "https://api.vc.bilibili.com/web_im/v1/web_im/send_msg";
 
 /// 关注 / 粉丝 lists.
 pub(super) const RELATION_FOLLOWINGS_URL: &str = "https://api.bilibili.com/x/relation/followings";

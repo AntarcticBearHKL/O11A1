@@ -4,7 +4,7 @@ import { useApp } from '../context';
 import type { DmMessage, DmPage, DmSession, MsgPage } from '../types';
 import { Empty, ErrorBox, LoadingText, PageHead, Tabs } from '../components/Common';
 import { ImageViewer } from '../components/ImageViewer';
-import { IconBubble, IconLink, IconRefresh } from '../components/Icons';
+import { IconBubble, IconRefresh } from '../components/Icons';
 
 const TABS = ['回复我的', '@我的', '收到的赞', '私信'];
 const KINDS = ['reply', 'at', 'like', 'dm'];
@@ -56,12 +56,6 @@ function dmClock(ts: number): string {
   return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
 }
 
-function dmWebUrl(talkerId?: number): string {
-  return talkerId && talkerId > 0
-    ? `https://message.bilibili.com/#/whisper/mid${talkerId}`
-    : 'https://message.bilibili.com/';
-}
-
 export default function Messages() {
   const { account, navigate, toast } = useApp();
   const [tab, setTab] = useState(0);
@@ -79,6 +73,8 @@ export default function Messages() {
   const [threadMore, setThreadMore] = useState(false);
   const [threadError, setThreadError] = useState('');
   const [minSeqno, setMinSeqno] = useState(0);
+  const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState(false);
   const [viewer, setViewer] = useState<{ images: string[]; index: number } | null>(null);
 
   const chatRef = useRef<HTMLDivElement>(null);
@@ -193,6 +189,7 @@ export default function Messages() {
     setThreadMore(false);
     setThreadError('');
     setMinSeqno(0);
+    setDraft('');
     setLoading(true);
     try {
       const page = await call<DmPage>('messages.dm.messages', { talker: session.talker_id });
@@ -280,8 +277,41 @@ export default function Messages() {
     return count ? `${label} ${count}` : label;
   });
 
-  const openWebDm = () => {
-    void window.o11a1?.shell?.open(dmWebUrl(thread?.talker_id));
+  const refreshDm = () => {
+    void loadDmSessions(false);
+    if (thread) void openThread(thread);
+  };
+
+  const sendMessage = async () => {
+    const text = draft.trim();
+    if (!account || !thread || !text || sending) return;
+    const talker = thread.talker_id;
+    const tempSeqno = -Date.now();
+    const temp: DmMessage = {
+      sender_uid: account.mid,
+      text,
+      timestamp: Math.floor(Date.now() / 1000),
+      seqno: tempSeqno,
+      msg_type: 1,
+      msg_status: 0,
+      image: '',
+    };
+    setDraft('');
+    setSending(true);
+    setThreadMessages((current) => [...current, temp]);
+    scrollToBottomRef.current = true;
+    try {
+      await call('messages.dm.send', { talker, text });
+      setSessions((current) => current.map((row) => row.talker_id === talker
+        ? { ...row, preview: text, at_time: temp.timestamp }
+        : row));
+    } catch (reason: any) {
+      setThreadMessages((current) => current.filter((message) => message.seqno !== tempSeqno));
+      setDraft(text);
+      toast(reason?.message || String(reason), true);
+    } finally {
+      setSending(false);
+    }
   };
 
   const showLoading = loading && (tab === 3 ? !sessions.length : !items.length);
@@ -297,6 +327,17 @@ export default function Messages() {
             setTab(next);
           }}
         />
+        {tab === 3 ? (
+          <button
+            type="button"
+            className="dmx-tab-refresh"
+            onClick={refreshDm}
+            disabled={dmRefreshing || loading}
+            title="刷新私信"
+          >
+            <IconRefresh size={14} className={dmRefreshing ? 'dmx-spin' : undefined} />
+          </button>
+        ) : null}
       </PageHead>
 
       {showLoading ? <LoadingText label={tab === 3 ? '正在加载私信' : '正在加载消息'} /> : error ? <ErrorBox error={error} onRetry={() => load(tab)} /> : null}
@@ -304,23 +345,6 @@ export default function Messages() {
       {!error ? (tab === 3 ? (
         <div className="dmx-shell">
           <aside className="dmx-side">
-            <div className="dmx-side-head">
-              <div>
-                <div className="dmx-side-title">私信</div>
-                <div className="dmx-side-sub">
-                  {sessions.length} 个会话{dmUnread > 0 ? ` · ${dmUnread > 99 ? '99+' : dmUnread} 条未读` : ''}
-                </div>
-              </div>
-              <button
-                type="button"
-                className="dmx-icon-btn"
-                onClick={() => void loadDmSessions(false)}
-                disabled={dmRefreshing}
-                title="刷新私信"
-              >
-                <IconRefresh size={15} className={dmRefreshing ? 'dmx-spin' : undefined} />
-              </button>
-            </div>
             <div className="dmx-sessions">
               {sessions.map((session) => {
                 const active = thread?.talker_id === session.talker_id;
@@ -358,24 +382,6 @@ export default function Messages() {
           <section className="dmx-chat">
             {thread ? (
               <>
-                <header className="dmx-chat-head">
-                  <span className="dmx-chat-avatar">
-                    {thread.face ? (
-                      <img src={cover(thread.face)} alt="" referrerPolicy="no-referrer" />
-                    ) : dmInitial(thread)}
-                  </span>
-                  <div className="dmx-chat-identity">
-                    <span className="dmx-chat-name">{dmDisplayName(thread)}</span>
-                    <span className="dmx-chat-meta">UID {thread.talker_id} · 私信</span>
-                  </div>
-                  <div className="dmx-chat-actions">
-                    <button type="button" className="dmx-ghost-btn" onClick={() => { void openThread(thread); }} disabled={loading}>刷新</button>
-                    <button type="button" className="dmx-ghost-btn primary" onClick={openWebDm}>
-                      <IconLink size={12} /> 在 B 站回复
-                    </button>
-                  </div>
-                </header>
-
                 <div className="dmx-thread" ref={chatRef}>
                   {threadMore ? <button type="button" className="dmx-load-earlier" onClick={loadEarlier}>加载更早的消息</button> : null}
                   {threadError ? <div className="dmx-system">{threadError}</div> : null}
@@ -428,8 +434,27 @@ export default function Messages() {
                 </div>
 
                 <footer className="dmx-composer">
-                  <input className="dmx-composer-input" readOnly placeholder="当前版本只读同步，发送请到 B 站" />
-                  <button type="button" className="dmx-composer-send" onClick={openWebDm}>在 B 站回复</button>
+                  <input
+                    className="dmx-composer-input"
+                    value={draft}
+                    onChange={(event) => setDraft(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                        event.preventDefault();
+                        void sendMessage();
+                      }
+                    }}
+                    placeholder="输入私信…"
+                    maxLength={500}
+                  />
+                  <button
+                    type="button"
+                    className="dmx-composer-send"
+                    onClick={() => { void sendMessage(); }}
+                    disabled={!draft.trim() || sending}
+                  >
+                    {sending ? '发送中…' : '发送'}
+                  </button>
                 </footer>
               </>
             ) : (
