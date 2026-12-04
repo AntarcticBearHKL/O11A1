@@ -5602,30 +5602,36 @@ html, body, #root {
   align-items: start;
 }
 .dy-feed { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
-.dy-day { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
-.dy-day + .dy-day { margin-top: 34px; }
+.dy-day { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.dy-day + .dy-day { margin-top: 42px; }
+/* The day marker sits on the same optical left edge as the card's inner
+   content (1px border + 20px padding), so the rounded cards and the date
+   read as one column instead of two competing alignments. */
 .dy-day-head {
   display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 20px;
-  padding: 4px 2px 0;
+  align-items: baseline;
+  justify-content: flex-start;
+  gap: 14px;
+  padding: 2px 21px 0;
+  margin-bottom: 12px;
 }
 .dy-day-label {
   color: var(--text);
-  font-size: clamp(32px, 3.2vw, 44px);
-  font-weight: 800;
-  line-height: 0.95;
-  letter-spacing: -0.065em;
+  font-size: clamp(28px, 2.5vw, 34px);
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.04em;
   white-space: nowrap;
 }
 .dy-day-count {
   flex: 0 0 auto;
-  padding-bottom: 3px;
-  color: var(--text-faint);
-  font-size: 10.5px;
+  padding: 0 0 0 13px;
+  border-left: 1px solid var(--line-strong);
+  color: var(--text-dim);
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.04em;
+  line-height: 1.2;
+  letter-spacing: 0.03em;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
