@@ -5363,7 +5363,11 @@ html, body, #root {
 }
 
 .settings-nav {
-  top: 24px;
+  /* Sticky inside a grid whose row grows with a long settings pane adds the
+     inset as a top gap at rest. A flat settings rail simply scrolls with the
+     page and always starts level with the first row on the right. */
+  position: static;
+  top: auto;
   padding: 2px 30px 28px 0;
   grid-auto-rows: 44px;
   gap: 0;
