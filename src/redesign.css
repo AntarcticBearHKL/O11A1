@@ -6567,3 +6567,154 @@ button.dy-stat:hover { color: var(--text); }
   font-size: 12px;
   letter-spacing: 0.01em;
 }
+
+/* The messages tab row is one flat line for both the DM and notification
+   views; the refresh button is the only action on the right. */
+.page.page-messages .page-actions {
+  width: 100%;
+  padding: 0;
+  border-bottom: 1px solid var(--line);
+}
+.page.page-messages .tabs {
+  flex: 1;
+  width: auto;
+  padding: 0;
+  border-bottom: 0;
+}
+.page.page-messages:has(.dmx-shell) .page-actions {
+  padding: 0 32px;
+}
+
+/* ------------------------------------------------------------ notifications */
+
+.notice-page {
+  max-width: 920px;
+  margin: 0 auto;
+  padding: 0 0 40px;
+}
+.notice-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 2px 0 14px;
+  border-bottom: 1px solid var(--line);
+}
+.notice-summary-title {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.notice-summary-counts {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  color: var(--text-faint);
+  font-size: 10px;
+}
+.notice-summary-counts strong {
+  margin-left: 3px;
+  color: var(--text-dim);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.notice-day { margin-top: 18px; }
+.notice-day-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 4px;
+  color: var(--text-faint);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.notice-day-head::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+.notice-row {
+  display: flex;
+  gap: 12px;
+  padding: 14px 2px;
+  border-bottom: 1px solid var(--line);
+}
+.notice-avatar {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+  overflow: hidden;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 700;
+}
+.notice-avatar img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.notice-main { flex: 1; min-width: 0; }
+.notice-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.notice-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.notice-kind {
+  flex: none;
+  height: 16px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 16px;
+}
+.notice-kind.reply { background: var(--accent-soft); color: var(--accent); }
+.notice-kind.at { background: rgba(201, 154, 79, 0.16); color: #a97a2f; }
+.notice-kind.like { background: rgba(217, 120, 97, 0.15); color: #c25643; }
+.notice-time {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-faint);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+}
+.notice-title {
+  display: -webkit-box;
+  overflow: hidden;
+  margin-top: 6px;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.notice-detail {
+  display: -webkit-box;
+  overflow: hidden;
+  margin-top: 3px;
+  color: var(--text-dim);
+  font-size: 11.5px;
+  line-height: 1.6;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.notice-count { margin-top: 6px; color: var(--text-faint); font-size: 9.5px; }
+.notice-more { display: flex; justify-content: center; padding: 24px 0 0; }
+.notice-end { padding: 24px 0 0; text-align: center; color: var(--text-faint); font-size: 10px; }
+.notice-page > .empty { padding: 80px 20px; }
+
+@media (max-width: 780px) {
+  .notice-page { padding: 0 0 28px; }
+  .notice-summary { flex-direction: column; align-items: flex-start; gap: 8px; }
+  .notice-row { padding: 12px 0; }
+  .notice-avatar { width: 34px; height: 34px; flex-basis: 34px; }
+}

@@ -1,13 +1,21 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { call, cover, relativeTime } from '../api';
 import { useApp } from '../context';
-import type { DmMessage, DmPage, DmSession, MsgPage } from '../types';
+import type { DmMessage, DmPage, DmSession, MsgItem, MsgPage } from '../types';
 import { Empty, ErrorBox, PageHead, Tabs } from '../components/Common';
 import { ImageViewer } from '../components/ImageViewer';
 import { IconBubble, IconRefresh } from '../components/Icons';
 
-const TABS = ['回复我的', '@我的', '收到的赞', '私信'];
-const KINDS = ['reply', 'at', 'like', 'dm'];
+type NoticeKind = 'reply' | 'at' | 'like';
+type NoticeItem = MsgItem & { kind: NoticeKind };
+type MsgCursor = MsgPage['cursor'];
+
+const NOTICE_KINDS: NoticeKind[] = ['reply', 'at', 'like'];
+const NOTICE_LABELS: Record<NoticeKind, string> = {
+  reply: '回复',
+  at: '@我',
+  like: '赞',
+};
 
 function dmDisplayName(session: DmSession | null): string {
   return session?.name?.trim() || '未知用户';
@@ -61,7 +69,7 @@ function dmDayKey(ts: number): string {
 }
 
 function dmDayLabel(ts: number): string {
-  if (!ts) return '';
+  if (!ts) return '更早';
   const date = new Date(ts * 1000);
   const today = new Date();
   const startToday = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
@@ -83,14 +91,12 @@ export default function Messages() {
   const { account, navigate, toast } = useApp();
   const [tab, setTab] = useState(0);
   const [unread, setUnread] = useState<any>(null);
-  const [items, setItems] = useState<any[]>([]);
-  const [cursor, setCursor] = useState<any>(null);
-  const [hasMore, setHasMore] = useState(false);
+  const [notices, setNotices] = useState<NoticeItem[]>([]);
+  const [noticeHasMore, setNoticeHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [sessions, setSessions] = useState<DmSession[]>([]);
   const [dmUnread, setDmUnread] = useState(0);
-  const [dmRefreshing, setDmRefreshing] = useState(false);
   const [thread, setThread] = useState<DmSession | null>(null);
   const [threadMessages, setThreadMessages] = useState<DmMessage[]>([]);
   const [threadMore, setThreadMore] = useState(false);
@@ -98,16 +104,24 @@ export default function Messages() {
   const [minSeqno, setMinSeqno] = useState(0);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
-  const [dmPreloaded, setDmPreloaded] = useState(false);
-  const [unreadReady, setUnreadReady] = useState(false);
-  const [booted, setBooted] = useState(false);
   const [viewer, setViewer] = useState<{ images: string[]; index: number } | null>(null);
 
   const chatRef = useRef<HTMLDivElement>(null);
   const scrollToBottomRef = useRef(false);
   const prependRef = useRef<{ height: number; top: number } | null>(null);
   const threadRequestRef = useRef(0);
-  const showLoading = loading && (tab === 3 ? !sessions.length : !items.length);
+  const noticeCursorRef = useRef<Record<NoticeKind, MsgCursor | null>>({
+    reply: null,
+    at: null,
+    like: null,
+  });
+  const noticeEndedRef = useRef<Record<NoticeKind, boolean>>({
+    reply: false,
+    at: false,
+    like: false,
+  });
+
+  const showLoading = loading && (tab === 0 ? !sessions.length : !notices.length);
 
   const applySessions = useCallback((rows: DmSession[]) => {
     setSessions(rows);
@@ -119,109 +133,89 @@ export default function Messages() {
   }, []);
 
   const loadUnread = useCallback(() => {
-    call('messages.unread')
-      .then(setUnread)
-      .catch(() => {})
-      .finally(() => setUnreadReady(true));
+    call('messages.unread').then(setUnread).catch(() => {});
   }, []);
 
-  const loadDmSessions = useCallback(async (silent = false) => {
-    if (!account) return;
-    if (!silent) setDmRefreshing(true);
-    try {
-      const rows = await call<DmSession[]>('messages.dm.sessions');
-      applySessions(rows);
-    } catch (reason: any) {
-      if (!silent) toast(reason?.message || String(reason), true);
-    } finally {
-      if (!silent) setDmRefreshing(false);
-    }
-  }, [account, applySessions, toast]);
+  const loadDm = useCallback(async () => {
+    const rows = await call<DmSession[]>('messages.dm.sessions');
+    applySessions(rows);
+  }, [applySessions]);
 
-  const load = useCallback(async (nextTab: number, pageCursor: any = null, append = false) => {
+  const fetchNotices = useCallback(async (reset: boolean) => {
+    const kinds = reset
+      ? NOTICE_KINDS
+      : NOTICE_KINDS.filter((kind) => !noticeEndedRef.current[kind]);
+    if (!kinds.length) {
+      setNoticeHasMore(false);
+      return;
+    }
+    const results = await Promise.all(kinds.map(async (kind) => {
+      const cursor = reset ? null : noticeCursorRef.current[kind];
+      const page = cursor
+        ? await call<MsgPage>('messages.page', { kind, cursor })
+        : await call<MsgPage>('messages.list', { kind });
+      return { kind, page };
+    }));
+    setNotices((current) => {
+      const base = reset ? [] : current;
+      const map = new Map(base.map((item) => [`${item.kind}-${item.id}`, item]));
+      for (const { kind, page } of results) {
+        for (const item of page.items) {
+          map.set(`${kind}-${item.id}`, { ...item, kind });
+        }
+      }
+      return [...map.values()].sort((a, b) => b.time - a.time);
+    });
+    for (const { kind, page } of results) {
+      noticeCursorRef.current[kind] = page.is_end ? null : page.cursor;
+      noticeEndedRef.current[kind] = page.is_end || !page.cursor?.id;
+    }
+    setNoticeHasMore(NOTICE_KINDS.some((kind) => !noticeEndedRef.current[kind]));
+  }, []);
+
+  const load = useCallback(async (nextTab: number) => {
     if (!account) return;
     setLoading(true);
     setError('');
     try {
-      if (nextTab === 3) {
-        const rows = await call<DmSession[]>('messages.dm.sessions');
-        applySessions(rows);
+      if (nextTab === 0) {
+        await loadDm();
       } else {
-        const page = pageCursor
-          ? await call<MsgPage>('messages.page', { kind: KINDS[nextTab], cursor: pageCursor })
-          : await call<MsgPage>('messages.list', { kind: KINDS[nextTab] });
-        setItems((current) => append ? [...current, ...page.items] : page.items);
-        setCursor(page.cursor);
-        setHasMore(!page.is_end);
+        await fetchNotices(true);
       }
-    } catch (reason: any) { setError(reason?.message || String(reason)); }
-    finally { setLoading(false); }
-  }, [account, applySessions]);
+    } catch (reason: any) {
+      setError(reason?.message || String(reason));
+    } finally {
+      setLoading(false);
+    }
+  }, [account, fetchNotices, loadDm]);
 
   useEffect(() => {
     loadUnread();
   }, [account?.mid, loadUnread]);
 
-  useEffect(() => {
-    setBooted(false);
-    setDmPreloaded(false);
-    setUnreadReady(false);
-    setUnread(null);
-  }, [account?.mid]);
-
-  // Preload the DM sessions on entering Messages so the private tab can carry
-  // an unread count even before the user opens it. This is what makes a DM
-  // visible when the page would otherwise land on an empty reply list.
-  useEffect(() => {
-    if (!account) return;
-    let cancelled = false;
-    call<DmSession[]>('messages.dm.sessions')
-      .then((rows) => { if (!cancelled) applySessions(rows); })
-      .catch(() => {})
-      .finally(() => { if (!cancelled) setDmPreloaded(true); });
-    return () => { cancelled = true; };
-  }, [account, applySessions]);
-
-  // Keep the session list fresh while the Messages page is mounted. The
-  // endpoint is cheap after the first pass because user cards are cached.
+  // A light session sync keeps the private tab's unread count alive while the
+  // page is open, without polling the full conversation.
   useEffect(() => {
     if (!account) return;
     const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void loadDmSessions(true);
+      if (document.visibilityState === 'visible') {
+        void call<DmSession[]>('messages.dm.sessions').then(applySessions).catch(() => {});
+      }
     }, 45000);
     return () => window.clearInterval(timer);
-  }, [account, loadDmSessions]);
+  }, [account, applySessions]);
 
   useEffect(() => {
-    setItems([]);
     setThread(null);
     setThreadMessages([]);
+    setThreadMore(false);
     setThreadError('');
     setViewer(null);
-    setCursor(null);
-    setHasMore(false);
-    load(tab);
+    setDraft('');
+    setMinSeqno(0);
+    void load(tab);
   }, [tab, load]);
-
-  // Wait for the first screen's data before revealing any UI. If there are
-  // unread DMs and no reply/@/like unread, open the private tab first instead
-  // of flashing an empty "no new messages" page.
-  useEffect(() => {
-    if (booted || !account || !unreadReady || !dmPreloaded) return;
-    if (tab === 0) {
-      const other = unread
-        ? Math.max(0, Number(unread.reply) || 0)
-          + Math.max(0, Number(unread.at) || 0)
-          + Math.max(0, Number(unread.like) || 0)
-        : 0;
-      if (dmUnread > 0 && other === 0) {
-        setTab(3);
-        return;
-      }
-    }
-    if (showLoading) return;
-    setBooted(true);
-  }, [account, booted, dmPreloaded, dmUnread, showLoading, tab, unread, unreadReady]);
 
   const openThread = async (session: DmSession) => {
     const token = ++threadRequestRef.current;
@@ -289,46 +283,68 @@ export default function Messages() {
   useEffect(() => {
     const onRefresh = () => {
       loadUnread();
-      void loadDmSessions(true);
-      if (tab === 3 && thread) openThread(thread);
-      else load(tab);
+      if (tab === 0) {
+        void load(0);
+        if (thread) void openThread(thread);
+      } else {
+        void load(1);
+      }
     };
     window.addEventListener('o11a1:refresh', onRefresh);
     return () => window.removeEventListener('o11a1:refresh', onRefresh);
     // openThread is intentionally omitted: it is recreated on every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [load, loadDmSessions, loadUnread, tab, thread]);
+  }, [load, loadUnread, tab, thread]);
+
+  const loadMoreNotices = async () => {
+    if (loading || !noticeHasMore) return;
+    setLoading(true);
+    try {
+      await fetchNotices(false);
+    } catch (reason: any) {
+      toast(reason?.message || String(reason), true);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   if (!account) {
     return (
       <>
-        <PageHead eyebrow="社区" title="消息" sub="回复 / @ / 收到的赞 / 私信" />
+        <PageHead eyebrow="社区" title="消息" sub="私信 / 通知" />
         <div className="empty"><strong>请先登录</strong><button className="btn primary" onClick={() => navigate('member')}>去登录</button></div>
       </>
     );
   }
 
-  // The first paint is only the centred loading line; tabs and the DM shell
-  // appear once the first screen has data.
-  if (!booted || showLoading) {
-    return <div className="messages-boot">正在加载消息</div>;
+  // The boot screen owns the whole content area: no tabs, no shell, no empty
+  // states, just the loading line until the first screen has data.
+  if (showLoading) {
+    return <div className="messages-boot">{tab === 0 ? '正在加载消息' : '正在加载通知'}</div>;
   }
 
   const threadImages = threadMessages
     .map((message) => dmMessageImage(message))
     .filter((url): url is string => Boolean(url));
 
-  const tabLabels = TABS.map((label, index) => {
-    if (index === 3) {
-      return dmUnread > 0 ? `${label} ${dmUnread > 99 ? '99+' : dmUnread}` : label;
-    }
-    const count = unread && [unread.reply, unread.at, unread.like][index];
-    return count ? `${label} ${count}` : label;
-  });
+  const noticeUnread = unread
+    ? Math.max(0, Number(unread.reply) || 0)
+      + Math.max(0, Number(unread.at) || 0)
+      + Math.max(0, Number(unread.like) || 0)
+    : 0;
+  const tabLabels = [
+    dmUnread > 0 ? `私信 ${dmUnread > 99 ? '99+' : dmUnread}` : '私信',
+    noticeUnread > 0 ? `通知 ${noticeUnread > 99 ? '99+' : noticeUnread}` : '通知',
+  ];
 
-  const refreshDm = () => {
-    void loadDmSessions(false);
-    if (thread) void openThread(thread);
+  const refreshActive = () => {
+    loadUnread();
+    if (tab === 0) {
+      void load(0);
+      if (thread) void openThread(thread);
+    } else {
+      void load(1);
+    }
   };
 
   const sendMessage = async () => {
@@ -363,9 +379,22 @@ export default function Messages() {
     }
   };
 
+  const noticeGroups: Array<{ key: string; label: string; items: NoticeItem[] }> = [];
+  const noticeCounts: Record<NoticeKind, number> = { reply: 0, at: 0, like: 0 };
+  for (const item of notices) {
+    noticeCounts[item.kind] += 1;
+    const key = dmDayKey(item.time);
+    let group = noticeGroups[noticeGroups.length - 1];
+    if (!group || group.key !== key) {
+      group = { key, label: dmDayLabel(item.time), items: [] };
+      noticeGroups.push(group);
+    }
+    group.items.push(item);
+  }
+
   return (
     <>
-      <PageHead eyebrow="社区" title="消息" sub={unread ? `未读 ${unread.total}` : '回复 / @ / 收到的赞 / 私信'}>
+      <PageHead eyebrow="社区" title="消息" sub="私信 / 通知">
         <Tabs
           tabs={tabLabels}
           active={tab}
@@ -374,22 +403,20 @@ export default function Messages() {
             setTab(next);
           }}
         />
-        {tab === 3 ? (
-          <button
-            type="button"
-            className="dmx-tab-refresh"
-            onClick={refreshDm}
-            disabled={dmRefreshing || loading}
-            title="刷新私信"
-          >
-            <IconRefresh size={14} className={dmRefreshing ? 'dmx-spin' : undefined} />
-          </button>
-        ) : null}
+        <button
+          type="button"
+          className="dmx-tab-refresh"
+          onClick={refreshActive}
+          disabled={loading}
+          title={tab === 0 ? '刷新私信' : '刷新通知'}
+        >
+          <IconRefresh size={14} className={loading ? 'dmx-spin' : undefined} />
+        </button>
       </PageHead>
 
       {error ? <ErrorBox error={error} onRetry={() => load(tab)} /> : null}
 
-      {!error ? (tab === 3 ? (
+      {!error ? (tab === 0 ? (
         <div className="dmx-shell">
           <aside className="dmx-side">
             <div className="dmx-sessions">
@@ -517,22 +544,58 @@ export default function Messages() {
           </section>
         </div>
       ) : (
-        <div className={`msg-list${!items.length && !loading ? ' msg-list-empty' : ''}`}>
-          {items.map((item: any) => (
-            <div className="msg-row" key={item.id} onClick={() => item.title && window.o11a1.shell.open(item.title.startsWith('http') ? item.title : '')}>
-              <img className="avatar" src={cover(item.avatar)} referrerPolicy="no-referrer" alt="" onError={(event) => { (event.target as HTMLImageElement).style.display = 'none'; }} />
-              <div className="msg-main">
-                <div className="msg-line1">
-                  <span className="msg-name">{item.nickname}</span>
-                  <span className="msg-time">{relativeTime(item.time)}</span>
-                  {item.count > 1 ? <span className="msg-count">{item.count}</span> : null}
-                </div>
-                <div className="detail">{item.title || item.detail}</div>
-              </div>
+        <div className="notice-page">
+          <div className="notice-summary">
+            <div className="notice-summary-title">全部通知</div>
+            <div className="notice-summary-counts">
+              <span>回复 <strong>{noticeCounts.reply}</strong></span>
+              <span>@我 <strong>{noticeCounts.at}</strong></span>
+              <span>赞 <strong>{noticeCounts.like}</strong></span>
             </div>
-          ))}
-          {!items.length && !loading ? <Empty title="今天没有新消息" /> : null}
-          {hasMore ? <div className="page-more"><button className="btn" onClick={() => load(tab, cursor, true)}>加载更多</button></div> : null}
+          </div>
+          {notices.length ? (
+            <div className="notice-list">
+              {noticeGroups.map((group) => (
+                <section className="notice-day" key={group.key}>
+                  <div className="notice-day-head">{group.label}</div>
+                  {group.items.map((item) => {
+                    const title = item.title?.trim() || '';
+                    const detail = item.detail?.trim() || '';
+                    return (
+                      <div className={`notice-row ${item.kind}`} key={`${item.kind}-${item.id}`}>
+                        <span className="notice-avatar">
+                          {item.avatar ? (
+                            <img src={cover(item.avatar)} alt="" referrerPolicy="no-referrer" />
+                          ) : (item.nickname || '?').trim().slice(0, 1).toUpperCase()}
+                        </span>
+                        <div className="notice-main">
+                          <div className="notice-line">
+                            <span className="notice-name">{item.nickname || 'Bilibili'}</span>
+                            <span className={`notice-kind ${item.kind}`}>{NOTICE_LABELS[item.kind]}</span>
+                            <span className="notice-time">{item.time ? dmClock(item.time) : ''}</span>
+                          </div>
+                          {title ? <div className="notice-title">{title}</div> : null}
+                          {detail && detail !== title ? <div className="notice-detail">{detail}</div> : null}
+                          {item.count > 1 ? <div className="notice-count">共 {item.count} 条</div> : null}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </section>
+              ))}
+              {noticeHasMore ? (
+                <div className="notice-more">
+                  <button type="button" className="btn" onClick={() => { void loadMoreNotices(); }} disabled={loading}>
+                    {loading ? '加载中…' : '加载更多通知'}
+                  </button>
+                </div>
+              ) : (
+                <div className="notice-end">没有更多通知了</div>
+              )}
+            </div>
+          ) : (
+            <Empty title="还没有通知" hint="回复、@ 和赞会合并显示在这里" />
+          )}
         </div>
       )) : null}
 
