@@ -4924,6 +4924,9 @@ impl FishEngine {
             "favorites_audit" => self.tool_favorites_audit(session, &args),
             "dynamic" => self.tool_dynamic(session, &args),
             "messages" => self.tool_messages(session),
+            "dm_sessions" => self.tool_dm_sessions(session, &args),
+            "dm_thread" => self.tool_dm_thread(session, &args),
+            "dm_send" => self.tool_dm_send(session, &args),
             "my_followings" => self.tool_my_followings(session, &args),
             "collect" => self.tool_collect(session, state, &args),
             "follow" => self.tool_follow(session, state, &args),
@@ -6900,6 +6903,176 @@ impl FishEngine {
         Ok(plain_tool_outcome(
             output,
             format!("未读消息 · {} 条", unread.total),
+        ))
+    }
+
+    /// Recent private-message sessions. The Agent needs the talker id before it
+    /// can read a thread or reply, so this is the entry point for both.
+    fn tool_dm_sessions(
+        &self,
+        session: &Arc<Session>,
+        args: &serde_json::Value,
+    ) -> Result<AgentToolOutcome> {
+        let limit = args
+            .get("limit")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(20)
+            .clamp(1, 50) as usize;
+        let sessions = runtime().block_on(session.dm_sessions())?;
+        let total = sessions.len();
+        let now = now();
+        let offset = local_offset();
+        let items: Vec<serde_json::Value> = sessions
+            .into_iter()
+            .take(limit)
+            .map(|row| {
+                let name = if row.name.trim().is_empty() {
+                    "未知用户".to_string()
+                } else {
+                    row.name
+                };
+                serde_json::json!({
+                    "talker_id": row.talker_id,
+                    "name": name,
+                    "unread": row.unread,
+                    "preview": clip(&row.preview, 140),
+                    "time": verdict_time_text(row.at_time, now, offset),
+                    "timestamp": row.at_time,
+                })
+            })
+            .collect();
+        let count = items.len();
+        let output = serde_json::json!({
+            "count": count,
+            "total": total,
+            "has_more": total > count,
+            "sessions": items,
+            "note": "按 name 找到对方后，把 talker_id 传给 dm_thread 读取上下文；回复前先读最近消息。",
+        });
+        Ok(plain_tool_outcome(
+            output,
+            format!("私信会话 · {count} 个"),
+        ))
+    }
+
+    /// One page of a private-message thread, oldest to newest. `before_seqno`
+    /// pages towards older messages without loading the whole conversation.
+    fn tool_dm_thread(
+        &self,
+        session: &Arc<Session>,
+        args: &serde_json::Value,
+    ) -> Result<AgentToolOutcome> {
+        let talker_id = args
+            .get("talker_id")
+            .and_then(|value| value.as_i64())
+            .unwrap_or(0);
+        if talker_id <= 0 {
+            bail!("dm_thread 需要 talker_id（对方的 UID）");
+        }
+        let before = args
+            .get("before_seqno")
+            .and_then(|value| value.as_i64())
+            .filter(|value| *value > 0);
+        let page = runtime().block_on(async {
+            match before {
+                Some(end_seqno) => session.dm_messages_before(talker_id, end_seqno).await,
+                None => session.dm_messages(talker_id).await,
+            }
+        })?;
+        let my_mid = runtime().block_on(session.account_mid())?;
+        let now = now();
+        let offset = local_offset();
+        let messages: Vec<serde_json::Value> = page
+            .messages
+            .iter()
+            .map(|message| {
+                let kind = if message.msg_status == 1 || message.msg_status == 2 {
+                    "recalled"
+                } else if message.msg_type == 18 {
+                    "system"
+                } else if !message.image.is_empty() {
+                    "image"
+                } else {
+                    "text"
+                };
+                let text = if message.text.trim().is_empty() && kind == "image" {
+                    "[图片]".to_string()
+                } else {
+                    clip(&message.text, 1_000)
+                };
+                let mine = message.sender_uid == my_mid;
+                serde_json::json!({
+                    "sender_uid": message.sender_uid,
+                    "from": if mine { "me" } else { "them" },
+                    "mine": mine,
+                    "kind": kind,
+                    "text": text,
+                    "image": message.image,
+                    "time": verdict_time_text(message.timestamp, now, offset),
+                    "timestamp": message.timestamp,
+                    "seqno": message.seqno,
+                    "msg_type": message.msg_type,
+                    "status": message.msg_status,
+                })
+            })
+            .collect();
+        let count = messages.len();
+        let output = serde_json::json!({
+            "talker_id": talker_id,
+            "count": count,
+            "has_more": page.has_more,
+            "before_seqno": page.min_seqno,
+            "messages": messages,
+            "note": if page.has_more {
+                "要读更早消息，把 before_seqno 传回来。"
+            } else {
+                "已经到达这段对话的最早一页。"
+            },
+        });
+        Ok(plain_tool_outcome(
+            output,
+            format!("私信对话 · {count} 条"),
+        ))
+    }
+
+    /// Send one text private message. The tool description and chat prompt
+    /// require an explicit owner request; the recipient and text are never
+    /// invented here.
+    fn tool_dm_send(
+        &self,
+        session: &Arc<Session>,
+        args: &serde_json::Value,
+    ) -> Result<AgentToolOutcome> {
+        let talker_id = args
+            .get("talker_id")
+            .and_then(|value| value.as_i64())
+            .unwrap_or(0);
+        if talker_id <= 0 {
+            bail!("dm_send 需要 talker_id（收件人的 UID）");
+        }
+        let text = args
+            .get("text")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if text.is_empty() {
+            bail!("dm_send 需要 text");
+        }
+        let chars = text.chars().count();
+        if chars > 500 {
+            bail!("私信最多 500 字，当前 {chars} 字");
+        }
+        runtime().block_on(session.dm_send(talker_id, &text))?;
+        let output = serde_json::json!({
+            "sent": true,
+            "talker_id": talker_id,
+            "chars": chars,
+            "text": clip(&text, 200),
+        });
+        Ok(plain_tool_outcome(
+            output,
+            format!("已发送私信 · {chars} 字"),
         ))
     }
 

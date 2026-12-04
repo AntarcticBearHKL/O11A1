@@ -161,6 +161,24 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
             timeout_s: 60,
         },
         AgentToolSpec {
+            name: "dm_sessions",
+            label: "私信会话",
+            description: "列出最近的私信会话，返回对方 UID、昵称、未读和最新预览。",
+            timeout_s: 60,
+        },
+        AgentToolSpec {
+            name: "dm_thread",
+            label: "私信对话",
+            description: "读取与某个 UID 的私信对话，支持向更早翻页。",
+            timeout_s: 60,
+        },
+        AgentToolSpec {
+            name: "dm_send",
+            label: "发送私信",
+            description: "向指定 UID 发送一条文本私信；只在用户明确要求时调用。",
+            timeout_s: 30,
+        },
+        AgentToolSpec {
             name: "my_followings",
             label: "我的关注",
             description: "关注了多少个 UP 主，并按页返回关注列表（每页 20 个）。",
@@ -218,6 +236,9 @@ pub fn tool_label(name: &str) -> &'static str {
         "favorites_audit" => "收藏夹审计",
         "dynamic" => "动态",
         "messages" => "消息",
+        "dm_sessions" => "私信会话",
+        "dm_thread" => "私信对话",
+        "dm_send" => "发送私信",
         "my_followings" => "我的关注",
         "collect" => "互动",
         "follow" => "关注",
@@ -717,6 +738,50 @@ fn extra_chat_tools() -> serde_json::Value {
         {
             "type": "function",
             "function": {
+                "name": "dm_sessions",
+                "description": "读取最近的私信会话列表，返回对方的 talker_id（即 UID / mid）、昵称、未读数、最新预览和时间。要读取或回复某个人的私信，先用它定位收件人。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "最多返回多少个会话，默认 20。" }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "dm_thread",
+                "description": "读取与某个人的私信对话，按时间从旧到新返回最近一页（最多 20 条）。talker_id 来自 dm_sessions，也可以直接给对方的 UID。要读更早消息时把上一页的 before_seqno 传回来。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "talker_id": { "type": "integer", "minimum": 1, "description": "对方的 UID / mid，可从 dm_sessions 获取。" },
+                        "before_seqno": { "type": "integer", "minimum": 1, "description": "读取更早消息时传上一页的 before_seqno；省略时读最新一页。" }
+                    },
+                    "required": ["talker_id"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "dm_send",
+                "description": "向指定 UID 发送一条文本私信。只有用户明确要求回复或发送、并且收件人和内容都清楚时才调用；不要主动发私信。收件人不确定时先问用户，不要猜。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "talker_id": { "type": "integer", "minimum": 1, "description": "收件人的 UID / mid。" },
+                        "text": { "type": "string", "minLength": 1, "maxLength": 500, "description": "私信正文，最多 500 字。" }
+                    },
+                    "required": ["talker_id", "text"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "my_followings",
                 "description": "读取当前账号关注了多少个 UP 主，并按页返回关注列表。page 从 1 开始，每页 20 个。",
                 "parameters": {
@@ -801,7 +866,8 @@ pub const CHAT_SYSTEM_PROMPT: &str = "你是 O11A1 的 Bilibili Agent，和用�
 规则：\n\
 - 只依据实际获取到的材料回答，不编造数据、剧情或评论。\n\
 - 给出 BVID、UP 名、时间点或链接，让用户能核对。\n\
-- 只有用户明确要求点赞、投币、收藏、改收藏夹或关注时，才执行对应操作，不要替用户做决定。\n\
+- 只有用户明确要求点赞、投币、收藏、改收藏夹、关注或发私信时，才执行对应操作，不要替用户做决定。\n\
+- 私信操作：先用 dm_sessions 找到对方的 talker_id，再用 dm_thread 读取上下文；只有用户明确要求回复某人、且收件人和内容都清楚时才用 dm_send。收件人不确定时先问用户，不要猜。\n\
 - 用户要求评分时，按评分卡给出分数、看 / 不看、一句话结论和依据。\n\
 - 收藏夹操作：先 favorites_audit 做只读审计；新建 / 改名 / 删除空夹用 favorites_manage；单个视频收藏用 favorite；按字典批量覆盖用 favorites_assign。默认收藏夹不能删除；非空夹先移动视频，删除前必须验证为空。\n\
 - 用户给出 bvid → 收藏夹字典时，用 favorites_assign 原样覆盖；不要改动字典之外的视频，也不要顺手取消或新增未要求的收藏。\n\
@@ -1276,6 +1342,9 @@ mod tests {
             "favorites_audit",
             "dynamic",
             "messages",
+            "dm_sessions",
+            "dm_thread",
+            "dm_send",
             "my_followings",
             "collect",
             "follow",
@@ -1289,7 +1358,7 @@ mod tests {
             assert!(!chat.iter().any(|item| item == removed), "chat schema kept {removed}");
         }
         assert!(watch.iter().any(|item| item == "rate_video"), "watch schema lost rate_video");
-        assert_eq!(chat.len(), 27);
+        assert_eq!(chat.len(), 30);
         assert_eq!(tool_label("web_search"), "网页搜索");
         assert_eq!(tool_label("video_peaks"), "高能时刻");
         assert_eq!(tool_label("history"), "历史");
@@ -1301,6 +1370,9 @@ mod tests {
         assert_eq!(tool_label("wait"), "等待");
         assert_eq!(tool_label("dynamic"), "动态");
         assert_eq!(tool_label("messages"), "消息");
+        assert_eq!(tool_label("dm_sessions"), "私信会话");
+        assert_eq!(tool_label("dm_thread"), "私信对话");
+        assert_eq!(tool_label("dm_send"), "发送私信");
         assert_eq!(tool_label("subtitles"), "字幕");
         assert_eq!(tool_label("danmaku"), "弹幕");
         assert_eq!(tool_label("comments"), "评论");
