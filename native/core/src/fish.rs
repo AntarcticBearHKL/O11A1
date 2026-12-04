@@ -540,6 +540,89 @@ fn favorite_aid(session: &Session, state: &AgentRunState, bvid: &str) -> Result<
     Ok(runtime().block_on(session.fish_meta(bvid))?.aid)
 }
 
+/// Find a video in the given favourite folders when the detail endpoint no
+/// longer knows it. Deleted entries answer 62002, but the folder list still
+/// carries their aid, which is enough for a direct list delete. Returns the
+/// aid and every folder that currently lists the video.
+fn favorite_aid_in_folders(
+    session: &Session,
+    folders: &[FavFolderState],
+    bvid: &str,
+) -> Result<Option<(i64, Vec<FavFolderState>)>> {
+    let wanted = bvid.trim();
+    if wanted.is_empty() {
+        return Ok(None);
+    }
+    let mut aid = 0i64;
+    let mut hits = Vec::new();
+    for folder in folders {
+        if folder.count == 0 {
+            continue;
+        }
+        let pages = ((folder.count as u64 + 19) / 20).clamp(1, 200) as u32;
+        for page in 1..=pages {
+            let (items, has_more) = runtime().block_on(session.fav_items(folder.id, page))?;
+            if items.is_empty() {
+                break;
+            }
+            if let Some(item) = items
+                .iter()
+                .find(|item| item.aid > 0 && item.bvid.eq_ignore_ascii_case(wanted))
+            {
+                if aid == 0 {
+                    aid = item.aid as i64;
+                }
+                if item.aid as i64 == aid {
+                    hits.push(folder.clone());
+                }
+                break;
+            }
+            if !has_more {
+                break;
+            }
+        }
+    }
+    Ok((aid > 0).then_some((aid, hits)))
+}
+
+/// Resolve the aid for one favourite change and apply it. A deleted video has
+/// no detail record, so a pure removal falls back to the folder list and
+/// deletes the resource directly instead of giving up on 62002.
+fn resolve_favorite_change(
+    session: &Session,
+    state: &AgentRunState,
+    bvid: &str,
+    folders: &[FavFolderState],
+    target: &[FavFolderState],
+    mode: &str,
+) -> Result<(i64, FavoriteChange)> {
+    match favorite_aid(session, state, bvid) {
+        Ok(aid) => Ok((aid, apply_favorite_change(session, aid, target, mode)?)),
+        Err(detail_error) => {
+            let scan: &[FavFolderState] = if mode == "remove" && !target.is_empty() {
+                target
+            } else {
+                folders
+            };
+            let Some((aid, hits)) = favorite_aid_in_folders(session, scan, bvid)? else {
+                return Err(detail_error);
+            };
+            if mode == "add" || (mode == "set" && !target.is_empty()) {
+                bail!("视频 {bvid} 已失效，只能取消收藏");
+            }
+            let mut removed = Vec::new();
+            for folder in hits {
+                runtime().block_on(session.fav_batch_delete(folder.id, &[aid]))?;
+                removed.push(folder);
+            }
+            Ok((aid, FavoriteChange {
+                added: Vec::new(),
+                removed,
+            }))
+        }
+    }
+}
+
 /// Apply one exact/add/remove membership change. `set` is a true overwrite:
 /// the target folders become the video's complete favourite membership.
 fn apply_favorite_change(
@@ -6325,8 +6408,9 @@ impl FishEngine {
         if action == "add" && target.is_empty() {
             bail!("add 需要至少一个收藏夹");
         }
-        let aid = favorite_aid(session, state, &bvid)?;
-        let change = apply_favorite_change(session, aid, &target, &action)?;
+        let (aid, change) = resolve_favorite_change(
+            session, state, &bvid, &folders, &target, &action,
+        )?;
         let added_names = change
             .added
             .iter()
@@ -6514,8 +6598,9 @@ impl FishEngine {
             bail!("一次最多覆盖 30 个视频，请分批调用");
         }
         let folders = favorite_folders(session)?;
-        // Resolve every folder selector and every bvid before writing, so an
-        // invalid entry cannot leave a half-applied batch behind.
+        // Resolve every folder selector before writing, so a bad name cannot
+        // leave a half-applied batch behind. The aid is resolved per video:
+        // deleted videos only have an aid in the folder list.
         let mut prepared = Vec::new();
         for (bvid, value) in assignments {
             let bvid = bvid.trim().to_string();
@@ -6523,16 +6608,15 @@ impl FishEngine {
                 bail!("assignments 里有空 bvid");
             }
             let target = favorite_targets(&folders, Some(value), false)?;
-            let aid = favorite_aid(session, state, &bvid)?;
-            prepared.push((bvid, aid, target));
+            prepared.push((bvid, target));
         }
         let total = prepared.len();
         let mut updated = Vec::new();
         let mut errors = Vec::new();
         let mut changed = 0usize;
-        for (bvid, aid, target) in prepared {
-            match apply_favorite_change(session, aid, &target, "set") {
-                Ok(change) => {
+        for (bvid, target) in prepared {
+            match resolve_favorite_change(session, state, &bvid, &folders, &target, "set") {
+                Ok((aid, change)) => {
                     if !change.added.is_empty() || !change.removed.is_empty() {
                         changed += 1;
                     }

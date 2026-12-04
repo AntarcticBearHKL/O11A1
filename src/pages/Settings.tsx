@@ -349,7 +349,7 @@ export default function SettingsPage() {
               <SettingsRow name="屏蔽滚动弹幕"><Toggle on={settings.block_scroll} onChange={(value) => saveSettings({ block_scroll: value })} /></SettingsRow>
               <SettingsRow name="屏蔽顶部弹幕"><Toggle on={settings.block_top} onChange={(value) => saveSettings({ block_top: value })} /></SettingsRow>
               <SettingsRow name="屏蔽底部弹幕"><Toggle on={settings.block_bottom} onChange={(value) => saveSettings({ block_bottom: value })} /></SettingsRow>
-              <div className="panel-title" style={{ marginTop: 16 }}>关键词</div>
+              <div className="panel-title sub">关键词</div>
               <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
                 <input className="input" style={{ flex: 1 }} value={keyword} placeholder="包含即屏蔽" onChange={(event) => setKeyword(event.target.value)} />
                 <button className="btn sm" onClick={() => { addBlocked('blocked_keywords', keyword); setKeyword(''); }}>添加</button>
@@ -358,7 +358,7 @@ export default function SettingsPage() {
                 {settings.blocked_keywords?.map((item) => <button className="chip small" key={item} onClick={() => removeBlocked('blocked_keywords', item)}>{item} ×</button>)}
                 {settings.blocked_keywords?.length ? <button className="btn sm ghost" onClick={() => saveSettings({ blocked_keywords: [] })}>清空</button> : null}
               </div>
-              <div className="panel-title">正则</div>
+              <div className="panel-title sub">正则</div>
               <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
                 <input className="input" style={{ flex: 1 }} value={regex} placeholder="正则表达式" onChange={(event) => setRegex(event.target.value)} />
                 <button className="btn sm" onClick={() => { addBlocked('blocked_regex', regex); setRegex(''); }}>添加</button>
@@ -367,7 +367,7 @@ export default function SettingsPage() {
                 {settings.blocked_regex?.map((item) => <button className="chip small" key={item} onClick={() => removeBlocked('blocked_regex', item)}>{item} ×</button>)}
                 {settings.blocked_regex?.length ? <button className="btn sm ghost" onClick={() => saveSettings({ blocked_regex: [] })}>清空</button> : null}
               </div>
-              <div className="panel-title">用户</div>
+              <div className="panel-title sub">用户</div>
               <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
                 <input className="input" style={{ flex: 1 }} value={sender} placeholder="UID 或昵称" onChange={(event) => setSender(event.target.value)} />
                 <button className="btn sm" onClick={() => { addBlocked('blocked_senders', sender); setSender(''); }}>添加</button>

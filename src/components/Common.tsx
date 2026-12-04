@@ -392,11 +392,15 @@ function VideoCardItem({ item, index, onPlay, onQueue, getProgress, renderAction
       >
         <div className="cover invalid-cover">
           <span>失效视频</span>
-          {renderAction ? <div className="card-action" onClick={(event) => event.stopPropagation()}>{renderAction(item)}</div> : null}
         </div>
         <div className="body">
           <div className="video-title">失效视频</div>
           <div className="video-meta"><span className="video-author">视频已失效</span></div>
+          {renderAction ? (
+            <div className="invalid-actions" onClick={(event) => event.stopPropagation()}>
+              {renderAction(item)}
+            </div>
+          ) : null}
         </div>
       </div>
     );

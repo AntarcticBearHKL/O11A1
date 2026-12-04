@@ -1024,14 +1024,38 @@ impl Session {
             .unwrap_or(0);
         let (mut items, mut has_more) = fav_page_from(resp.data);
         // Bilibili sometimes counts deleted entries but omits their slots from
-        // the list payload (the default folder is the known case). The ids
-        // endpoint still returns them, so on a complete one-page folder rebuild
-        // the page from its ids and keep one placeholder per missing entry.
-        if page == 1 && total > items.len() as i64 && total <= i64::from(FAV_PAGE_SIZE) {
+        // the list payload (the default folder is the known case), and sometimes
+        // returns a `null` tombstone without an aid. The ids endpoint still has
+        // every aid, so rebuild the page from the matching ids slice and fill
+        // both shapes before the UI asks to unfavourite.
+        let start = (page.saturating_sub(1) as usize) * FAV_PAGE_SIZE as usize;
+        let expected = if total > 0 {
+            (total - start as i64).clamp(0, i64::from(FAV_PAGE_SIZE)) as usize
+        } else {
+            items.len()
+        };
+        let missing_slots = items.len() < expected;
+        let has_unknown_aid = items.iter().any(|item| item.aid == 0);
+        if missing_slots || has_unknown_aid {
             if let Ok(ids) = self.fav_ids(media_id).await {
-                if ids.len() as i64 == total {
-                    items = fav_fill_missing(items, &ids);
-                    has_more = false;
+                if ids.len() as i64 == total && start < ids.len() {
+                    let end = (start + expected).min(ids.len());
+                    let slice = &ids[start..end];
+                    // A page can only be rebuilt when its visible videos all
+                    // appear in this slice; otherwise keep the list untouched
+                    // rather than dropping metadata for a shifted page.
+                    let aligns = items
+                        .iter()
+                        .filter(|item| item.aid > 0)
+                        .all(|item| slice.iter().any(|id| *id as u64 == item.aid));
+                    if items.len() <= slice.len() && aligns {
+                        items = fav_fill_missing(items, slice);
+                        if page == 1 && total <= i64::from(FAV_PAGE_SIZE) {
+                            has_more = false;
+                        }
+                    } else if items.len() == expected {
+                        fav_attach_missing_aids(&mut items, &ids, start);
+                    }
                 }
             }
         }
@@ -3158,8 +3182,9 @@ mod comment_tests {
 #[cfg(test)]
 mod fav_tests {
     use super::{
-        fav_cache, fav_fill_missing, fav_folders_from, fav_page_from, fav_qa_picks, FeedVideo,
-        FavFolder, FavFoldersResp, FavListResp, RelatedResp, FAV_RELATED_MAX,
+        fav_attach_missing_aids, fav_cache, fav_fill_missing, fav_folders_from, fav_page_from,
+        fav_qa_picks, FeedVideo, FavFolder, FavFoldersResp, FavListResp, RelatedResp,
+        FAV_RELATED_MAX,
     };
     use crate::bilibili::feed::related_from;
 
@@ -3311,6 +3336,26 @@ mod fav_tests {
     }
 
     #[test]
+    fn null_tombstones_get_the_real_aid_from_the_id_list() {
+        let mut items = vec![
+            FeedVideo {
+                title: "失效视频".to_string(),
+                ..FeedVideo::default()
+            },
+            FeedVideo {
+                aid: 573525808,
+                bvid: "BV1oz4y177Ax".to_string(),
+                ..FeedVideo::default()
+            },
+        ];
+        let ids = [709204485, 573525808];
+        fav_attach_missing_aids(&mut items, &ids, 0);
+        assert_eq!(items[0].aid, 709204485);
+        assert_eq!(items[0].title, "失效视频");
+        assert_eq!(items[1].aid, 573525808);
+    }
+
+    #[test]
     fn folder_page_without_data_is_empty_and_ended() {
         let (items, has_more) = page(r#"{"code":0,"data":null}"#);
         assert!(items.is_empty());
@@ -3339,6 +3384,26 @@ mod fav_tests {
         assert_eq!(filled[2].aid, 57013878);
         assert!(filled[2].bvid.is_empty());
         assert_eq!(filled[2].title, "失效视频");
+    }
+
+    /// Page two of a longer folder rebuilds from its own ids slice, so a
+    /// deleted slot on a later page still gets an aid for unfavouriting.
+    #[test]
+    fn later_page_slice_fills_its_own_missing_ids() {
+        let visible = vec![FeedVideo {
+            bvid: "BV300".to_string(),
+            aid: 300,
+            title: "第三个".to_string(),
+            ..FeedVideo::default()
+        }];
+        let ids = [100, 200, 300, 400];
+        let filled = fav_fill_missing(visible, &ids[1..3]);
+        assert_eq!(filled.len(), 2);
+        assert_eq!(filled[0].aid, 200);
+        assert!(filled[0].bvid.is_empty());
+        assert_eq!(filled[0].title, "失效视频");
+        assert_eq!(filled[1].aid, 300);
+        assert_eq!(filled[1].bvid, "BV300");
     }
 
     #[test]
@@ -5447,6 +5512,21 @@ fn fav_page_from(data: Option<FavListData>) -> (Vec<FeedVideo>, bool) {
         })
         .collect();
     (items, has_more)
+}
+
+/// Attach the real aid to `null` tombstones the list endpoint returned. The
+/// ids array is the folder's own order, so a complete page maps one-to-one even
+/// when the visible entries include placeholders.
+fn fav_attach_missing_aids(items: &mut [FeedVideo], ids: &[i64], start: usize) {
+    for (offset, item) in items.iter_mut().enumerate() {
+        if item.aid != 0 {
+            continue;
+        }
+        if let Some(id) = ids.get(start + offset).copied().filter(|id| *id > 0) {
+            item.aid = id as u64;
+            item.title = "失效视频".to_string();
+        }
+    }
 }
 
 /// Fill a complete one-page folder from its id list: visible videos keep their

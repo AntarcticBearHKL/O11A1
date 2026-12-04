@@ -635,7 +635,7 @@ fn extra_chat_tools() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "favorite",
-                "description": "对单个视频设置收藏：add 添加、remove 移除、set 覆盖为指定收藏夹。folders 可传收藏夹 id 或名称；add 省略时用默认收藏夹；remove 省略时取消全部收藏；set 必须给 folders（空数组表示取消全部）。只有用户明确要求时才调用。",
+                "description": "对单个视频设置收藏：add 添加、remove 移除、set 覆盖为指定收藏夹。folders 可传收藏夹 id 或名称；add 省略时用默认收藏夹；remove 省略时取消全部收藏；set 必须给 folders（空数组表示取消全部）。已失效视频也能 remove 或 set 空数组。只有用户明确要求时才调用。",
                 "parameters": {
                     "type": "object",
                     "properties": {
