@@ -303,9 +303,12 @@ fn hit_json(id: &str, hit: &native_player::DanmakuHit) -> Value {
 }
 
 fn player_json(id: &str, player: &Player) -> Value {
+    let (owner_mid, owner_click_seq) = player.owner_click();
     json!({
         "id": id,
         "open": player.is_open(),
+        "ownerMid": owner_mid,
+        "ownerClickSeq": owner_click_seq,
         "playing": player.is_playing(),
         "position": player.position_ms(),
         "duration": player.duration_ms(),
@@ -2199,6 +2202,7 @@ async fn player_command(app: &Arc<App>, params: Value) -> Rpc<Value> {
             value.as_u64().unwrap_or(0) as u8,
         )),
         "topmost" => player.set_always_on_top(value.as_bool().unwrap_or(false)),
+        "focus" => player.focus_window(),
         "audio_only" => player.set_audio_only(value.as_bool().unwrap_or(false)),
         "brightness" => player.set_brightness(value.as_f64().unwrap_or(1.0) as f32),
         "screenshot" => player.screenshot(),

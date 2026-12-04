@@ -360,6 +360,11 @@ impl Player {
         self.send(Command::SetVisible(visible));
     }
 
+    /// Raise the standalone player above the Electron shell after a launch.
+    pub fn focus_window(&self) {
+        self.send(Command::Focus);
+    }
+
     /// Hovered seek time for the native storyboard thumbnail; `None` clears it.
     pub fn set_preview(&self, time_ms: Option<u64>) {
         self.send(Command::Preview(time_ms));
@@ -560,6 +565,18 @@ impl Player {
         self.shared
             .focus_seq
             .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The UP card clicked in the info sidebar, if any, and its click stamp.
+    pub fn owner_click(&self) -> (i64, u64) {
+        (
+            self.shared
+                .owner_mid
+                .load(std::sync::atomic::Ordering::SeqCst),
+            self.shared
+                .owner_click_seq
+                .load(std::sync::atomic::Ordering::SeqCst),
+        )
     }
 
     /// Load a different video into this existing window. The window keeps its

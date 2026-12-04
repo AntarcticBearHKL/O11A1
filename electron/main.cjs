@@ -289,6 +289,13 @@ async function launchNativePlayer(options) {
     await queueEnqueue(record.options).catch((error) => {
       console.error('native queue enqueue failed', error);
     });
+    // The Electron window that owned the click can otherwise keep the
+    // foreground and cover the freshly shown player. Raise the player after
+    // the queue write so the first click never opens a hidden video.
+    await engineCall('player.command', {
+      playerId,
+      cmd: 'focus',
+    }, 15000).catch(() => {});
     return playerId;
   } catch (error) {
     nativePlayers.delete(playerId);
@@ -323,6 +330,10 @@ async function replaceNativePlayback(record, options) {
     await queueReplace(oldBvid, record.options).catch((error) => {
       console.error('native queue replace failed', error);
     });
+    await engineCall('player.command', {
+      playerId: record.playerId,
+      cmd: 'focus',
+    }, 15000).catch(() => {});
   } catch (error) {
     // The native window can disappear between the map update and the replace
     // (closed by its own titlebar, by the OS, or by a player.closeAll). Drop
@@ -542,6 +553,16 @@ function handleEngineEvent(message) {
       if (focus > (native.focusSeq || 0)) {
         native.focusSeq = focus;
         native.lastFocused = Date.now();
+      }
+      const ownerSeq = Number(data.ownerClickSeq) || 0;
+      if (ownerSeq > (native.ownerSeq || 0)) {
+        native.ownerSeq = ownerSeq;
+        const mid = Number(data.ownerMid) || 0;
+        if (mid > 0 && mainWindow && !mainWindow.isDestroyed()) {
+          showMainWindow();
+          mainWindow.moveTop();
+          mainWindow.webContents.send('app:navigate', `user/${mid}`);
+        }
       }
       if (data.open === false) {
         nativePlayers.delete(native.playerId);
@@ -1573,7 +1594,17 @@ ipcMain.handle('window:start-drag', (event) => {
 ipcMain.handle('app:navigate-main', (_event, route) => {
   if (!mainWindow || mainWindow.isDestroyed()) return false;
   showMainWindow();
+  // A player window can still own the foreground. Raise and focus the shell
+  // twice so opening an UP card always brings the profile into view.
+  mainWindow.moveTop();
   mainWindow.webContents.send('app:navigate', String(route || ''));
+  setTimeout(() => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.moveTop();
+    mainWindow.focus();
+  }, 60);
   return true;
 });
 ipcMain.handle('app:quit', () => {

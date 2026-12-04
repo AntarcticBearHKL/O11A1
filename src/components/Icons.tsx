@@ -44,3 +44,4 @@ export const IconSpark = ({ size = 15, className }: P) => <svg {...s(size)} clas
 /// iOS dynamic footer symbols: hand.thumbsup and bubble.left.
 export const IconThumb = ({ size = 14, className }: P) => <svg {...s(size)} className={className}><path d="M7 10v10H4a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1h3z" /><path d="M7 10.5 11 3a2 2 0 0 1 2 2v4h5.2a2 2 0 0 1 2 2.4l-1.3 6.2A2.2 2.2 0 0 1 16.8 20H7" /></svg>;
 export const IconBubble = ({ size = 14, className }: P) => <svg {...s(size)} className={className}><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H9l-5 3v-6.1A8.5 8.5 0 0 1 12.5 3 8.5 8.5 0 0 1 21 11.5z" /></svg>;
+export const IconShare = ({ size = 15, className }: P) => <svg {...s(size)} className={className}><path d="M12 15V3M8 7l4-4 4 4" /><path d="M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" /></svg>;

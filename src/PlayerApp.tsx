@@ -7,13 +7,34 @@ import type { Comment, CommentPage, FeedVideo, Settings, VideoDetail } from './t
 import {
   IconDanmaku, IconDown, IconDownload, IconExitFull, IconFull, IconHeart, IconList,
   IconMax, IconMin, IconMute, IconNext, IconPause, IconPanel, IconPlay, IconPrev,
-  IconSettings, IconClose, IconVolume, IconBack, IconCoin, IconStar,
+  IconSettings, IconClose, IconVolume, IconBack, IconCoin, IconStar, IconThumb, IconShare,
 } from './components/Icons';
 
 const SIDE_TABS = ['信息', '选集', '评论', '历史', '性能', '设置'];
 const QUALITY_LABEL: Record<number, string> = { 127: '8K', 126: '杜比视界', 125: 'HDR', 120: '4K', 116: '1080P60', 80: '1080P', 74: '720P60', 64: '720P', 32: '480P', 16: '360P' };
 
 const DEFAULT_KEYS = [0x20, 0x25, 0x27, 0x26, 0x28, 0x4d, 0x46, 0x1b, 0x44, 0x4c, 0x53];
+
+/// iOS detail-page colour ramps.
+function playTone(view: number) {
+  if (view >= 10_000_000) return 'play-hot';
+  if (view >= 1_000_000) return 'play-warm';
+  if (view >= 100_000) return 'play-blue';
+  if (view >= 10_000) return 'play-green';
+  return '';
+}
+
+function dateTone(ts: number) {
+  if (!ts) return 'fresh-muted';
+  const age = Math.max(0, Date.now() / 1000 - ts);
+  const day = 86400;
+  if (age < day) return 'fresh-hot';
+  if (age < day * 7) return 'fresh-warm';
+  if (age < day * 30) return 'fresh-green';
+  if (age < day * 90) return 'fresh-blue';
+  if (age < day * 365) return 'fresh-violet';
+  return 'fresh-muted';
+}
 
 function speedLabel(value: number): string {
   return `${Number.isInteger(value) ? value.toFixed(1) : String(value)}倍`;
@@ -51,6 +72,24 @@ export default function PlayerApp() {
   const [folders, setFolders] = useState<Array<{ id: number; name: string; count: number }> | null>(null);
   const [showFolders, setShowFolders] = useState(false);
   const [followed, setFollowed] = useState(false);
+  const [followBusy, setFollowBusy] = useState(false);
+  const [liked, setLiked] = useState(false);
+  const [likeCount, setLikeCount] = useState(0);
+  const [likedBusy, setLikedBusy] = useState(false);
+  const [likeFx, setLikeFx] = useState(0);
+  const [faved, setFaved] = useState(false);
+  const [favoriteCount, setFavoriteCount] = useState(0);
+  const [favFx, setFavFx] = useState(0);
+  const [coinsGiven, setCoinsGiven] = useState(0);
+  const [coinCount, setCoinCount] = useState(0);
+  const [coinBusy, setCoinBusy] = useState(false);
+  const [coinFx, setCoinFx] = useState(0);
+  const [coinShake, setCoinShake] = useState(0);
+  const [shareCopied, setShareCopied] = useState(false);
+  const [shareFx, setShareFx] = useState(0);
+  const [ownerInfo, setOwnerInfo] = useState<any>(null);
+  const [ownerLatest, setOwnerLatest] = useState<any[]>([]);
+  const [ownerPopular, setOwnerPopular] = useState<any[]>([]);
   const [side, setSide] = useState(0);
   const [fullscreen, setFullscreen] = useState(false);
   const [fullscreenChrome, setFullscreenChrome] = useState(false);
@@ -275,11 +314,24 @@ export default function PlayerApp() {
     setDetailError('');
     setFollowed(false);
     setShowFolders(false);
+    setLiked(false);
+    setFaved(false);
+    setCoinsGiven(0);
+    setLikeCount(0);
+    setFavoriteCount(0);
+    setCoinCount(0);
+    setShareCopied(false);
+    setOwnerInfo(null);
+    setOwnerLatest([]);
+    setOwnerPopular([]);
     (async () => {
       try {
         const info = await call<VideoDetail>('video.detail', { bvid: options.bvid });
         if (!cancelled) {
           setDetail(info);
+          setLikeCount(info.stat_like);
+          setFavoriteCount(info.stat_favorite);
+          setCoinCount(info.stat_coin);
           // Cards launch with just a bvid; hydrate the part list here so the
           // side panel can switch P and autoplay the next one, exactly like
           // the removed detail page did.
@@ -305,6 +357,30 @@ export default function PlayerApp() {
     })();
     return () => { cancelled = true; };
   }, [options?.bvid]);
+
+  // The iOS detail page shows the uploader card plus their latest/popular
+  // videos. Load both after the detail resolves; failures simply hide the
+  // recommendation sections.
+  useEffect(() => {
+    const mid = detail?.owner_mid || 0;
+    if (!mid) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const [space, popular] = await Promise.all([
+          call<any>('user.space', { mid, order: 'pubdate' }),
+          call<any>('user.videos', { mid, order: 'plays', page: 1 }),
+        ]);
+        if (cancelled) return;
+        setOwnerInfo(space.info || null);
+        setOwnerLatest(Array.isArray(space.videos?.items) ? space.videos.items : []);
+        setOwnerPopular(Array.isArray(popular.items) ? popular.items : []);
+      } catch {
+        /* the detail card still works without the optional sections */
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [detail?.owner_mid]);
 
   // Track lists depend on the resolved cid, but must not reset the detail
   // effect: doing that would loop when detail.cid feeds activeCid back.
@@ -786,28 +862,73 @@ export default function PlayerApp() {
   };
 
   const likeVideo = async () => {
-    if (!detail) return;
+    if (!detail || likedBusy) return;
+    const next = !liked;
+    setLikedBusy(true);
     try {
-      await call('video.like', { bvid: detail.bvid, liked: true });
-      show('已点赞');
+      await call('video.like', { bvid: detail.bvid, liked: next });
+      setLiked(next);
+      setLikeCount((value) => Math.max(0, value + (next ? 1 : -1)));
+      setLikeFx((value) => value + 1);
     } catch (error: any) { show(error.message, true); }
+    finally { setLikedBusy(false); }
   };
 
   const coinVideo = async () => {
-    if (!detail) return;
+    if (!detail || coinBusy) return;
+    if (coinsGiven >= 2) {
+      setCoinShake((value) => value + 1);
+      show('每个视频最多投 2 个币', true);
+      return;
+    }
+    setCoinBusy(true);
     try {
-      await call('video.coin', { bvid: detail.bvid, count: 1, like: true });
-      show('投币成功');
+      await call('video.coin', { bvid: detail.bvid, count: 1, like: false });
+      setCoinsGiven((value) => Math.min(2, value + 1));
+      setCoinCount((value) => value + 1);
+      setCoinFx((value) => value + 1);
     } catch (error: any) { show(error.message, true); }
+    finally { setCoinBusy(false); }
   };
 
   const followOwner = async () => {
-    if (!detail || followed) return;
+    if (!detail || detail.owner_mid <= 0 || followBusy) return;
+    const next = !followed;
+    setFollowBusy(true);
     try {
-      await call('user.follow', { mid: detail.owner_mid, follow: true });
-      setFollowed(true);
-      show('已关注');
+      await call('user.follow', { mid: detail.owner_mid, follow: next });
+      setFollowed(next);
+      show(next ? '已关注' : '已取关');
     } catch (error: any) { show(error.message, true); }
+    finally { setFollowBusy(false); }
+  };
+
+  const shareVideo = async () => {
+    if (!detail) return;
+    try {
+      await navigator.clipboard.writeText(`https://www.bilibili.com/video/${detail.bvid}`);
+      setShareCopied(true);
+      setShareFx((value) => value + 1);
+      show('视频链接已复制');
+      window.setTimeout(() => setShareCopied(false), 1200);
+    } catch (error: any) { show(error?.message || '复制失败', true); }
+  };
+
+  const openOwner = () => {
+    if (!detail || detail.owner_mid <= 0) return;
+    // navigateMain shows and focuses the shell; the IPC handler also calls
+    // moveTop so a player window can never keep the shell behind it.
+    window.o11a1.app?.navigateMain?.(`user/${detail.owner_mid}`);
+  };
+
+  const copyBvid = async () => {
+    if (!detail?.bvid) return;
+    try {
+      await navigator.clipboard.writeText(detail.bvid);
+      show('BVID 已复制');
+    } catch {
+      show('复制失败', true);
+    }
   };
 
   const openFolders = async () => {
@@ -823,6 +944,9 @@ export default function PlayerApp() {
     if (!detail) return;
     try {
       await call('video.fav', { aid: detail.aid, add: [mediaId], del: [] });
+      if (!faved) setFavoriteCount((value) => value + 1);
+      setFaved(true);
+      setFavFx((value) => value + 1);
       setShowFolders(false);
       show('已收藏');
     } catch (error: any) { show(error.message, true); }
@@ -937,41 +1061,86 @@ export default function PlayerApp() {
                 <>
                   {detail ? (
                     <>
-                      <div className="side-cover" role="button" tabIndex={0} title="播放 / 暂停" onClick={togglePlay}>
+                      <div className="dv-cover" role="button" tabIndex={0} title="播放 / 暂停" onClick={togglePlay}>
                         <CoverImage src={detail.pic} alt="" eager />
-                        <span>{formatDuration(detail.duration)}</span>
+                        <span className="dv-cover-time">{formatDuration(detail.duration)}</span>
                       </div>
-                      <div className="side-info-title">{detail.title}</div>
-                      <div className="side-info-sub">{[detail.typename, formatDate(detail.pubdate), `${formatCount(detail.stat_reply)} 条评论`].filter(Boolean).join(' · ')}</div>
-                      <div className="side-stat-grid">
-                        <div><b>{formatCount(detail.stat_view)}</b><span>播放</span></div>
-                        <div><b>{formatCount(detail.stat_danmaku)}</b><span>弹幕</span></div>
-                        <div><b>{formatCount(detail.stat_like)}</b><span>点赞</span></div>
-                        <div><b>{formatCount(detail.stat_coin)}</b><span>投币</span></div>
-                        <div><b>{formatCount(detail.stat_favorite)}</b><span>收藏</span></div>
-                        <div><b>{formatCount(detail.stat_share)}</b><span>分享</span></div>
+                      <div className="dv-title">{detail.title}</div>
+                      <div className="dv-meta">
+                        <button type="button" className="dv-bvid" onClick={copyBvid} title="复制 BVID">
+                          {detail.bvid}<span aria-hidden="true">⧉</span>
+                        </button>
+                        <span className="dv-meta-spacer" />
+                        <span className={`dv-play ${playTone(detail.stat_view)}`}>{formatCount(detail.stat_view)}播放</span>
+                        <span className="dv-dot">·</span>
+                        <span className={`dv-date ${dateTone(detail.pubdate)}`}>{formatDate(detail.pubdate)}</span>
                       </div>
-                      <div className="side-up">
-                        <img className="avatar" src={cover(detail.owner_face)} referrerPolicy="no-referrer" alt="" style={{ cursor: 'pointer' }} onClick={() => window.o11a1.app?.navigateMain?.(`user/${detail.owner_mid}`)} />
-                        <div className="side-up-meta">
-                          <div style={{ cursor: 'pointer' }} onClick={() => window.o11a1.app?.navigateMain?.(`user/${detail.owner_mid}`)}>{detail.owner_name}</div>
-                          <span>UID {detail.owner_mid}</span>
-                        </div>
-                        <button className={`btn sm ${followed ? '' : 'primary'}`} disabled={followed} onClick={followOwner}>{followed ? '已关注' : '关注'}</button>
+
+                      <div
+                        className="dv-owner"
+                        role="button"
+                        tabIndex={0}
+                        onClick={openOwner}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter' || event.key === ' ') {
+                            event.preventDefault();
+                            openOwner();
+                          }
+                        }}
+                      >
+                        <span className="dv-owner-ring">
+                          <img src={cover(detail.owner_face)} alt="" referrerPolicy="no-referrer" />
+                        </span>
+                        <span className="dv-owner-info">
+                          <span className="dv-owner-name">{detail.owner_name}</span>
+                          <span className="dv-owner-meta">
+                            UID {detail.owner_mid}
+                            {ownerInfo?.fans > 0 ? ` · ${formatCount(ownerInfo.fans)} 粉丝` : ''}
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          className={`dv-follow${followed ? ' on' : ''}`}
+                          disabled={followBusy}
+                          onClick={(event) => { event.stopPropagation(); followOwner(); }}
+                        >{followed ? '已关注' : '关注'}</button>
                       </div>
-                      <div className={`side-desc ${descOpen ? 'open' : ''}`}>{(detail.description || '暂无简介').trim()}</div>
-                      {(detail.description || '').length > 40 ? (
-                        <button className="side-link" onClick={() => setDescOpen((open) => !open)}>{descOpen ? '收起简介' : '展开完整简介'}</button>
-                      ) : null}
-                      <div className="side-actions">
-                        <button onClick={downloadVideo}><IconDownload size={13} />下载</button>
-                        <button onClick={likeVideo}><IconHeart size={13} />点赞</button>
-                        <button onClick={coinVideo}><IconCoin size={13} />投币</button>
-                        <button onClick={openFolders}><IconStar size={13} />收藏</button>
-                        <button onClick={addQueue}><IconList size={13} />列表</button>
+
+                      <div className="dv-actions">
+                        <button
+                          type="button"
+                          className={`dv-action like${liked ? ' on' : ''}`}
+                          disabled={likedBusy}
+                          onClick={likeVideo}
+                        >
+                          <span className="dv-action-icon" key={`like-${likeFx}`}><IconThumb size={24} /></span>
+                          <span className="dv-action-count" key={`like-count-${likeFx}`}>{formatCount(likeCount)}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`dv-action coin${coinsGiven >= 2 ? ' maxed' : ''}${coinShake ? ' shake' : ''}`}
+                          key={`coin-${coinShake}`}
+                          disabled={coinBusy}
+                          onClick={coinVideo}
+                        >
+                          <span className="dv-action-icon" key={`coin-${coinFx}`}>
+                            <IconCoin size={24} />
+                            {coinFx > 0 ? <i className="dv-coin-pop" key={`coin-pop-${coinFx}`}>+1</i> : null}
+                          </span>
+                          <span className="dv-action-count" key={`coin-count-${coinFx}`}>{formatCount(coinCount)}</span>
+                        </button>
+                        <button type="button" className={`dv-action fav${faved ? ' on' : ''}`} onClick={openFolders}>
+                          <span className="dv-action-icon" key={`fav-${favFx}`}><IconStar size={24} /></span>
+                          <span className="dv-action-count" key={`fav-count-${favFx}`}>{formatCount(favoriteCount)}</span>
+                        </button>
+                        <button type="button" className="dv-action share" onClick={shareVideo}>
+                          <span className="dv-action-icon" key={`share-${shareFx}`}><IconShare size={24} /></span>
+                          <span className="dv-action-label">{shareCopied ? '已复制' : '分享'}</span>
+                        </button>
                       </div>
+
                       {showFolders ? (
-                        <div className="side-folders">
+                        <div className="side-folders dv-folders">
                           {folders?.length ? folders.map((folder) => (
                             <button key={folder.id} onClick={() => addFavorite(folder.id)}>
                               <span>{folder.name}</span><i>{folder.count}</i>
@@ -979,9 +1148,99 @@ export default function PlayerApp() {
                           )) : <div>没有收藏夹</div>}
                         </div>
                       ) : null}
+
+                      <div className="dv-desc-card">
+                        <div className={`dv-desc${descOpen ? ' open' : ''}`}>{(detail.description || '暂无简介').trim()}</div>
+                        {(detail.description || '').length > 40 ? (
+                          <button className="dv-desc-toggle" onClick={() => setDescOpen((open) => !open)}>{descOpen ? '收起' : '展开完整简介'}</button>
+                        ) : null}
+                      </div>
+
+                      <div className="dv-secondary">
+                        <button type="button" onClick={addQueue}><IconList size={13} />稍后再看</button>
+                        <button type="button" onClick={downloadVideo}><IconDownload size={13} />下载</button>
+                      </div>
+
+                      {ownerLatest.length ? (
+                        <section className="dv-section">
+                          <div className="dv-section-title">UP最新视频</div>
+                          {ownerLatest.slice(0, 5).map((video: any) => (
+                            <div
+                              className="dv-row"
+                              key={`latest-${video.bvid}`}
+                              onClick={() => playVideoNow({
+                                bvid: video.bvid,
+                                title: video.title,
+                                cover: video.pic,
+                                owner: detail.owner_name,
+                                duration: video.length,
+                              })}
+                            >
+                              <div className="dv-row-cover">
+                                <CoverImage src={video.pic} alt="" />
+                                {video.length ? <span>{video.length}</span> : null}
+                              </div>
+                              <div className="dv-row-body">
+                                <div className="dv-row-title">{video.title}</div>
+                                <div className="dv-row-meta">{detail.owner_name} · {formatCount(Number(video.play) || 0)} 播放</div>
+                              </div>
+                            </div>
+                          ))}
+                        </section>
+                      ) : null}
+
+                      {ownerPopular.some((video: any) => !ownerLatest.some((row: any) => row.bvid === video.bvid)) ? (
+                        <section className="dv-section">
+                          <div className="dv-section-title">UP最赞视频</div>
+                          {ownerPopular
+                            .filter((video: any) => !ownerLatest.some((row: any) => row.bvid === video.bvid))
+                            .slice(0, 5)
+                            .map((video: any) => (
+                              <div
+                                className="dv-row"
+                                key={`popular-${video.bvid}`}
+                                onClick={() => playVideoNow({
+                                  bvid: video.bvid,
+                                  title: video.title,
+                                  cover: video.pic,
+                                  owner: detail.owner_name,
+                                  duration: video.length,
+                                })}
+                              >
+                                <div className="dv-row-cover">
+                                  <CoverImage src={video.pic} alt="" />
+                                  {video.length ? <span>{video.length}</span> : null}
+                                </div>
+                                <div className="dv-row-body">
+                                  <div className="dv-row-title">{video.title}</div>
+                                  <div className="dv-row-meta">{detail.owner_name} · {formatCount(Number(video.play) || 0)} 播放</div>
+                                </div>
+                              </div>
+                            ))}
+                        </section>
+                      ) : null}
+
+                      {!ownerLatest.length && !ownerPopular.length && related.length ? (
+                        <section className="dv-section">
+                          <div className="dv-section-title">相关推荐</div>
+                          {related.slice(0, 6).map((item) => (
+                            <div className="dv-row" key={item.bvid} onClick={() => playVideoNow(item)}>
+                              <div className="dv-row-cover">
+                                <CoverImage src={item.pic} alt="" />
+                                {item.duration > 0 ? <span>{formatDuration(item.duration)}</span> : null}
+                              </div>
+                              <div className="dv-row-body">
+                                <div className="dv-row-title">{item.title}</div>
+                                <div className="dv-row-meta">{item.owner} · {formatCount(item.view)} 播放</div>
+                              </div>
+                            </div>
+                          ))}
+                        </section>
+                      ) : null}
+
                       {(options.parts || []).length > 1 ? (
-                        <>
-                          <div className="side-title" style={{ marginTop: 16 }}>分P（{options.parts.length}）</div>
+                        <section className="dv-section">
+                          <div className="dv-section-title">分P（{options.parts.length}）</div>
                           <div className="episode-grid">
                             {(options.parts || []).map((part: any, index: number) => (
                               <button
@@ -992,39 +1251,25 @@ export default function PlayerApp() {
                               >{`P${index + 1} ${part.title || ''}`}</button>
                             ))}
                           </div>
-                        </>
+                        </section>
                       ) : null}
                     </>
                   ) : (
                     <>
                       {options.cover ? (
-                        <div className="side-cover">
+                        <div className="dv-cover">
                           <CoverImage src={options.cover} alt="" eager />
                         </div>
                       ) : null}
-                      <div className="side-info-title">{options.title || title}</div>
-                      <div className="side-info-sub">
-                        {options.bvid
+                      <div className="dv-title">{options.title || title}</div>
+                      <div className="dv-meta">
+                        <span className="dv-date">{options.bvid
                           ? (detailError ? `详情加载失败：${detailError}` : '信息加载中…')
-                          : '直播 / 番剧直链播放'}
+                          : '直播 / 番剧直链播放'}</span>
                       </div>
                       {options.bvid && !detailError ? <div className="side-loading"><span className="spinner" /> 正在读取视频信息…</div> : null}
                     </>
                   )}
-                  <div className="side-title" style={{ marginTop: 18 }}>相关推荐</div>
-                  {related.slice(0, 8).map((item) => (
-                    <div className="side-related" key={item.bvid} onClick={() => playVideoNow(item)}>
-                      <div className="side-related-cover">
-                        <CoverImage src={item.pic} alt="" />
-                        {item.duration > 0 ? <span>{formatDuration(item.duration)}</span> : null}
-                      </div>
-                      <div className="side-related-body">
-                        <div className="side-related-title">{item.title}</div>
-                        <div className="side-related-meta">{item.owner} · {formatCount(item.view)} 播放</div>
-                      </div>
-                    </div>
-                  ))}
-                  {detail && !related.length ? <div className="side-empty">暂无相关推荐</div> : null}
                 </>
               ) : null}
 

@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -171,6 +171,9 @@ pub enum Command {
     },
     /// Show/hide the Electron-hosted popup.
     SetVisible(bool),
+    /// Bring this standalone player to the foreground after the shell opens
+    /// or replaces it.
+    Focus,
     /// Hovered seek time (ms) for the native storyboard thumbnail; `None`
     /// clears the preview.
     Preview(Option<u64>),
@@ -213,6 +216,10 @@ pub struct SharedState {
     /// play/pause and fullscreen actions; the native overlay is not drawn.
     pub click_seq: AtomicU64,
     pub double_click_seq: AtomicU64,
+    /// The uploader whose card was clicked, plus a sequence the shell polls to
+    /// open the main window's UP page.
+    pub owner_mid: AtomicI64,
+    pub owner_click_seq: AtomicU64,
     /// Bumped when this native window becomes active. The shell targets the
     /// player with the newest value for card replacements.
     pub focus_seq: AtomicU64,
@@ -628,6 +635,8 @@ struct Engine {
     /// 0 = toolbar, 1 = precision panel. A 440 ms time-based morph so the
     /// paper card visibly grows into the panel and back instead of popping.
     precision_anim: f32,
+    /// Start time of the like / coin / favourite icon pulse (0.55 s).
+    info_action_pulse_at: [Option<Instant>; 3],
     /// Value and start time of the current morph. Retoggling mid-flight
     /// reverses from wherever the card currently is.
     precision_morph_from: f32,
@@ -1405,6 +1414,7 @@ impl Engine {
             precision_open: false,
             precision_dragging: false,
             precision_anim: 0.0,
+            info_action_pulse_at: [None; 3],
             precision_morph_from: 0.0,
             precision_morph_start: Instant::now(),
             precision_step_open: false,
@@ -1462,8 +1472,13 @@ impl Engine {
                 title: source_title.clone(),
                 video_id: source_id,
                 owner: String::new(),
+                owner_mid: 0,
+                owner_face: None,
                 views: 0,
                 pubdate: 0,
+                likes: 0,
+                coins: 0,
+                favorites: 0,
                 cover: None,
                 description: String::new(),
                 pages: Vec::new(),
@@ -2866,6 +2881,17 @@ impl Engine {
         self.sidebar_scroll = target;
         self.sidebar_scroll_target = target;
         self.ui_dirty = true;
+    }
+
+    fn tick_info_action_pulse(&mut self) {
+        let active = self
+            .info_action_pulse_at
+            .iter()
+            .flatten()
+            .any(|started| started.elapsed() < Duration::from_millis(560));
+        if active {
+            self.ui_dirty = true;
+        }
     }
 
     fn animate_sidebar_scroll(&mut self) {
@@ -4302,8 +4328,13 @@ impl Engine {
                             }
                         }),
                     owner: info.owner,
+                    owner_mid: info.owner_mid,
+                    owner_face: info.owner_face,
                     views: info.views,
                     pubdate: info.pubdate,
+                    likes: info.likes,
+                    coins: info.coins,
+                    favorites: info.favorites,
                     cover: info.cover,
                     description: info.description,
                     pages: self.pages.clone(),
@@ -4443,6 +4474,29 @@ impl Engine {
                 coined,
                 favorited,
             } => {
+                if let Some(info) = self.info.as_mut() {
+                    if liked != self.liked {
+                        info.likes = if liked {
+                            info.likes.saturating_add(1)
+                        } else {
+                            info.likes.saturating_sub(1)
+                        };
+                    }
+                    if coined != self.coined {
+                        info.coins = if coined {
+                            info.coins.saturating_add(1)
+                        } else {
+                            info.coins.saturating_sub(1)
+                        };
+                    }
+                    if favorited != self.favorited {
+                        info.favorites = if favorited {
+                            info.favorites.saturating_add(1)
+                        } else {
+                            info.favorites.saturating_sub(1)
+                        };
+                    }
+                }
                 self.liked = liked;
                 self.coined = coined;
                 self.favorited = favorited;
@@ -5114,6 +5168,7 @@ impl Engine {
             self.poll_ab_prefetch();
             self.enforce_ab_loop();
             self.animate_sidebar_scroll();
+            self.tick_info_action_pulse();
             self.advance_comment_animations();
             self.poll_comments_autoload();
             self.shared
@@ -6566,6 +6621,11 @@ impl Engine {
                     window::set_visible(self.hwnd, visible);
                 }
             }
+            Command::Focus => {
+                if !self.external {
+                    window::focus_player(self.hwnd);
+                }
+            }
             Command::Preview(time) => {
                 self.hover_preview = time;
                 if let Some(time) = time {
@@ -7543,6 +7603,14 @@ impl Engine {
         match self.sidebar_tab {
             SidebarTab::Info => {
                 let y = y + self.sidebar_scroll;
+                if layout.info_owner.contains(x, y) {
+                    if let Some(mid) = self.info.as_ref().map(|info| info.owner_mid).filter(|mid| *mid > 0) {
+                        self.shared.owner_mid.store(mid, Ordering::SeqCst);
+                        self.shared.owner_click_seq.fetch_add(1, Ordering::SeqCst);
+                        self.show_toast("正在打开 UP 主主页…", false);
+                    }
+                    return true;
+                }
                 if layout.info_id.contains(x, y) {
                     self.copy_video_id();
                     return true;
@@ -7651,6 +7719,10 @@ impl Engine {
     }
 
     fn info_action(&mut self, index: usize) {
+        if index < 3 {
+            self.info_action_pulse_at[index] = Some(Instant::now());
+            self.ui_dirty = true;
+        }
         let request = match index {
             0 => DetailRequest::Like,
             1 => DetailRequest::Coin,
@@ -9765,6 +9837,15 @@ impl Engine {
             _ => None,
         };
         let (screen_width, screen_height) = window::monitor_size(self.hwnd);
+        let now = Instant::now();
+        let action_pulse = std::array::from_fn(|index| {
+            self.info_action_pulse_at[index]
+                .map(|started| {
+                    let elapsed = now.saturating_duration_since(started).as_secs_f32();
+                    (1.0 - elapsed / 0.55).clamp(0.0, 1.0)
+                })
+                .unwrap_or(0.0)
+        });
         let model = UiModel {
             title: self.source.title.clone(),
             playing: self.playing,
@@ -9855,6 +9936,7 @@ impl Engine {
             liked: self.liked,
             coined: self.coined,
             favorited: self.favorited,
+            action_pulse,
             toast: self.toast.clone(),
             quality_label: self.source.qn_label.clone(),
             player_quality_height: self.quality_height_pref,

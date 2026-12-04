@@ -27,9 +27,14 @@ pub struct PageData {
 pub struct InfoData {
     pub aid: i64,
     pub owner: String,
+    pub owner_mid: i64,
+    pub owner_face: Option<ImageData>,
     pub title: String,
     pub views: u64,
     pub pubdate: i64,
+    pub likes: u64,
+    pub coins: u64,
+    pub favorites: u64,
     pub description: String,
     pub pages: Vec<PageData>,
     pub current_page: usize,
@@ -255,12 +260,12 @@ fn run(
             DetailRequest::Coin => {
                 let result = runtime()
                     .ok_or_else(|| anyhow!("no runtime"))
-                    .and_then(|runtime| runtime.block_on(session.add_coin(&bvid, 1, true)));
+                    .and_then(|runtime| runtime.block_on(session.add_coin(&bvid, 1, false)));
                 match result {
                     Ok(()) => {
                         coined = true;
                         let _ = events.send(DetailEvent::States {
-                            liked: true,
+                            liked,
                             coined,
                             favorited,
                         });
@@ -337,6 +342,17 @@ fn load_info(session: &o11a1::bilibili::Session, bvid: &str, cid: u64) -> Result
             let id = IMAGE_ID.fetch_add(1, Ordering::Relaxed);
             image(id, data)
         });
+    let owner_face = if detail.owner_face.trim().is_empty() {
+        None
+    } else {
+        runtime
+            .block_on(session.fetch_thumb(&detail.owner_face))
+            .ok()
+            .map(|data| {
+                let id = IMAGE_ID.fetch_add(1, Ordering::Relaxed);
+                image(id, data)
+            })
+    };
     let pages: Vec<PageData> = detail
         .pages
         .iter()
@@ -357,9 +373,14 @@ fn load_info(session: &o11a1::bilibili::Session, bvid: &str, cid: u64) -> Result
     Ok(InfoData {
         aid: detail.aid,
         owner: detail.owner_name,
+        owner_mid: detail.owner_mid,
+        owner_face,
         title: detail.title,
         views: detail.stat_view,
         pubdate: detail.pubdate,
+        likes: detail.stat_like,
+        coins: detail.stat_coin,
+        favorites: detail.stat_favorite,
         description: detail.description,
         pages,
         current_page,

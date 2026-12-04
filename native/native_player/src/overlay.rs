@@ -37,7 +37,8 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+    DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL,
+    DWRITE_FONT_WEIGHT_SEMI_BOLD,
     DWRITE_LINE_METRICS, DWRITE_LINE_SPACING_METHOD_UNIFORM, DWRITE_PIXEL_GEOMETRY_RGB,
     DWRITE_RENDERING_MODE_GDI_CLASSIC,
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS,
@@ -309,8 +310,13 @@ pub struct InfoUi {
     /// known. Empty for a direct/local source.
     pub video_id: String,
     pub owner: String,
+    pub owner_mid: i64,
+    pub owner_face: Option<ImageData>,
     pub views: u64,
     pub pubdate: i64,
+    pub likes: u64,
+    pub coins: u64,
+    pub favorites: u64,
     pub cover: Option<ImageData>,
     pub description: String,
     pub pages: Vec<PageUi>,
@@ -741,30 +747,30 @@ impl Layout {
         };
         let info_owner = Rect {
             left: sidebar_content.left,
-            top: info_title.bottom + 8.0 * s,
+            top: info_title.bottom + 10.0 * s,
             right: sidebar_content.right,
-            bottom: info_title.bottom + 32.0 * s,
+            bottom: info_title.bottom + 118.0 * s,
         };
         let info_stats = Rect {
             left: sidebar_content.left,
-            top: info_owner.bottom + 14.0 * s,
+            top: info_owner.bottom + 8.0 * s,
             right: sidebar_content.right,
-            bottom: info_owner.bottom + 54.0 * s,
+            bottom: info_owner.bottom + 30.0 * s,
         };
         let info_id = Rect {
             left: sidebar_content.left,
-            top: info_stats.bottom + 12.0 * s,
-            right: sidebar_content.right,
-            bottom: info_stats.bottom + 50.0 * s,
+            top: info_stats.top,
+            right: sidebar_content.right - 166.0 * s,
+            bottom: info_stats.bottom,
         };
         let info_id_copy = Rect {
-            left: info_id.right - 40.0 * s,
-            top: info_id.top + 5.0 * s,
-            right: info_id.right - 6.0 * s,
-            bottom: info_id.bottom - 5.0 * s,
+            left: info_id.right - 24.0 * s,
+            top: info_id.top + 2.0 * s,
+            right: info_id.right - 2.0 * s,
+            bottom: info_id.bottom - 2.0 * s,
         };
-        // 14px gap, a section head, then 8px to the buttons.
-        let action_top = info_id.bottom + 50.0 * s;
+        // An 80px action card with three icon + count cells.
+        let action_top = info_stats.bottom + 14.0 * s;
         let action_w = (sidebar_content.width() - 12.0 * s) / 3.0;
         for (index, rect) in info_actions.iter_mut().enumerate() {
             let left = sidebar_content.left + index as f32 * (action_w + 6.0 * s);
@@ -772,12 +778,12 @@ impl Layout {
                 left,
                 top: action_top,
                 right: left + action_w,
-                bottom: action_top + 40.0 * s,
+                bottom: action_top + 76.0 * s,
             };
         }
         let info_description = Rect {
             left: sidebar_content.left,
-            top: info_actions[0].bottom + 44.0 * s,
+            top: info_actions[0].bottom + 16.0 * s,
             right: sidebar_content.right,
             bottom: sidebar_content.bottom,
         };
@@ -1224,6 +1230,8 @@ pub struct UiModel {
     pub liked: bool,
     pub coined: bool,
     pub favorited: bool,
+    /// 1 -> 0 over 0.55 s for the three info actions.
+    pub action_pulse: [f32; 3],
     pub toast: Option<ToastUi>,
     pub quality_label: String,
     /// Persistent opening-quality height (`0` = highest available).
@@ -1386,6 +1394,13 @@ pub struct Overlay {
     sidebar_chip: ID2D1SolidColorBrush,
     sidebar_hover: ID2D1SolidColorBrush,
     sidebar_avatar_bg: ID2D1SolidColorBrush,
+    /// iOS detail action palette: pink like, gold coin, orange star.
+    info_like: ID2D1SolidColorBrush,
+    info_like_on: ID2D1SolidColorBrush,
+    info_coin: ID2D1SolidColorBrush,
+    info_coin_on: ID2D1SolidColorBrush,
+    info_fav: ID2D1SolidColorBrush,
+    info_fav_on: ID2D1SolidColorBrush,
     /// Home-page paper + wallpaper for the full-height sidebar lane.
     sidebar_wallpaper: ID2D1SolidColorBrush,
     /// Top strip stays dark in both themes, like the old player title bar.
@@ -1465,7 +1480,7 @@ impl Overlay {
                 let _ = d2d.SetTextRenderingParams(&params);
             }
             let s = scale.max(0.75);
-            let title_format = text_format(&dwrite, 16.0 * s, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
+            let title_format = text_format(&dwrite, 19.0 * s, DWRITE_FONT_WEIGHT_BOLD)?;
             let body_format = text_format(&dwrite, 13.0 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
             let small_format = text_format(&dwrite, 11.5 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
             let comment_name_format = text_format(&dwrite, 12.5 * s, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
@@ -1553,6 +1568,12 @@ impl Overlay {
             let sidebar_chip = solid(&render_target, color(255, 255, 255, 0.08))?;
             let sidebar_hover = solid(&render_target, color(255, 255, 255, 0.12))?;
             let sidebar_avatar_bg = solid(&render_target, color(52, 58, 70, 1.0))?;
+            let info_like = solid(&render_target, color(248, 159, 174, 1.0))?;
+            let info_like_on = solid(&render_target, color(237, 99, 141, 1.0))?;
+            let info_coin = solid(&render_target, color(245, 199, 107, 1.0))?;
+            let info_coin_on = solid(&render_target, color(217, 166, 46, 1.0))?;
+            let info_fav = solid(&render_target, color(250, 197, 130, 1.0))?;
+            let info_fav_on = solid(&render_target, color(232, 127, 79, 1.0))?;
             let sidebar_wallpaper = solid(&render_target, color(15, 16, 19, 1.0))?;
             let top_bg = solid(&render_target, color(15, 17, 22, 0.88))?;
             let top_bg_hot = solid(&render_target, color(17, 20, 27, 0.95))?;
@@ -1588,7 +1609,7 @@ impl Overlay {
 
             let mut styles = HashMap::new();
             for (format, size, weight) in [
-                (&title_format, 16.0 * s, 600u16),
+                (&title_format, 19.0 * s, 700u16),
                 (&body_format, 13.0 * s, 400),
                 (&small_format, 11.5 * s, 400),
                 (&comment_name_format, 13.0 * s, 600),
@@ -1715,6 +1736,12 @@ impl Overlay {
                 sidebar_chip,
                 sidebar_hover,
                 sidebar_avatar_bg,
+                info_like,
+                info_like_on,
+                info_coin,
+                info_coin_on,
+                info_fav,
+                info_fav_on,
                 sidebar_wallpaper,
                 top_bg,
                 top_bg_hot,
@@ -2665,20 +2692,34 @@ impl Overlay {
             },
         );
 
-        // Uploader: a quiet user silhouette, the name in semibold, and a
-        // small UP主 tag pinned to the right edge.
+        // Uploader card: 54px avatar inside a soft ring, 18px name, UID line
+        // and the UP主 tag. The whole card is the main-window profile target.
         let owner_rect = shifted(layout.info_owner);
+        let owner_round = D2D1_ROUNDED_RECT {
+            rect: to_d2d(owner_rect),
+            radiusX: 18.0 * s,
+            radiusY: 18.0 * s,
+        };
+        self.d2d
+            .FillRoundedRectangle(&owner_round, &self.sidebar_chip);
         let owner = if info.owner.trim().is_empty() {
             "未知 UP 主"
         } else {
             info.owner.as_str()
         };
-        let avatar_size = 24.0 * s;
+        let ring_size = 60.0 * s;
+        let avatar_size = 54.0 * s;
+        let ring = Rect {
+            left: owner_rect.left + 16.0 * s,
+            top: owner_rect.top + (owner_rect.height() - ring_size) * 0.5,
+            right: owner_rect.left + 16.0 * s + ring_size,
+            bottom: owner_rect.top + (owner_rect.height() + ring_size) * 0.5,
+        };
         let avatar = Rect {
-            left: owner_rect.left,
-            top: owner_rect.top + (owner_rect.height() - avatar_size) * 0.5,
-            right: owner_rect.left + avatar_size,
-            bottom: owner_rect.top + (owner_rect.height() + avatar_size) * 0.5,
+            left: ring.left + (ring_size - avatar_size) * 0.5,
+            top: ring.top + (ring_size - avatar_size) * 0.5,
+            right: ring.right - (ring_size - avatar_size) * 0.5,
+            bottom: ring.bottom - (ring_size - avatar_size) * 0.5,
         };
         let avatar_center = Vector2::new(
             (avatar.left + avatar.right) * 0.5,
@@ -2687,42 +2728,49 @@ impl Overlay {
         self.d2d.FillEllipse(
             &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
                 point: avatar_center,
-                radiusX: avatar_size * 0.5,
-                radiusY: avatar_size * 0.5,
+                radiusX: ring_size * 0.5,
+                radiusY: ring_size * 0.5,
             },
-            &self.sidebar_chip,
+            &self.sidebar_avatar_bg,
         );
-        let head_center = Vector2::new(avatar_center.X, avatar_center.Y - 3.2 * s);
-        self.d2d.FillEllipse(
-            &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
-                point: head_center,
-                radiusX: 3.0 * s,
-                radiusY: 3.0 * s,
-            },
-            &self.accent_blue,
-        );
-        let shoulders = Rect {
-            left: avatar_center.X - 5.5 * s,
-            top: avatar_center.Y + 2.0 * s,
-            right: avatar_center.X + 5.5 * s,
-            bottom: avatar_center.Y + 9.5 * s,
-        };
-        let shoulders_round = D2D1_ROUNDED_RECT {
-            rect: to_d2d(shoulders),
-            radiusX: 5.0 * s,
-            radiusY: 5.0 * s,
-        };
-        self.d2d
-            .FillRoundedRectangle(&shoulders_round, &self.accent_blue);
+        let face_drawn = info
+            .owner_face
+            .as_ref()
+            .map(|image| self.draw_image_circular(image, avatar))
+            .unwrap_or(false);
+        if !face_drawn {
+            self.d2d.FillEllipse(
+                &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                    point: Vector2::new(avatar_center.X, avatar_center.Y - 9.0 * s),
+                    radiusX: 8.2 * s,
+                    radiusY: 8.2 * s,
+                },
+                &self.sidebar_text_dim,
+            );
+            let shoulders = Rect {
+                left: avatar_center.X - 15.0 * s,
+                top: avatar_center.Y + 4.0 * s,
+                right: avatar_center.X + 15.0 * s,
+                bottom: avatar_center.Y + 23.0 * s,
+            };
+            let shoulders_round = D2D1_ROUNDED_RECT {
+                rect: to_d2d(shoulders),
+                radiusX: 12.0 * s,
+                radiusY: 12.0 * s,
+            };
+            self.d2d
+                .FillRoundedRectangle(&shoulders_round, &self.sidebar_text_dim);
+        }
+        let name_left = ring.right + 12.0 * s;
         self.text_box(
             owner,
             Rect {
-                left: avatar.right + 8.0 * s,
-                top: owner_rect.top,
-                right: owner_rect.right - 52.0 * s,
-                bottom: owner_rect.bottom,
+                left: name_left,
+                top: owner_rect.top + 30.0 * s,
+                right: owner_rect.right - 64.0 * s,
+                bottom: owner_rect.top + 56.0 * s,
             },
-            &self.comment_author_format,
+            &self.title_format,
             if info.owner.trim().is_empty() {
                 &self.sidebar_text_faint
             } else {
@@ -2730,97 +2778,47 @@ impl Overlay {
             },
             0,
         );
+        let owner_meta = if info.owner_mid > 0 {
+            format!("UID {}", info.owner_mid)
+        } else {
+            "UP主".to_string()
+        };
+        self.text_box(
+            &owner_meta,
+            Rect {
+                left: name_left,
+                top: owner_rect.top + 58.0 * s,
+                right: owner_rect.right - 64.0 * s,
+                bottom: owner_rect.top + 78.0 * s,
+            },
+            &self.info_label_format,
+            &self.sidebar_text_dim,
+            0,
+        );
         self.text_box(
             "UP主",
             Rect {
-                left: owner_rect.right - 48.0 * s,
-                top: owner_rect.top,
-                right: owner_rect.right,
-                bottom: owner_rect.bottom,
+                left: owner_rect.right - 56.0 * s,
+                top: owner_rect.top + 44.0 * s,
+                right: owner_rect.right - 16.0 * s,
+                bottom: owner_rect.top + 64.0 * s,
             },
             &self.info_label_format,
             &self.sidebar_text_faint,
             2,
         );
 
-        // Three equal metric columns. Labels are quiet; values are semibold.
+        // Meta row: BVID + copy on the left, play count and date on the right.
         let stats = shifted(layout.info_stats);
-        let column_w = stats.width() / 3.0;
-        let date = format_date(info.pubdate);
-        let columns = [
-            ("播放", compact_number(info.views)),
-            ("弹幕", compact_number(model.live_danmaku_count as u64)),
-            ("日期", if date.is_empty() { "—".to_string() } else { date }),
-        ];
-        for (index, (label, value)) in columns.iter().enumerate() {
-            let left = stats.left + index as f32 * column_w;
-            let right = left + column_w - 8.0 * s;
-            self.text_box(
-                label,
-                Rect {
-                    left,
-                    top: stats.top,
-                    right,
-                    bottom: stats.top + 16.0 * s,
-                },
-                &self.small_format,
-                &self.sidebar_text_faint,
-                0,
-            );
-            self.text_box(
-                value,
-                Rect {
-                    left,
-                    top: stats.top + 16.0 * s,
-                    right,
-                    bottom: stats.bottom,
-                },
-                &self.comment_author_format,
-                &self.sidebar_text,
-                0,
-            );
-        }
-
-        // Video id field. The whole row is clickable; the icon on the right is
-        // the explicit copy affordance.
         let id_rect = shifted(layout.info_id);
         let id_copy = shifted(layout.info_id_copy);
-        let id_hot = model
-            .pointer
-            .map(|(x, y)| id_rect.contains(x, y))
-            .unwrap_or(false);
-        let id_round = D2D1_ROUNDED_RECT {
-            rect: to_d2d(id_rect),
-            radiusX: 10.0 * s,
-            radiusY: 10.0 * s,
-        };
-        self.d2d.FillRoundedRectangle(
-            &id_round,
-            if id_hot {
-                &self.sidebar_hover
-            } else {
-                &self.sidebar_chip
-            },
-        );
-        self.text_box(
-            "视频 ID",
-            Rect {
-                left: id_rect.left + 12.0 * s,
-                top: id_rect.top,
-                right: id_rect.left + 72.0 * s,
-                bottom: id_rect.bottom,
-            },
-            &self.info_label_format,
-            &self.sidebar_text_faint,
-            0,
-        );
         let has_id = !info.video_id.trim().is_empty();
         self.text_box(
             if has_id { info.video_id.as_str() } else { "—" },
             Rect {
-                left: id_rect.left + 76.0 * s,
+                left: id_rect.left,
                 top: id_rect.top,
-                right: id_copy.left - 6.0 * s,
+                right: id_copy.left - 4.0 * s,
                 bottom: id_rect.bottom,
             },
             &self.info_id_format,
@@ -2835,15 +2833,6 @@ impl Overlay {
             .pointer
             .map(|(x, y)| id_copy.contains(x, y))
             .unwrap_or(false);
-        if copy_hot {
-            let copy_round = D2D1_ROUNDED_RECT {
-                rect: to_d2d(id_copy),
-                radiusX: 8.0 * s,
-                radiusY: 8.0 * s,
-            };
-            self.d2d
-                .FillRoundedRectangle(&copy_round, &self.sidebar_hover);
-        }
         self.draw_copy_icon(
             id_copy,
             s,
@@ -2853,38 +2842,29 @@ impl Overlay {
                 &self.sidebar_text_dim
             },
         );
-
-        // 互动: one hairline, a section label, then three equal actions.
-        let divider_y = id_rect.bottom + 14.0 * s;
-        self.line(
-            content.left,
-            divider_y,
-            content.right,
-            divider_y,
-            1.0 * s,
-            &self.sidebar_chip,
-        );
-        self.text_box(
-            "互动",
-            Rect {
-                left: content.left,
-                top: divider_y + 10.0 * s,
-                right: content.right,
-                bottom: divider_y + 28.0 * s,
-            },
+        let play = format!("{} 播放", compact_number(info.views));
+        self.text_right(
+            &play,
+            content.right - 94.0 * s,
+            stats.top + 1.0 * s,
+            92.0 * s,
             &self.info_label_format,
             &self.sidebar_text_dim,
-            0,
         );
-        let labels = [
-            if model.liked { "已点赞" } else { "点赞" },
-            if model.coined { "已投币" } else { "投币" },
-            if model.favorited {
-                "已收藏"
-            } else {
-                "收藏"
-            },
-        ];
+        let date = format_date(info.pubdate);
+        if !date.is_empty() {
+            self.text_right(
+                &date,
+                content.right,
+                stats.top + 1.0 * s,
+                88.0 * s,
+                &self.info_label_format,
+                &self.sidebar_text_faint,
+            );
+        }
+
+        // Three equal action cells, like the iOS detail page: icon over count.
+        let counts = [info.likes, info.coins, info.favorites];
         let active = [model.liked, model.coined, model.favorited];
         for (index, rect) in layout.info_actions.iter().enumerate() {
             let rect = shifted(*rect);
@@ -2892,54 +2872,61 @@ impl Overlay {
                 .pointer
                 .map(|(x, y)| rect.contains(x, y))
                 .unwrap_or(false);
-            let brush = if active[index] {
-                &self.accent_blue
-            } else if hot {
-                &self.sidebar_hover
-            } else {
-                &self.sidebar_chip
-            };
             let rounded = D2D1_ROUNDED_RECT {
                 rect: to_d2d(rect),
-                radiusX: 10.0 * s,
-                radiusY: 10.0 * s,
+                radiusX: 12.0 * s,
+                radiusY: 12.0 * s,
             };
-            self.d2d.FillRoundedRectangle(&rounded, brush);
-            self.text_centered(
-                labels[index],
-                rect,
-                &self.tab_active_format,
-                if active[index] {
-                    &self.accent_fg
+            self.d2d.FillRoundedRectangle(
+                &rounded,
+                if hot {
+                    &self.sidebar_hover
                 } else {
-                    &self.sidebar_text
+                    &self.sidebar_chip
                 },
+            );
+            let pulse = model.action_pulse.get(index).copied().unwrap_or(0.0);
+            let icon_s = s * (1.0 + pulse * 0.24);
+            let cx = (rect.left + rect.right) * 0.5;
+            let icon_y = rect.top + 25.0 * s;
+            let (resting, active_ink) = match index {
+                0 => (&self.info_like, &self.info_like_on),
+                1 => (&self.info_coin, &self.info_coin_on),
+                _ => (&self.info_fav, &self.info_fav_on),
+            };
+            let ink = if active[index] { active_ink } else { resting };
+            match index {
+                0 => self.icon_thumb(cx, icon_y, icon_s, ink),
+                1 => self.icon_coin(cx, icon_y, icon_s, ink),
+                _ => self.icon_star(cx, icon_y, icon_s, ink),
+            }
+            if pulse > 0.01 {
+                let radius = 16.0 * s + (1.0 - pulse) * 16.0 * s;
+                self.d2d.DrawEllipse(
+                    &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                        point: Vector2::new(cx, icon_y),
+                        radiusX: radius,
+                        radiusY: radius,
+                    },
+                    active_ink,
+                    1.2 * s,
+                    None,
+                );
+            }
+            self.text_centered(
+                &compact_number(counts[index]),
+                Rect {
+                    left: rect.left + 4.0 * s,
+                    top: rect.top + 44.0 * s,
+                    right: rect.right - 4.0 * s,
+                    bottom: rect.top + 64.0 * s,
+                },
+                &self.info_label_format,
+                ink,
             );
         }
 
-        // 简介: another hairline and a body with a deliberately open line box.
-        let actions_bottom = shifted(layout.info_actions[0]).bottom;
-        let desc_divider_y = actions_bottom + 12.0 * s;
-        self.line(
-            content.left,
-            desc_divider_y,
-            content.right,
-            desc_divider_y,
-            1.0 * s,
-            &self.sidebar_chip,
-        );
-        self.text_box(
-            "简介",
-            Rect {
-                left: content.left,
-                top: desc_divider_y + 8.0 * s,
-                right: content.right,
-                bottom: desc_divider_y + 26.0 * s,
-            },
-            &self.info_label_format,
-            &self.sidebar_text_dim,
-            0,
-        );
+        // 简介: the description card owns the rest of the info column.
         let description = if info.description.trim().is_empty() {
             "暂无简介"
         } else {
@@ -6421,6 +6408,48 @@ impl Overlay {
         }
     }
 
+    unsafe fn icon_thumb(&self, cx: f32, cy: f32, s: f32, brush: &ID2D1SolidColorBrush) {
+        self.icon_path(
+            "M 7 10 L 7 20 L 4 20 C 3 20 2 19 2 18 L 2 11 C 2 10 3 9 4 9 L 7 9 M 7 10 L 11 3 C 12.2 3 13 3.8 13 5 L 13 9 L 18.2 9 C 19.4 9 20.2 10 20 11.2 L 18.7 17.4 C 18.5 18.7 17.4 19.6 16.1 19.6 L 7 19.6",
+            24.0,
+            24.0,
+            cx,
+            cy,
+            s,
+            brush,
+            1.7 * s,
+            false,
+        );
+    }
+
+    unsafe fn icon_coin(&self, cx: f32, cy: f32, s: f32, brush: &ID2D1SolidColorBrush) {
+        self.icon_path(
+            "M 12 3 A 9 9 0 1 0 12 21 A 9 9 0 1 0 12 3 M 9 9 L 12 12 L 15 9 M 12 12 L 12 17",
+            24.0,
+            24.0,
+            cx,
+            cy,
+            s,
+            brush,
+            1.7 * s,
+            false,
+        );
+    }
+
+    unsafe fn icon_star(&self, cx: f32, cy: f32, s: f32, brush: &ID2D1SolidColorBrush) {
+        self.icon_path(
+            "M 12 3 L 14.6 8.8 L 21 9.6 L 16.3 14 L 17.6 20.3 L 12 17.2 L 6.4 20.3 L 7.7 14 L 3 9.6 L 9.4 8.8 Z",
+            24.0,
+            24.0,
+            cx,
+            cy,
+            s,
+            brush,
+            1.7 * s,
+            false,
+        );
+    }
+
     unsafe fn icon_gear(&self, cx: f32, cy: f32, s: f32, brush: &ID2D1SolidColorBrush) {
         self.icon_path(
             "M 8 3.4 A 4.6 4.6 0 0 1 8 12.6 A 4.6 4.6 0 0 1 8 3.4",
@@ -8102,14 +8131,15 @@ mod tests {
         assert!(layout.undo_toast.bottom <= layout.panel.top);
         assert!(layout.undo_button.right <= layout.undo_toast.right);
         assert!(layout.undo_button.left >= layout.undo_toast.left);
-        // The info tab reads top-down: cover, title, uploader, metrics, id,
-        // actions, description. The id row and its copy target must stay
-        // inside the side content, and the description owns the rest.
+        // The info tab reads top-down: cover, title, uploader card, meta row
+        // (id sits inside it), actions, description. The id row and its copy
+        // target must stay inside the side content.
         assert!(layout.info_cover.bottom > layout.info_cover.top);
         assert!(layout.info_title.top >= layout.info_cover.bottom);
         assert!(layout.info_owner.top >= layout.info_title.bottom);
         assert!(layout.info_stats.top >= layout.info_owner.bottom);
-        assert!(layout.info_id.top >= layout.info_stats.bottom);
+        assert!((layout.info_id.top - layout.info_stats.top).abs() < 0.01);
+        assert!((layout.info_id.bottom - layout.info_stats.bottom).abs() < 0.01);
         assert!(layout.info_id_copy.left > layout.info_id.left + 40.0);
         assert!(layout.info_id_copy.right <= layout.info_id.right);
         assert!(layout.info_actions[0].top > layout.info_id.bottom);
