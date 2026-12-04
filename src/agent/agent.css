@@ -1059,6 +1059,35 @@
 .agent-watch-page .agent-watch-row { padding: 9px 0; }
 .agent-watch-page .agent-watch-row p { font-size: 10.5px; }
 .agent-watch-page .agent-watch-hint { padding: 12px 2px; }
+.agent-watch-trace {
+  flex: none;
+  margin-top: 20px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.agent-watch-trace-state {
+  color: var(--text-faint);
+  font-size: 9px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.agent-watch-trace-body {
+  max-height: 460px;
+  overflow-y: auto;
+  padding: 8px 2px 4px;
+  scrollbar-width: none;
+}
+.agent-watch-trace-body::-webkit-scrollbar { display: none; }
+.agent-watch-trace-body .agent-chat.full {
+  height: auto;
+  min-height: 0;
+}
+.agent-watch-trace-body .agent-thread {
+  max-height: none;
+  overflow: visible;
+}
+.agent-watch-trace-body .agent-chat-msg.assistant { padding: 0; }
+.agent-watch-trace-body .agent-reply-body { font-size: 12px; line-height: 1.65; }
 
 
 .agent-dev-thread {

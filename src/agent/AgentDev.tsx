@@ -1020,6 +1020,9 @@ function AgentChat() {
       });
       switchMode('watch');
       await waitAgentIdle();
+      // A watch session gets its own clean transcript, so the process panel
+      // only shows this video instead of the previous chat.
+      await call('fish.agent.chat.new');
       await call('fish.agent.chat', {
         text:
           `一起看开始：player_id=${playerId}，bvid=${bvid}《${title}》，总时长 ${watchClock(durationS)}。` +
@@ -1349,6 +1352,9 @@ function AgentChat() {
               startError={watchError}
               agentBusy={agentBusy}
               agentNote={agent?.note || ''}
+              agent={agent}
+              agentWaiting={agentWaiting}
+              systemPrompt={systemPrompt}
               onExtend={(positionS) => void extendWatch(positionS)}
               onOpenChat={() => switchMode('chat')}
             />

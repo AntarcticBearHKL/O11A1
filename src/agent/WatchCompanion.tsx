@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { call } from '../api';
+import { AgentTrace } from '../components/AgentTrace';
 
 type WatchBinding = {
   player_id: string;
@@ -62,6 +63,9 @@ export function WatchCompanion({
   startError,
   agentBusy,
   agentNote,
+  agent,
+  agentWaiting,
+  systemPrompt,
   onExtend,
   onOpenChat,
 }: {
@@ -70,6 +74,9 @@ export function WatchCompanion({
   startError: string;
   agentBusy: boolean;
   agentNote: string;
+  agent: any;
+  agentWaiting: boolean;
+  systemPrompt: string;
   onExtend: (positionS: number) => void;
   onOpenChat: () => void;
 }) {
@@ -360,6 +367,27 @@ export function WatchCompanion({
               </div>
             )}
           </div>
+
+          {agent ? (
+            <div className="agent-watch-trace">
+              <div className="agent-watch-section-head">
+                <span>Agent 过程</span>
+                <span className="agent-watch-trace-state">
+                  {agent?.state === 'running' ? '正在思考 / 调用工具' : agent?.note || '已完成'}
+                </span>
+              </div>
+              <div className="agent-watch-trace-body">
+                <AgentTrace
+                  agent={agent}
+                  full
+                  parked={agentWaiting}
+                  systemPrompt={systemPrompt}
+                  promptsOpen={false}
+                  rawTools
+                />
+              </div>
+            </div>
+          ) : null}
         </>
       )}
 
