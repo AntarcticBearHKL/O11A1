@@ -437,7 +437,7 @@ function InboxPanel() {
           </div>
         )}
       </div>
-      {toast ? <div className={`toast ${toast.error ? 'error' : ''}`}>{toast.text}</div> : null}
+      {toast ? <div className={`toast ${toast.error ? 'toast-error' : ''}`}>{toast.text}</div> : null}
     </PanelFrame>
   );
 }
@@ -503,7 +503,7 @@ function MemoryPanel() {
           {saving ? '保存中…' : '保存口味'}
         </button>
       </div>
-      {toast ? <div className={`toast ${toast.error ? 'error' : ''}`}>{toast.text}</div> : null}
+      {toast ? <div className={`toast ${toast.error ? 'toast-error' : ''}`}>{toast.text}</div> : null}
     </PanelFrame>
   );
 }
@@ -1248,7 +1248,7 @@ function AgentChat() {
 
         </div>
 
-        {toast ? <div className={`toast ${toast.error ? 'error' : ''}`}>{toast.text}</div> : null}
+        {toast ? <div className={`toast ${toast.error ? 'toast-error' : ''}`}>{toast.text}</div> : null}
       </div>
       <WindowResizeGrip hidden={maximized} />
     </>

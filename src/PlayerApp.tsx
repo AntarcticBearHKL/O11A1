@@ -1580,7 +1580,7 @@ export default function PlayerApp() {
           <button className="dm-menu-close" onClick={() => setDmMenu(null)}>关闭</button>
         </div>
       ) : null}
-      {toast ? <div className={`toast ${toast.error ? 'error' : ''}`}>{toast.text}</div> : null}
+      {toast ? <div className={`toast ${toast.error ? 'toast-error' : ''}`}>{toast.text}</div> : null}
     </div>
   );
 }

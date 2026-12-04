@@ -1279,6 +1279,9 @@ input[type='number'] { font-variant-numeric: tabular-nums; }
   border: 1px solid rgba(255, 255, 255, 0.10);
   box-shadow: var(--shadow-lg);
   font-size: 12px;
+  line-height: 1.55;
+  text-align: left;
+  overflow-wrap: anywhere;
   z-index: 230;
   max-width: min(620px, 80vw);
   animation: rd-toast 0.3s var(--spring);
@@ -1292,8 +1295,10 @@ input[type='number'] { font-variant-numeric: tabular-nums; }
   background: #7fe0a9;
   box-shadow: 0 0 8px #7fe0a9;
 }
-.toast.error { background: #b53b36; border-color: rgba(255, 255, 255, 0.16); }
-.toast.error::before { background: #ffe3df; box-shadow: 0 0 8px #ffe3df; }
+/* Keep the error modifier distinct from the generic `.error` state block:
+   `.empty, .error` adds 64px padding and would turn the toast into a huge pill. */
+.toast.toast-error { background: #b53b36; border-color: rgba(255, 255, 255, 0.16); }
+.toast.toast-error::before { background: #ffe3df; box-shadow: 0 0 8px #ffe3df; }
 .banner {
   display: flex;
   align-items: center;

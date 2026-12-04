@@ -1104,7 +1104,7 @@ export default function App({ initial }: { initial?: AppInitial }) {
 
         </div>
 
-        {toast ? <div className={`toast ${toast.error ? 'error' : ''}`}>{toast.text}</div> : null}
+        {toast ? <div className={`toast ${toast.error ? 'toast-error' : ''}`}>{toast.text}</div> : null}
       </div>
       <WindowResizeGrip hidden={maximized} />
     </AppContext.Provider>

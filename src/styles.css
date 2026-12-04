@@ -1200,7 +1200,7 @@ img { display: block; }
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
   max-width: 80vw;
 }
-.toast.error { background: rgba(180, 52, 45, 0.95); }
+.toast.toast-error { background: rgba(180, 52, 45, 0.95); }
 
 .banner {
   display: flex;
