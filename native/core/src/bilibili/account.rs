@@ -1881,9 +1881,11 @@ impl Session {
         let reply = get("reply");
         let at = get("at");
         let like = get("like");
+        let chat = get("chat");
         let total = reply
             + at
             + like
+            + chat
             + get("recv_reply")
             + get("recv_at")
             + get("recv_like")
@@ -1894,6 +1896,7 @@ impl Session {
             reply,
             at,
             like,
+            chat,
         })
     }
 }
@@ -4220,6 +4223,8 @@ pub struct MsgUnread {
     pub reply: i64,
     pub at: i64,
     pub like: i64,
+    /// Private-message unread reported by `msgfeed/unread` (`chat`).
+    pub chat: i64,
 }
 
 /// One 回复/@/赞 message entry.
