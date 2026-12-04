@@ -5307,14 +5307,52 @@ fn dm_content_text(value: &serde_json::Value) -> Option<String> {
 
 fn content_text(raw: &str) -> String {
     match serde_json::from_str::<serde_json::Value>(raw) {
-        Ok(value) => value
-            .get("text")
-            .and_then(|text| text.as_str())
-            .or_else(|| value.get("title").and_then(|title| title.as_str()))
-            .or_else(|| value.get("content").and_then(|content| content.as_str()))
-            .unwrap_or("")
-            .to_string(),
+        Ok(value) => {
+            // System tips come as an array of `{ "text": ... }` blocks, e.g.
+            // the "对方主动回复前最多发送 1 条消息" notice. Keep their text
+            // and drop the colour hints.
+            if let Some(items) = value.as_array() {
+                let text = items
+                    .iter()
+                    .filter_map(|item| item.get("text").and_then(|text| text.as_str()))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !text.is_empty() {
+                    return text;
+                }
+            }
+            // Some payloads double-encode the JSON as a string.
+            if let Some(text) = value.as_str() {
+                if text != raw && (text.starts_with('{') || text.starts_with('[')) {
+                    return content_text(text);
+                }
+            }
+            value
+                .get("text")
+                .and_then(|text| text.as_str())
+                .or_else(|| value.get("title").and_then(|title| title.as_str()))
+                .or_else(|| value.get("content").and_then(|content| content.as_str()))
+                .unwrap_or("")
+                .to_string()
+        }
         Err(_) => raw.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod dm_content_tests {
+    use super::content_text;
+
+    #[test]
+    fn array_system_tip_uses_its_text() {
+        let raw = r##"[{"text":"对方主动回复或关注你前，最多发送1条消息","color_day":"#9499A0","color_nig":"#9499A0"}]"##;
+        assert_eq!(content_text(raw), "对方主动回复或关注你前，最多发送1条消息");
+    }
+
+    #[test]
+    fn double_encoded_system_tip_is_unwrapped() {
+        let raw = r#""[{\"text\":\"最多发送1条消息\"}]""#;
+        assert_eq!(content_text(raw), "最多发送1条消息");
     }
 }
 

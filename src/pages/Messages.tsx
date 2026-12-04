@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { call, cover, relativeTime } from '../api';
 import { useApp } from '../context';
 import type { DmMessage, DmPage, DmSession, MsgPage } from '../types';
-import { Empty, ErrorBox, LoadingText, PageHead, Tabs } from '../components/Common';
+import { Empty, ErrorBox, PageHead, Tabs } from '../components/Common';
 import { ImageViewer } from '../components/ImageViewer';
 import { IconBubble, IconRefresh } from '../components/Icons';
 
@@ -18,10 +18,33 @@ function dmInitial(session: DmSession | null): string {
   return name ? name.slice(0, 1).toUpperCase() : '?';
 }
 
+function dmReadableContent(raw: string): string {
+  const text = raw.trim();
+  if (!text.startsWith('[') && !text.startsWith('{')) return raw;
+  try {
+    const pick = (value: any): string => {
+      if (Array.isArray(value)) {
+        return value.map(pick).filter(Boolean).join('\n');
+      }
+      if (value && typeof value === 'object') {
+        if (typeof value.text === 'string') return value.text;
+        if (typeof value.content === 'string') return value.content;
+        if (typeof value.title === 'string') return value.title;
+      }
+      return '';
+    };
+    const readable = pick(JSON.parse(text));
+    if (readable) return readable;
+  } catch {
+    /* keep the original text */
+  }
+  return raw;
+}
+
 function dmMessageText(message: DmMessage): string {
   if (message.msg_status === 1 || message.msg_status === 2) return '消息已撤回';
   if (message.msg_status === 50) return '[图片已失效]';
-  if (message.text) return message.text;
+  if (message.text) return dmReadableContent(message.text);
   if (message.msg_type === 2) return '[图片]';
   return `[消息类型 ${message.msg_type}]`;
 }
@@ -75,13 +98,16 @@ export default function Messages() {
   const [minSeqno, setMinSeqno] = useState(0);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [dmPreloaded, setDmPreloaded] = useState(false);
+  const [unreadReady, setUnreadReady] = useState(false);
+  const [booted, setBooted] = useState(false);
   const [viewer, setViewer] = useState<{ images: string[]; index: number } | null>(null);
 
   const chatRef = useRef<HTMLDivElement>(null);
   const scrollToBottomRef = useRef(false);
   const prependRef = useRef<{ height: number; top: number } | null>(null);
   const threadRequestRef = useRef(0);
-  const autoDmRef = useRef(false);
+  const showLoading = loading && (tab === 3 ? !sessions.length : !items.length);
 
   const applySessions = useCallback((rows: DmSession[]) => {
     setSessions(rows);
@@ -93,7 +119,10 @@ export default function Messages() {
   }, []);
 
   const loadUnread = useCallback(() => {
-    call('messages.unread').then(setUnread).catch(() => {});
+    call('messages.unread')
+      .then(setUnread)
+      .catch(() => {})
+      .finally(() => setUnreadReady(true));
   }, []);
 
   const loadDmSessions = useCallback(async (silent = false) => {
@@ -131,7 +160,14 @@ export default function Messages() {
 
   useEffect(() => {
     loadUnread();
-  }, [loadUnread]);
+  }, [account?.mid, loadUnread]);
+
+  useEffect(() => {
+    setBooted(false);
+    setDmPreloaded(false);
+    setUnreadReady(false);
+    setUnread(null);
+  }, [account?.mid]);
 
   // Preload the DM sessions on entering Messages so the private tab can carry
   // an unread count even before the user opens it. This is what makes a DM
@@ -141,7 +177,8 @@ export default function Messages() {
     let cancelled = false;
     call<DmSession[]>('messages.dm.sessions')
       .then((rows) => { if (!cancelled) applySessions(rows); })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => { if (!cancelled) setDmPreloaded(true); });
     return () => { cancelled = true; };
   }, [account, applySessions]);
 
@@ -166,19 +203,25 @@ export default function Messages() {
     load(tab);
   }, [tab, load]);
 
-  // If there are unread DMs and no reply/@/like unread, open the private tab
-  // directly instead of showing an empty "no new messages" list.
+  // Wait for the first screen's data before revealing any UI. If there are
+  // unread DMs and no reply/@/like unread, open the private tab first instead
+  // of flashing an empty "no new messages" page.
   useEffect(() => {
-    if (autoDmRef.current || !account || !unread) return;
-    if (tab !== 0) { autoDmRef.current = true; return; }
-    const other = Math.max(0, Number(unread.reply) || 0)
-      + Math.max(0, Number(unread.at) || 0)
-      + Math.max(0, Number(unread.like) || 0);
-    if (dmUnread > 0 && other === 0) {
-      autoDmRef.current = true;
-      setTab(3);
+    if (booted || !account || !unreadReady || !dmPreloaded) return;
+    if (tab === 0) {
+      const other = unread
+        ? Math.max(0, Number(unread.reply) || 0)
+          + Math.max(0, Number(unread.at) || 0)
+          + Math.max(0, Number(unread.like) || 0)
+        : 0;
+      if (dmUnread > 0 && other === 0) {
+        setTab(3);
+        return;
+      }
     }
-  }, [account, dmUnread, tab, unread]);
+    if (showLoading) return;
+    setBooted(true);
+  }, [account, booted, dmPreloaded, dmUnread, showLoading, tab, unread, unreadReady]);
 
   const openThread = async (session: DmSession) => {
     const token = ++threadRequestRef.current;
@@ -265,6 +308,12 @@ export default function Messages() {
     );
   }
 
+  // The first paint is only the centred loading line; tabs and the DM shell
+  // appear once the first screen has data.
+  if (!booted || showLoading) {
+    return <div className="messages-boot">正在加载消息</div>;
+  }
+
   const threadImages = threadMessages
     .map((message) => dmMessageImage(message))
     .filter((url): url is string => Boolean(url));
@@ -314,8 +363,6 @@ export default function Messages() {
     }
   };
 
-  const showLoading = loading && (tab === 3 ? !sessions.length : !items.length);
-
   return (
     <>
       <PageHead eyebrow="社区" title="消息" sub={unread ? `未读 ${unread.total}` : '回复 / @ / 收到的赞 / 私信'}>
@@ -340,7 +387,7 @@ export default function Messages() {
         ) : null}
       </PageHead>
 
-      {showLoading ? <LoadingText label={tab === 3 ? '正在加载私信' : '正在加载消息'} /> : error ? <ErrorBox error={error} onRetry={() => load(tab)} /> : null}
+      {error ? <ErrorBox error={error} onRetry={() => load(tab)} /> : null}
 
       {!error ? (tab === 3 ? (
         <div className="dmx-shell">
@@ -402,10 +449,11 @@ export default function Messages() {
                       ? threadMessages.slice(0, index).filter((row) => dmMessageImage(row)).length
                       : -1;
                     const recalled = message.msg_status === 1 || message.msg_status === 2;
+                    const system = message.msg_type === 18;
                     return (
                       <React.Fragment key={message.seqno}>
                         {showDay && message.timestamp ? <div className="dmx-day">{dmDayLabel(message.timestamp)}</div> : null}
-                        {recalled ? (
+                        {recalled || system ? (
                           <div className="dmx-system">{dmMessageText(message)}</div>
                         ) : (
                           <div className={`dmx-line ${mine ? 'mine' : 'theirs'}${firstOfGroup ? ' first' : ''}`}>
