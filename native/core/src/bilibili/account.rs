@@ -4728,6 +4728,12 @@ struct DmSessionRaw {
     talker_id: i64,
     #[serde(default)]
     at_time: i64,
+    /// `get_sessions` usually carries the newest-message stamp here (µs)
+    /// instead of `at_time`; `ack_ts` is the read cursor in ms.
+    #[serde(default)]
+    session_ts: i64,
+    #[serde(default)]
+    ack_ts: i64,
     #[serde(default)]
     unread_count: i64,
     #[serde(default)]
@@ -5290,13 +5296,32 @@ fn dm_session_from(raw: DmSessionRaw) -> DmSession {
             (info.name.trim().to_string(), normalize_url(avatar))
         })
         .unwrap_or_default();
+    let at_time = if raw.at_time > 0 {
+        raw.at_time
+    } else if raw.session_ts > 0 {
+        raw.session_ts
+    } else {
+        raw.ack_ts
+    };
     DmSession {
         talker_id: raw.talker_id,
-        at_time: raw.at_time,
+        at_time: dm_timestamp_seconds(at_time),
         unread: raw.unread_count,
         preview,
         name,
         face,
+    }
+}
+
+/// The session endpoints may report seconds, milliseconds or microseconds
+/// depending on the field. Normalize to Unix seconds for `relativeTime`.
+fn dm_timestamp_seconds(value: i64) -> i64 {
+    if value > 100_000_000_000_000 {
+        value / 1_000_000
+    } else if value > 100_000_000_000 {
+        value / 1_000
+    } else {
+        value
     }
 }
 

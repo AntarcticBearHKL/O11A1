@@ -9,6 +9,29 @@ import { IconBubble, IconRefresh } from '../components/Icons';
 type NoticeKind = 'reply' | 'at' | 'like';
 type NoticeItem = MsgItem & { kind: NoticeKind };
 type MsgCursor = MsgPage['cursor'];
+type ReadMap = Record<string, number>;
+
+function readMapKey(mid: number): string {
+  return `o11a1:dm-read:${mid}`;
+}
+
+function loadReadMap(mid: number): ReadMap {
+  try {
+    const raw = window.localStorage.getItem(readMapKey(mid));
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveReadMap(mid: number, map: ReadMap) {
+  try {
+    window.localStorage.setItem(readMapKey(mid), JSON.stringify(map));
+  } catch {
+    /* storage may be unavailable; the in-memory map still works */
+  }
+}
 
 const NOTICE_KINDS: NoticeKind[] = ['reply', 'at', 'like'];
 const NOTICE_LABELS: Record<NoticeKind, string> = {
@@ -110,6 +133,7 @@ export default function Messages() {
   const scrollToBottomRef = useRef(false);
   const prependRef = useRef<{ height: number; top: number } | null>(null);
   const threadRequestRef = useRef(0);
+  const readMapRef = useRef<ReadMap>({});
   const noticeCursorRef = useRef<Record<NoticeKind, MsgCursor | null>>({
     reply: null,
     at: null,
@@ -124,11 +148,22 @@ export default function Messages() {
   const showLoading = loading && (tab === 0 ? !sessions.length : !notices.length);
 
   const applySessions = useCallback((rows: DmSession[]) => {
-    setSessions(rows);
-    setDmUnread(rows.reduce((sum, row) => sum + Math.max(0, row.unread), 0));
+    const readMap = readMapRef.current;
+    const adjusted = rows.map((row) => {
+      const readAt = readMap[String(row.talker_id)] || 0;
+      if (row.unread > 0 && readAt > 0 && (!row.at_time || row.at_time <= readAt)) {
+        // The server keeps reporting the last unread count even after the
+        // thread was opened. Once the session's newest message is at or before
+        // our local read stamp, keep it read across tab switches and restarts.
+        return { ...row, unread: 0 };
+      }
+      return row;
+    });
+    setSessions(adjusted);
+    setDmUnread(adjusted.reduce((sum, row) => sum + Math.max(0, row.unread), 0));
     setThread((current) => {
       if (!current) return current;
-      return rows.find((row) => row.talker_id === current.talker_id) || current;
+      return adjusted.find((row) => row.talker_id === current.talker_id) || current;
     });
   }, []);
 
@@ -194,6 +229,10 @@ export default function Messages() {
     loadUnread();
   }, [account?.mid, loadUnread]);
 
+  useEffect(() => {
+    readMapRef.current = account ? loadReadMap(account.mid) : {};
+  }, [account?.mid]);
+
   // A light session sync keeps the private tab's unread count alive while the
   // page is open, without polling the full conversation.
   useEffect(() => {
@@ -235,6 +274,15 @@ export default function Messages() {
       setThreadMessages(page.messages);
       setThreadMore(page.has_more);
       setMinSeqno(page.min_seqno);
+      const latest = page.messages.reduce((max, message) => Math.max(max, message.timestamp), 0);
+      const readAt = Math.max(latest, Number(session.at_time) || 0);
+      if (account && readAt > 0) {
+        readMapRef.current[String(session.talker_id)] = Math.max(
+          readAt,
+          readMapRef.current[String(session.talker_id)] || 0,
+        );
+        saveReadMap(account.mid, readMapRef.current);
+      }
       if (session.unread > 0) {
         setDmUnread((current) => Math.max(0, current - session.unread));
         setSessions((current) => current.map((row) => row.talker_id === session.talker_id
@@ -367,8 +415,15 @@ export default function Messages() {
     scrollToBottomRef.current = true;
     try {
       await call('messages.dm.send', { talker, text });
+      if (account) {
+        readMapRef.current[String(talker)] = Math.max(
+          temp.timestamp,
+          readMapRef.current[String(talker)] || 0,
+        );
+        saveReadMap(account.mid, readMapRef.current);
+      }
       setSessions((current) => current.map((row) => row.talker_id === talker
-        ? { ...row, preview: text, at_time: temp.timestamp }
+        ? { ...row, preview: text, at_time: temp.timestamp, unread: 0 }
         : row));
     } catch (reason: any) {
       setThreadMessages((current) => current.filter((message) => message.seqno !== tempSeqno));
