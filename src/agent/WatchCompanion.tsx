@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { call } from '../api';
+import { call, formatCount } from '../api';
 import { AgentTrace } from '../components/AgentTrace';
 
 type WatchBinding = {
@@ -159,6 +159,11 @@ export function WatchCompanion({
   const durationMs = Number(status?.duration ?? binding?.duration_ms ?? 0);
   const positionS = positionMs / 1000;
   const progress = durationMs > 0 ? Math.min(100, (positionMs / durationMs) * 100) : 0;
+  const tokensIn = Number(agent?.tokens_in || 0);
+  const tokensOut = Number(agent?.tokens_out || 0);
+  const tokensCached = Number(agent?.tokens_cached || 0);
+  const tokensTotal = tokensIn + tokensOut;
+  const costCny = Number(agent?.cost_cny || 0);
 
   const playerCues = useMemo(
     () => cues.filter((cue) => binding && cue.player_id === binding.player_id),
@@ -315,6 +320,23 @@ export function WatchCompanion({
             </button>
             <button type="button" className="agent-watch-action" onClick={() => void loadWatch()}>刷新</button>
             <button type="button" className="agent-watch-action" onClick={() => void unbind()} disabled={busy}>断开</button>
+          </div>
+
+          <div
+            className="agent-watch-cost"
+            title={`输入 ${tokensIn} · 输出 ${tokensOut} · 缓存命中 ${tokensCached} tokens；按 DeepSeek 官方峰/闲时价格估算`}
+          >
+            <div className="agent-watch-cost-main">
+              <span>本场消耗</span>
+              <strong>{formatCount(tokensTotal)} <em>tokens</em></strong>
+              <b>¥{costCny.toFixed(4)}</b>
+            </div>
+            <div className="agent-watch-cost-detail">
+              <span>输入 {formatCount(tokensIn)}</span>
+              <span>输出 {formatCount(tokensOut)}</span>
+              <span>缓存命中 {formatCount(tokensCached)}</span>
+              <span className="agent-watch-cost-currency">人民币计价</span>
+            </div>
           </div>
 
           {agentBusy ? (

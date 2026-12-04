@@ -1437,6 +1437,55 @@ fn plain_tool_outcome(output: serde_json::Value, summary: impl Into<String>) -> 
     }
 }
 
+/// Only observation tools are retried. Never retry a write action: a timeout
+/// after the server accepted a DM/like/favourite would duplicate it.
+fn tool_retryable(name: &str) -> bool {
+    matches!(
+        name,
+        "list_videos"
+            | "open_video"
+            | "subtitles"
+            | "danmaku"
+            | "comments"
+            | "watch_clip"
+            | "search_videos"
+            | "search_users"
+            | "browse"
+            | "up_info"
+            | "up_videos"
+            | "related_videos"
+            | "search_in_video"
+            | "video_peaks"
+            | "history"
+            | "favorites"
+            | "favorites_audit"
+            | "dynamic"
+            | "messages"
+            | "dm_sessions"
+            | "dm_thread"
+            | "player_now"
+            | "my_followings"
+            | "web_search"
+    )
+}
+
+/// Retry transient model failures (network, timeout, 429 and 5xx) but do not
+/// hammer a malformed request or an unauthorized key.
+fn model_error_retryable(error: &anyhow::Error) -> bool {
+    let text = format!("{error:#}").to_lowercase();
+    if text.contains("http 400")
+        || text.contains("http 401")
+        || text.contains("http 403")
+        || text.contains("http 404")
+    {
+        return false;
+    }
+    if text.contains("解析失败") || text.contains("密钥") || text.contains("api key") {
+        return false;
+    }
+    true
+}
+
 /// The 养鱼 engine. Build it once via [`FishEngine::open`] and share the `Arc`.
 pub struct FishEngine {
     db: Mutex<Connection>,
@@ -4736,7 +4785,7 @@ impl FishEngine {
 
             let ask_started = Instant::now();
             let asked = runtime().block_on(async {
-                let ask = self.ask_agent(config, &messages, &tools, &gateway_session);
+                let ask = self.ask_agent_with_retry(config, &messages, &tools, &gateway_session);
                 let cancel = wait_cancel(self.cancel_current.clone());
                 tokio::pin!(ask);
                 tokio::pin!(cancel);
@@ -4857,7 +4906,7 @@ impl FishEngine {
                 });
                 let tool_started = Instant::now();
                 let outcome =
-                    self.execute_agent_tool(config, &session, &mut state, call, &tool_step_id);
+                    self.execute_agent_tool_with_retry(config, &session, &mut state, call, &tool_step_id);
                 let tool_ms = tool_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
                 match outcome {
                     Ok(out) => {
@@ -5003,7 +5052,7 @@ impl FishEngine {
 
             let ask_started = Instant::now();
             let asked = runtime().block_on(async {
-                let ask = self.ask_agent(config, &chat.messages, &tools, &chat.session);
+                let ask = self.ask_agent_with_retry(config, &chat.messages, &tools, &chat.session);
                 let cancel = wait_cancel(self.cancel_current.clone());
                 tokio::pin!(ask);
                 tokio::pin!(cancel);
@@ -5113,7 +5162,7 @@ impl FishEngine {
                     ..AgentStepView::default()
                 });
                 let tool_started = Instant::now();
-                let outcome = self.execute_agent_tool(
+                let outcome = self.execute_agent_tool_with_retry(
                     config,
                     session,
                     &mut chat.tools,
@@ -5200,6 +5249,59 @@ impl FishEngine {
             agent.note = message.clone();
         });
         Err(anyhow!(message))
+    }
+
+    /// Read-only tools are safe to retry. Account writes are not: a lost
+    /// response must never become a second like / DM / collection.
+    fn execute_agent_tool_with_retry(
+        &self,
+        config: &EngineConfig,
+        session: &Arc<Session>,
+        state: &mut AgentRunState,
+        call: &AgentToolCall,
+        step_id: &str,
+    ) -> Result<AgentToolOutcome> {
+        let attempts = if tool_retryable(&call.name) { 3 } else { 1 };
+        let mut last_error = None;
+        let mut retried = 0u32;
+        for attempt in 0..attempts {
+            match self.execute_agent_tool(config, session, state, call, step_id) {
+                Ok(outcome) => return Ok(outcome),
+                Err(error) => {
+                    if attempt + 1 >= attempts || self.cancel_current.load(Ordering::SeqCst) {
+                        return Err(if retried > 0 {
+                            anyhow!("{error:#}（已自动重试 {retried} 次）")
+                        } else {
+                            error
+                        });
+                    }
+                    retried += 1;
+                    let detail = clip(&format!("{error:#}"), 220);
+                    self.agent_with(|agent| {
+                        agent.note = format!(
+                            "工具 {} 调用失败，正在重试（{}/{}）…",
+                            agent_tools::tool_label(&call.name),
+                            retried,
+                            attempts - 1
+                        );
+                    });
+                    self.agent_push(AgentStepView {
+                        id: self.agent_next_id("retry"),
+                        kind: "thinking".to_string(),
+                        title: "工具重试".to_string(),
+                        meta: call.name.clone(),
+                        state: "ok".to_string(),
+                        detail,
+                        thinking: clip(&format!("{error:#}"), 2_000),
+                        tool: "retry".to_string(),
+                        ..AgentStepView::default()
+                    });
+                    std::thread::sleep(Duration::from_millis(450 * (attempt as u64 + 1)));
+                    last_error = Some(error);
+                }
+            }
+        }
+        Err(last_error.unwrap_or_else(|| anyhow!("工具调用失败")))
     }
 
     fn execute_agent_tool(
@@ -7920,6 +8022,55 @@ impl FishEngine {
             coverage
         ));
         Ok(view)
+    }
+
+    async fn ask_agent_with_retry(
+        &self,
+        config: &EngineConfig,
+        messages: &[serde_json::Value],
+        tools: &serde_json::Value,
+        session: &str,
+    ) -> Result<AgentAsk> {
+        let mut last_error = None;
+        let mut retried = 0u32;
+        for attempt in 0..3u32 {
+            if self.cancel_current.load(Ordering::SeqCst) {
+                bail!("已取消");
+            }
+            match self.ask_agent(config, messages, tools, session).await {
+                Ok(ask) => return Ok(ask),
+                Err(error) => {
+                    if attempt >= 2
+                        || !model_error_retryable(&error)
+                        || self.cancel_current.load(Ordering::SeqCst)
+                    {
+                        return Err(if retried > 0 {
+                            anyhow!("{error:#}（已自动重试 {retried} 次）")
+                        } else {
+                            error
+                        });
+                    }
+                    retried += 1;
+                    self.agent_with(|agent| {
+                        agent.note = format!("模型调用失败，正在重试（{retried}/2）…");
+                    });
+                    self.agent_push(AgentStepView {
+                        id: self.agent_next_id("retry"),
+                        kind: "thinking".to_string(),
+                        title: "模型重试".to_string(),
+                        meta: config.model.clone(),
+                        state: "ok".to_string(),
+                        detail: clip(&format!("{error:#}"), 220),
+                        thinking: clip(&format!("{error:#}"), 2_000),
+                        tool: "retry".to_string(),
+                        ..AgentStepView::default()
+                    });
+                    tokio::time::sleep(Duration::from_millis(1_200 * (attempt as u64 + 1))).await;
+                    last_error = Some(error);
+                }
+            }
+        }
+        Err(last_error.unwrap_or_else(|| anyhow!("模型调用失败")))
     }
 
     async fn ask_agent(
