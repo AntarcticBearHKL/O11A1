@@ -3,7 +3,7 @@ import { call, cover, formatCount, relativeTime } from '../api';
 import { CoverImage } from '../components/CoverImage';
 import { ImageViewer } from '../components/ImageViewer';
 import {
-  IconActivity, IconBubble, IconLink, IconRefresh, IconShare, IconSpark, IconThumb,
+  IconBubble, IconLink, IconRefresh, IconShare, IconSpark, IconThumb,
 } from '../components/Icons';
 import { useApp } from '../context';
 import type { DynamicItem, DynamicPage } from '../types';
@@ -462,26 +462,6 @@ export default function Dynamic() {
 
   return (
     <div className="dynamic-page dy-page">
-      <header className="dy-hero">
-        <div className="dy-hero-copy">
-          <div className="dy-eyebrow"><IconActivity size={12} /> 关注时间线</div>
-          <h1 className="dy-title">动态</h1>
-          <p className="dy-sub">关注的人最近在做什么。按天分组，视频、图文和转发一眼扫完。</p>
-        </div>
-        <div className="dy-hero-actions">
-          <div className="dy-hero-stat"><strong>{items.length || '—'}</strong><span>已加载动态</span></div>
-          <div className="dy-hero-stat"><strong>{authorCount || '—'}</strong><span>位 UP 主</span></div>
-          <button
-            type="button"
-            className={`dy-refresh${loading ? ' loading' : ''}`}
-            onClick={() => load(true, '')}
-            disabled={loading}
-          >
-            <IconRefresh size={14} /> {loading ? '同步中' : '刷新'}
-          </button>
-        </div>
-      </header>
-
       {account ? (
         <>
           <div className="dy-toolbar">
@@ -503,6 +483,15 @@ export default function Dynamic() {
               <span>已加载 {items.length} 条</span>
               <span className="dy-toolbar-dot" />
               <span>按时间倒序</span>
+              <button
+                type="button"
+                className={`dy-refresh${loading ? ' loading' : ''}`}
+                onClick={() => load(true, '')}
+                disabled={loading}
+                title="刷新动态"
+              >
+                <IconRefresh size={13} /> {loading ? '同步中' : '刷新'}
+              </button>
             </div>
           </div>
 
