@@ -10,7 +10,7 @@
 //! opening credits, and a position within five seconds of the end means the
 //! video was finished, so the next start is from zero (watching it again).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -89,6 +89,23 @@ pub fn usable_resume(position_ms: u64, duration_ms: u64) -> Option<u64> {
 /// Path of the progress file beside `player_state.json`.
 pub fn progress_path() -> PathBuf {
     o11a1::paths::root().join(FILE_NAME)
+}
+
+/// Every bvid in the ledger, including finished videos. The home feed's
+/// 过滤看过 switch uses this as its watched set; a video with any recorded
+/// position counts, exactly like the mobile `WatchProgressStore.hasWatched`.
+pub fn watched_bvids() -> Vec<String> {
+    let file = WatchFile::load(&progress_path());
+    let mut bvids = BTreeSet::new();
+    for key in file.entries.keys() {
+        if let Some(bvid) = key.split(':').next() {
+            let bvid = bvid.trim();
+            if !bvid.is_empty() {
+                bvids.insert(bvid.to_string());
+            }
+        }
+    }
+    bvids.into_iter().collect()
 }
 
 /// Last stored position for one part, already filtered by the resume rules.

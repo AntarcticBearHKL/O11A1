@@ -841,6 +841,9 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             Ok(json!([]))
         }
 
+        // ---- watch ledger --------------------------------------------------
+        "watch.bvids" => Ok(json!(native_player::watch::watched_bvids())),
+
         // ---- video ---------------------------------------------------------
         "video.detail" => {
             let session = app.session().await?;

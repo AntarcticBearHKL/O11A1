@@ -37,6 +37,10 @@ export interface Settings {
   history_limit: number;
   close_action: number;
   feed_prefetch_batches: number;
+  /// Hide cards whose bvid is already in the local watch ledger.
+  feed_filter_watched: boolean;
+  /// off | three_days | week | month | year
+  feed_time_filter: string;
   cdn_select: boolean;
   prefetch_proxy: boolean;
   seek_points: number;

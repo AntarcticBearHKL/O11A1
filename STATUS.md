@@ -3,7 +3,7 @@
 更新：2026-12-06
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
-> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.71\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
+> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.72\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
 
 ## 已实现
 
@@ -475,6 +475,14 @@
   - 检查最近 13 个实际打开的 BV：11 个正常，只有 `BV1Sg411w7T9` 和 `BV1uAa66LEaP` 两个是 B 站已下架条目；属于推荐流 / 搜索索引里的过期卡片，不是 BVID 解析错位。
   - `video_view` 的永久不可见 code 改为可读文案：`-404` 视频不存在或已被删除、`-403` 无访问权限、`62002` 稿件不可见、`62004` 审核中、`62012` 仅 UP 主自己可见；不再把 `code=-404` 和 `video_view BV...` 直接甩给用户。
   - 永久失效的错误卡按钮从「重试」改为「关闭」，点击直接关窗；临时网络 / 解码错误仍保留「重试」。
+- **0.9.72 首页筛选（移动端同款）**：
+  - 设置新增「首页」分类，包含「过滤看过」开关和「时间筛选」下拉：关闭 / 三天内 / 本周 / 本月 / 本年。
+  - 过滤看过读取本机 `watch_progress.json` 的完整观看记录（包括已看完的视频），命中的 bvid 不再进入首页推荐；B 站账号历史不受影响。
+  - 时间筛选按本地日历计算本周 / 本月 / 本年的起点；三天内是滚动 72 小时。没有发布时间的卡片在筛选开启时隐藏。
+  - 首页加载、刷新、缓存批次、预加载批次和无限流追加都走同一套过滤；筛选生效时自动多取几页，避免只过滤出一张卡或空行。
+  - 每拉取一页推荐前都会重新读取本机观看记录，刚看完的视频不会从后面的推荐页再次混入，和移动端逐页 `hasWatched` 一致。
+  - 新增 `watch.bvids` RPC 暴露本机观看过的 BVID 集合；设置字段 `feed_filter_watched` / `feed_time_filter` 写入 `settings.json` 并在加载时规范化。
+  - 实测：`feed_filter_watched=true`、`feed_time_filter=three_days` 的打包版首页加载 28 张卡（4 个整行块，每块 4 / 8 / 4 / 8 张），全部在三天内，命中的已看 BVID 为 0；设置页「首页」分类正常渲染，切换后会写回 `settings.json`。
 
 ### Rust 引擎
 
@@ -494,8 +502,8 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
-- 产物：`release/O11A1 Setup 0.9.71.exe`（266,332,355 字节，SHA-256 `df32d93206465d0a5e160629dd2c172aeac0e7a2e92b74eaa25dcc9fbd27dae7`；含 FFmpeg 与 Chill Round Gothic 三个字重）。
-- `release-0.9.71/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，独立 Agent 快捷方式已删除。
+- 产物：`release/O11A1 Setup 0.9.72.exe`（266,345,012 字节，SHA-256 `5a0cfe0b33ac974f78fb8b7525dc1eb63f43038f583331b0f5731c7924d2fa16`；含 FFmpeg 与 Chill Round Gothic 三个字重）。
+- `release-0.9.72/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，独立 Agent 快捷方式已删除。
 - 0.9.71 失效视频实测：`BV1Sg411w7T9` 与 `BV1uAa66LEaP` 在 B 站网页和接口均为 `-404`（视频已删除 / 下架），播放器现在显示「视频不存在或已被删除」，按钮为「关闭」；最近 13 个实际打开的 BV 中 11 个正常，只有这两个已下架。
 - 0.9.70 视频卡实测（1280×800，浅色 / 深色）：首页和收藏页均为封面左下作者、右下时长，标题两行，底部播放量在左、发布时间在右；两行标题与 meta 底部对齐；播放量 1.5万绿 / 19.4万蓝 / 376.2万橙，发布时间按天 / 周 / 月 / 季度取色，和移动端 Bilibili 模式一致。
 - 0.9.69 侧栏实测（1046×588 主窗 + 360×588 侧栏）：信息页标题与 BVID 行收紧，四格操作完整；收藏抽屉默认夹 5→6→5、已选 0→1→0，新建收藏夹弹窗可输入并取消；分享复制官方短链；点赞 1262→1263→1262。深色主题下抽屉 / 新建弹窗同样可读。

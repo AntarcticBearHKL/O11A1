@@ -2,11 +2,13 @@ import React, { useEffect, useState } from 'react';
 import { call, cover } from '../api';
 import { useApp } from '../context';
 import { SettingsRow, Toggle } from '../components/Common';
+import { FEED_TIME_OPTIONS } from '../feedFilter';
 
-const CATEGORIES = ['账户', '外观', '防干扰', '播放', '快捷键', '系统', '弹幕', '屏蔽', '智能云屏蔽', '优化'];
+const CATEGORIES = ['账户', '外观', '防干扰', '首页', '播放', '快捷键', '系统', '弹幕', '屏蔽', '智能云屏蔽', '优化'];
 
 const CATEGORY_META: Record<string, string> = {
-  账户: '登录与会员', 外观: '主题与玻璃', 防干扰: '精简入口', 播放: '画质与解码',
+  账户: '登录与会员', 外观: '主题与玻璃', 防干扰: '精简入口',
+  首页: '推荐流筛选', 播放: '画质与解码',
   快捷键: '播放器按键', 系统: '启动与更新', 弹幕: '样式与区域', 屏蔽: '关键词与用户',
   智能云屏蔽: 'AI 过滤', 优化: '网络与预取',
 };
@@ -210,6 +212,29 @@ export default function SettingsPage() {
               <SettingsRow name="隐藏热搜" desc="搜索页不显示热门搜索">
                 <Toggle on={settings.hide_hot_search} onChange={(value) => saveSettings({ hide_hot_search: value })} />
               </SettingsRow>
+            </div>
+          ) : null}
+
+          {category === '首页' ? (
+            <div className="card panel">
+              <div className="panel-title">首页推荐</div>
+              <SettingsRow name="过滤看过" desc="开启后，首页推荐里不再出现本机已经打开过的视频">
+                <Toggle on={Boolean(settings.feed_filter_watched)} onChange={(value) => saveSettings({ feed_filter_watched: value })} />
+              </SettingsRow>
+              <SettingsRow name="时间筛选" desc="只保留所选时间范围内发布的视频；没有发布时间的卡片会被隐藏">
+                <select
+                  className="select"
+                  value={settings.feed_time_filter || 'off'}
+                  onChange={(event) => saveSettings({ feed_time_filter: event.target.value })}
+                >
+                  {FEED_TIME_OPTIONS.map((row) => (
+                    <option key={row.value} value={row.value}>{row.label}</option>
+                  ))}
+                </select>
+              </SettingsRow>
+              <div style={{ color: 'var(--text-faint)', fontSize: 11.5, lineHeight: 1.55, marginTop: 6 }}>
+                过滤只看本机观看记录；B 站账号的历史不会改动。两项同时开启时，两个条件都满足的视频才会显示。
+              </div>
             </div>
           ) : null}
 

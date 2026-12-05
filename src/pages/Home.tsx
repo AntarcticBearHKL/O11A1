@@ -6,6 +6,7 @@ import { ErrorBox, SkeletonGrid, VideoGrid, prewarmFeedPreviews } from '../compo
 import { takePreloadedFeed } from '../preload';
 import { fetchFreshFeed, takeFreshFeed, warmFreshFeeds } from '../feedCache';
 import { FEED_ROWS, feedBatchCount } from '../feedLayout';
+import { feedAllows, feedFilterActive } from '../feedFilter';
 
 /// The desktop home feed is now a sliding window, ported from the mobile
 /// feed: one recommendation page is one block, the next block is appended
@@ -112,16 +113,29 @@ function focusCard(feed: HTMLElement, scroll: HTMLElement): HTMLElement | null {
 }
 
 export default function Home() {
-  const { launch, toast } = useApp();
+  const { launch, toast, settings } = useApp();
   const firstVisitRef = useRef<boolean | null>(null);
   if (firstVisitRef.current === null) {
     firstVisitRef.current = !homeVisited;
     homeVisited = true;
   }
   const firstVisit = firstVisitRef.current;
+  const filterActive = feedFilterActive(settings);
+  const needsWatched = Boolean(settings.feed_filter_watched);
+  const [filtersReady, setFiltersReady] = useState(!needsWatched);
+  const watchedRef = useRef<Set<string>>(new Set());
+  const preloadedRef = useRef<FeedVideo[] | null>(null);
+  if (preloadedRef.current === null) {
+    preloadedRef.current = firstVisit ? takePreloadedFeed() ?? [] : [];
+  }
   const [initial] = useState(() => {
     const seen = new Set<string>();
-    const clean = dedupe(firstVisit ? takePreloadedFeed() ?? [] : [], seen);
+    const source = filterActive && needsWatched
+      ? []
+      : (preloadedRef.current || []).filter((item) => (
+        filterActive ? feedAllows(item, settings, new Set()) : true
+      ));
+    const clean = dedupe(source, seen);
     return {
       clean,
       cursor: clean.length ? Math.ceil(clean.length / PAGE_SIZE) + 1 : 1,
@@ -156,6 +170,40 @@ export default function Home() {
   const applyCover = useCallback((items: FeedVideo[]) => {
     if (items[0]?.pic) rememberCover(items[0].pic);
   }, []);
+
+  const allowsItem = useCallback((item: FeedVideo) => (
+    feedAllows(item, settings, watchedRef.current)
+  ), [settings.feed_filter_watched, settings.feed_time_filter]);
+
+  /// Read the local watch ledger again. The mobile feed checks its store for
+  /// every incoming page, so a video watched since the feed loaded must not
+  /// slip back in through a later recommendation page.
+  const syncWatched = useCallback(async () => {
+    if (!settings.feed_filter_watched) {
+      watchedRef.current = new Set();
+      return;
+    }
+    try {
+      const list = await call<string[]>('watch.bvids');
+      watchedRef.current = new Set(Array.isArray(list) ? list : []);
+    } catch {
+      // Keep the last known set when the ledger cannot be read.
+    }
+  }, [settings.feed_filter_watched]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!needsWatched) {
+      watchedRef.current = new Set();
+      setFiltersReady(true);
+      return () => { cancelled = true; };
+    }
+    setFiltersReady(false);
+    syncWatched().finally(() => {
+      if (!cancelled) setFiltersReady(true);
+    });
+    return () => { cancelled = true; };
+  }, [needsWatched, syncWatched]);
 
   /// Move complete rows out of the pending queue and into mounted blocks.
   /// A remainder shorter than one column stays pending; it is either filled
@@ -206,14 +254,19 @@ export default function Home() {
     try {
       let appended = false;
       // A recommendation page can repeat a video the previous page already
-      // showed. Skip those and try the next page instead of showing a short
-      // block or ending the stream early.
-      for (let attempt = 0; attempt < 3; attempt += 1) {
+      // showed. With filters on it can also shrink to a handful of cards, so
+      // fetch a few more pages before accepting a short block.
+      const attempts = filterActive ? 8 : 3;
+      for (let attempt = 0; attempt < attempts; attempt += 1) {
+        if (needsWatched) await syncWatched();
         const page = await call<FeedPage>('feed.page', { fresh: cursor.current });
         if (stream !== generation.current) return;
         const next = Number(page?.next || 0);
         cursor.current = next > cursor.current ? next : cursor.current + 1;
-        const clean = dedupe(Array.isArray(page?.items) ? page.items : [], seen.current);
+        const clean = dedupe(
+          (Array.isArray(page?.items) ? page.items : []).filter(allowsItem),
+          seen.current,
+        );
         if (page?.has_more === false) {
           hasMoreRef.current = false;
           setHasMore(false);
@@ -233,8 +286,14 @@ export default function Home() {
           break;
         }
       }
-      if (!appended && first) setError('推荐流为空，请稍后重试');
-      if (!appended && !first) setMoreError('暂时没有更多新内容');
+      if (!appended && first) {
+        setError(filterActive
+          ? '当前筛选下暂时没有新视频，可以放宽筛选或刷新'
+          : '推荐流为空，请稍后重试');
+      }
+      if (!appended && !first) {
+        setMoreError(filterActive ? '当前筛选下没有更多内容' : '暂时没有更多新内容');
+      }
     } catch (reason: any) {
       if (stream === generation.current) {
         const message = reason?.message || String(reason);
@@ -248,7 +307,7 @@ export default function Home() {
         setLoadingMore(false);
       }
     }
-  }, [applyCover]);
+  }, [applyCover, allowsItem, filterActive, needsWatched, syncWatched]);
 
   const trimFront = useCallback(() => {
     const feed = feedRef.current;
@@ -306,7 +365,7 @@ export default function Home() {
     loadingToken.current += 1;
     loadingRef.current = false;
     const nextSeen = new Set<string>();
-    const clean = dedupe(batch, nextSeen);
+    const clean = dedupe(batch.filter(allowsItem), nextSeen);
     const split = splitFullRows(clean, Math.max(1, columnsRef.current || 4), 0);
     seen.current = nextSeen;
     cursor.current = clean.length ? Math.ceil(clean.length / PAGE_SIZE) + 1 : 1;
@@ -324,38 +383,47 @@ export default function Home() {
     const feed = feedRef.current;
     const scroll = feed?.closest('.page') as HTMLElement | null;
     if (scroll) scroll.scrollTop = 0;
-  }, [applyCover]);
+  }, [applyCover, allowsItem]);
 
-  const refresh = useCallback(() => {
+  const refresh = useCallback(async () => {
+    if (needsWatched) await syncWatched();
     const needed = feedBatchCount();
+    const columns = Math.max(1, columnsRef.current || 4);
     const cached = takeFreshFeed(needed);
-    if (cached?.length) {
-      resetStream(cached);
+    const cachedAllowed = cached ? cached.filter(allowsItem) : [];
+    if (cachedAllowed.length >= columns) {
+      resetStream(cachedAllowed);
       warmFreshFeeds(2).catch(() => {});
       return;
     }
     setLoading(true);
     setError('');
-    fetchFreshFeed()
-      .then((data) => {
-        if (data.length) resetStream(data);
-        else setError('推荐流为空，请稍后重试');
-      })
-      .catch((reason) => setError(reason?.message || String(reason)))
-      .finally(() => {
-        setLoading(false);
-        warmFreshFeeds(2).catch(() => {});
-      });
-  }, [resetStream]);
+    try {
+      const data = await fetchFreshFeed();
+      const allowed = data.filter(allowsItem);
+      if (allowed.length) {
+        resetStream(allowed);
+        if (allowed.length < columns) await loadPage(true);
+      } else if (filterActive) {
+        resetStream([]);
+        await loadPage(true);
+      } else setError('推荐流为空，请稍后重试');
+    } catch (reason: any) {
+      setError(reason?.message || String(reason));
+    } finally {
+      setLoading(false);
+      warmFreshFeeds(2).catch(() => {});
+    }
+  }, [allowsItem, filterActive, loadPage, needsWatched, resetStream, syncWatched]);
 
   const startedRef = useRef(false);
   useEffect(() => {
-    if (startedRef.current) return;
+    if (!filtersReady || startedRef.current) return;
     startedRef.current = true;
     if (blocksRef.current.length) return;
     if (firstVisit) void loadPage(true);
     else void refresh();
-  }, [firstVisit, loadPage, refresh]);
+  }, [filtersReady, firstVisit, loadPage, refresh]);
 
   // Keep enough blocks mounted to cover the viewport and one screen below it.
   useEffect(() => {

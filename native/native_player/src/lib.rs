@@ -38,7 +38,7 @@ mod source;
 mod speed;
 mod state;
 mod storyboard;
-mod watch;
+pub mod watch;
 mod window;
 mod zerocopy;
 

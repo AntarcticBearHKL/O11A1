@@ -209,6 +209,13 @@ pub struct Settings {
     /// [`normalise_feed_prefetch_batches`]。
     #[serde(default = "default_feed_prefetch_batches")]
     pub feed_prefetch_batches: u32,
+    /// 首页推荐过滤看过：开启后，带本地观看记录的 bvid 不再进入推荐流。
+    #[serde(default)]
+    pub feed_filter_watched: bool,
+    /// 首页推荐时间筛选：`off` / `three_days` / `week` / `month` / `year`，
+    /// 只保留该时间范围内发布的视频；未知值加载时回落到 `off`。
+    #[serde(default = "default_feed_time_filter")]
+    pub feed_time_filter: String,
     /// 是否启用播放器的 CDN 择优层。本次只持久化并暴露给后续读取，暂不接线。
     #[serde(default = "default_cdn_select")]
     pub cdn_select: bool,
@@ -763,6 +770,23 @@ pub fn default_close_action() -> u32 {
 /// 默认预加载两个推荐批次：刷新时总能立刻拿到一个，同时再补一个。
 pub fn default_feed_prefetch_batches() -> u32 {
     2
+}
+
+/// The home-feed time filters, in menu order. `off` keeps every card.
+pub const FEED_TIME_FILTERS: [&str; 5] = ["off", "three_days", "week", "month", "year"];
+
+pub fn default_feed_time_filter() -> String {
+    "off".to_string()
+}
+
+/// Snap a stored filter key to one of [`FEED_TIME_FILTERS`].
+pub fn normalise_feed_time_filter(value: &str) -> String {
+    let value = value.trim();
+    if FEED_TIME_FILTERS.contains(&value) {
+        value.to_string()
+    } else {
+        default_feed_time_filter()
+    }
 }
 
 /// CDN 择优默认开启（择优层本身早已存在，这里只留开关）。
@@ -1546,6 +1570,8 @@ impl Default for Settings {
             close_action: default_close_action(),
             player_layout: None,
             feed_prefetch_batches: default_feed_prefetch_batches(),
+            feed_filter_watched: false,
+            feed_time_filter: default_feed_time_filter(),
             cdn_select: default_cdn_select(),
             prefetch_proxy: default_prefetch_proxy(),
             seek_points: default_seek_points(),
@@ -1693,6 +1719,8 @@ pub fn load() -> Settings {
         close_action: normalise_close_action(settings.close_action),
         player_layout: normalise_player_layout(settings.player_layout),
         feed_prefetch_batches: normalise_feed_prefetch_batches(settings.feed_prefetch_batches),
+        feed_filter_watched: settings.feed_filter_watched,
+        feed_time_filter: normalise_feed_time_filter(&settings.feed_time_filter),
         cdn_select: settings.cdn_select,
         prefetch_proxy: settings.prefetch_proxy,
         seek_points: normalise_seek_points(settings.seek_points),
@@ -2187,6 +2215,26 @@ mod tests {
             Err(_) => Settings::default(),
         };
         assert_eq!(settings.close_action, default_close_action());
+    }
+
+    #[test]
+    fn feed_filter_settings_round_trip_and_reject_garbage() -> Result<()> {
+        for value in FEED_TIME_FILTERS {
+            assert_eq!(normalise_feed_time_filter(value), value);
+        }
+        assert_eq!(normalise_feed_time_filter("nonsense"), "off");
+        let settings = Settings {
+            feed_filter_watched: true,
+            feed_time_filter: "week".to_string(),
+            ..Settings::default()
+        };
+        let decoded = serde_json::from_str::<Settings>(&serde_json::to_string(&settings)?)?;
+        assert!(decoded.feed_filter_watched);
+        assert_eq!(
+            normalise_feed_time_filter(&decoded.feed_time_filter),
+            "week"
+        );
+        Ok(())
     }
 
     #[test]
