@@ -26,6 +26,9 @@ const DEFAULT_FAV_FOLDER: &str = "默认收藏夹";
 /// Like / un-like one video comment (`x/v2/reply/action`).
 const COMMENT_ACTION_URL: &str = "https://api.bilibili.com/x/v2/reply/action";
 
+/// Post one top-level video comment (`x/v2/reply/add`).
+const COMMENT_ADD_URL: &str = "https://api.bilibili.com/x/v2/reply/add";
+
 // -- UP主 page caching --------------------------------------------------------
 
 /// One `(mid, order, page)` 投稿 page stays cached this long.
@@ -662,6 +665,27 @@ impl Session {
             .post_form_code("comment/action", COMMENT_ACTION_URL, &referer, body)
             .await?;
         Ok(CommentLikeResult { code, message })
+    }
+
+    /// Post one top-level video comment. The API `code`/`message` is returned
+    /// verbatim because the write can be risk-controlled or require a fresh
+    /// login even when the rest of the session still works.
+    pub async fn comment_post(&self, aid: i64, message: &str) -> Result<(i64, String)> {
+        if aid <= 0 {
+            bail!("评论参数无效（aid={aid}）");
+        }
+        let message = message.trim();
+        if message.is_empty() {
+            bail!("评论内容不能为空");
+        }
+        if message.chars().count() > 1000 {
+            bail!("评论最多 1000 个字");
+        }
+        let csrf = self.csrf_cookie()?;
+        let body = comment_add_body(aid, message, &csrf);
+        let referer = format!("https://www.bilibili.com/video/av{aid}");
+        self.post_form_code("comment/add", COMMENT_ADD_URL, &referer, body)
+            .await
     }
 
     // -- Write helper -------------------------------------------------------
@@ -3930,6 +3954,14 @@ fn comment_like_body(aid: i64, rpid: i64, liked: bool, csrf: &str) -> String {
     )
 }
 
+fn comment_add_body(aid: i64, message: &str, csrf: &str) -> String {
+    format!(
+        "oid={aid}&type=1&message={}&csrf={}",
+        encode_component(message),
+        encode_component(csrf)
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Search / detail types
 // ---------------------------------------------------------------------------
@@ -5947,9 +5979,9 @@ mod up_tests {
 #[cfg(test)]
 mod message_pagination_tests {
     use super::{
-        comment_like_body, dm_page_from, msg_cursor_params, msg_page_from, DmMessagesResp,
-        MsgCursor, MsgFeedResp, MsgKind, VipCatalogResp, VipTaskPage, VIP_POINT_URL,
-        VIP_PRIVILEGE_CATALOG_URL,
+        comment_add_body, comment_like_body, dm_page_from, msg_cursor_params, msg_page_from,
+        DmMessagesResp, MsgCursor, MsgFeedResp, MsgKind, VipCatalogResp, VipTaskPage,
+        COMMENT_ADD_URL, VIP_POINT_URL, VIP_PRIVILEGE_CATALOG_URL,
     };
 
     /// Captured 回复我的 shape: `data.items` + `data.cursor{id,time,is_end}`.
@@ -6182,6 +6214,18 @@ mod message_pagination_tests {
         assert_eq!(
             comment_like_body(123, 456, false, "tok"),
             "oid=123&type=1&rpid=456&action=2&csrf=tok"
+        );
+    }
+
+    #[test]
+    fn comment_add_body_encodes_the_message_and_csrf() {
+        assert_eq!(
+            comment_add_body(456, "a&b = c", "csrf value"),
+            "oid=456&type=1&message=a%26b%20%3D%20c&csrf=csrf%20value"
+        );
+        assert_eq!(
+            COMMENT_ADD_URL,
+            "https://api.bilibili.com/x/v2/reply/add"
         );
     }
 

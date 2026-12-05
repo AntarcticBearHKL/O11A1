@@ -935,6 +935,14 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 .map_err(e)?;
             rv(result)
         }
+        "video.comment.post" => {
+            let session = app.session().await?;
+            let (code, message) = session
+                .comment_post(num(&params, "aid"), &text(&params, "message"))
+                .await
+                .map_err(e)?;
+            Ok(json!({ "code": code, "message": message }))
+        }
         "video.playinfo" => {
             let session = app.session().await?;
             rv(session
@@ -1017,12 +1025,13 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             let id = player_id(&params);
             let text_value = text(&params, "text");
             let mode = num(&params, "mode").max(1) as u32;
+            let progress = num(&params, "progress").max(0) as u64;
             let (code, message) = session
                 .danmaku_post(
                     unum(&params, "cid"),
                     &text(&params, "bvid"),
                     &text_value,
-                    num(&params, "progress").max(0) as u64,
+                    progress,
                     mode,
                     25,
                     0xFFFFFF,
@@ -1033,7 +1042,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             if code == 0 {
                 let guard = app.players.lock().await;
                 if let Some(player) = guard.get(&id) {
-                    player.send_danmaku(&text_value, mode);
+                    player.send_danmaku(&text_value, mode, progress);
                 }
             }
             Ok(json!({ "code": code, "message": message }))

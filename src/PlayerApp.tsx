@@ -40,6 +40,25 @@ function speedLabel(value: number): string {
   return `${Number.isInteger(value) ? value.toFixed(1) : String(value)}倍`;
 }
 
+/// Parse a danmaku time point. Accepts plain seconds (`83`) or colon form
+/// (`1:23`, `1:02:03`) and returns milliseconds. `null` means "use the current
+/// playback position"; an invalid or out-of-range value returns `NaN`.
+function parseTimePoint(raw: string): number | null {
+  const text = raw.trim();
+  if (!text) return null;
+  const parts = text.split(':');
+  if (parts.length > 3) return Number.NaN;
+  let seconds = 0;
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = parts[index].trim();
+    if (!/^\d+$/.test(part)) return Number.NaN;
+    const value = Number(part);
+    if (index > 0 && value >= 60) return Number.NaN;
+    seconds = seconds * 60 + value;
+  }
+  return seconds * 1000;
+}
+
 function keyFor(event: KeyboardEvent): number {
   return event.keyCode || event.which;
 }
@@ -107,6 +126,9 @@ export default function PlayerApp() {
   const [muted, setMuted] = useState(false);
   const [danmakuOn, setDanmakuOn] = useState(true);
   const [danmakuDraft, setDanmakuDraft] = useState('');
+  const [danmakuTime, setDanmakuTime] = useState('');
+  const [commentDraft, setCommentDraft] = useState('');
+  const [commentSending, setCommentSending] = useState(false);
   const [sleepMinutes, setSleepMinutes] = useState(0);
   const [history, setHistory] = useState<any[]>([]);
   const [danmakuDates, setDanmakuDates] = useState<string[]>([]);
@@ -788,11 +810,25 @@ export default function PlayerApp() {
       if (!options?.bvid) show('直播暂不支持发送弹幕', true);
       return;
     }
+    let progress = Math.floor(position);
+    const typed = parseTimePoint(danmakuTime);
+    if (typed !== null) {
+      if (!Number.isFinite(typed) || typed < 0) {
+        show('弹幕时间格式不对，可输入 83 或 1:23', true);
+        return;
+      }
+      if (duration > 0 && typed > duration) {
+        show('弹幕时间超出了视频时长', true);
+        return;
+      }
+      progress = Math.floor(typed);
+    }
     try {
-      const result = await call<any>('danmaku.post', { bvid: options.bvid, cid: activeCid, text, progress: Math.floor(position), mode: 1 });
+      const result = await call<any>('danmaku.post', { bvid: options.bvid, cid: activeCid, text, progress, mode: 1 });
       if (result?.code && result.code !== 0) throw new Error(result.message || `code=${result.code}`);
       setDanmakuDraft('');
-      show('弹幕已发送');
+      setDanmakuTime('');
+      show(`弹幕已发送 · ${formatTime(progress)}`);
     } catch (error: any) { show(error.message, true); }
   };
 
@@ -1008,6 +1044,22 @@ export default function PlayerApp() {
       setComments((rows) => rows.map(patch));
       setCommentTop((row) => (row ? patch(row) : row));
     } catch (error: any) { show(error.message, true); }
+  };
+
+  const commentSubmit = async () => {
+    const message = commentDraft.trim();
+    if (!message || !detail || commentSending) return;
+    setCommentSending(true);
+    try {
+      const result = await call<{ code: number; message: string }>('video.comment.post', { aid: detail.aid, message });
+      if (result.code !== 0) throw new Error(result.message || `code=${result.code}`);
+      setCommentDraft('');
+      setDetail((row) => (row ? { ...row, stat_reply: Number(row.stat_reply || 0) + 1 } : row));
+      show('评论已发送');
+      setCommentCursor('');
+      await loadComments(true, commentHot);
+    } catch (error: any) { show(error.message, true); }
+    finally { setCommentSending(false); }
   };
 
   const title = options?.title || detail?.title || 'O11A1';
@@ -1424,6 +1476,29 @@ export default function PlayerApp() {
                 </>
               ) : null}
             </div>
+            {side === 2 && detail ? (
+              <div className="side-comment-compose">
+                <textarea
+                  value={commentDraft}
+                  maxLength={1000}
+                  rows={2}
+                  placeholder="发一条友善的评论…"
+                  onChange={(event) => setCommentDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+                      event.preventDefault();
+                      void commentSubmit();
+                    }
+                  }}
+                />
+                <div className="side-comment-compose-foot">
+                  <span className="side-comment-count">{commentDraft.length}/1000 · Ctrl+Enter 发送</span>
+                  <button className="btn sm primary" disabled={!commentDraft.trim() || commentSending} onClick={() => void commentSubmit()}>
+                    {commentSending ? '发送中…' : '发送评论'}
+                  </button>
+                </div>
+              </div>
+            ) : null}
         </aside>
       ) : null}
 
@@ -1454,6 +1529,15 @@ export default function PlayerApp() {
           <div className="spacer" />
           <div className="danmaku-input">
             <button className={`ctrl ${danmakuOn ? 'active' : ''}`} onClick={() => { setDanmakuOn(!danmakuOn); command('danmaku', !danmakuOn); }} title="弹幕开关"><IconDanmaku /></button>
+            <input
+              className="dm-time"
+              value={danmakuTime}
+              onChange={(event) => setDanmakuTime(event.target.value)}
+              onKeyDown={(event) => { if (event.key === 'Enter') danmakuSubmit(); }}
+              placeholder={formatTime(position)}
+              title="弹幕发送时间，留空 = 当前播放位置；可输入 83 或 1:23"
+              inputMode="numeric"
+            />
             <input value={danmakuDraft} onChange={(event) => setDanmakuDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') danmakuSubmit(); }} placeholder="发个弹幕…" />
             <button onClick={danmakuSubmit}>发送</button>
           </div>

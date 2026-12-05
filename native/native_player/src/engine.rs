@@ -188,10 +188,12 @@ pub enum Command {
         end_ms: u64,
         skip_ms: Option<u64>,
     },
-    /// Show a locally sent danmaku immediately.
+    /// Show a locally sent danmaku immediately, at the time point it was
+    /// posted for rather than the current playback position.
     SendDanmaku {
         text: String,
         mode: u32,
+        progress_ms: u64,
     },
     Close,
 }
@@ -777,10 +779,15 @@ struct Engine {
     /// the same page while the current video is in its last ten seconds.
     next_page_prefetch: Option<usize>,
     danmaku_popup: bool,
-    /// 发送弹幕 input and its in-flight post.
+    /// Text and time-point composer inside the popup.
     dm_input: String,
     dm_input_focus: bool,
+    dm_time: String,
+    dm_time_focus: bool,
     dm_send_rx: Option<Receiver<(i64, String)>>,
+    /// Text/time waiting for the in-flight danmaku post, replayed locally on
+    /// success so the user sees it at the chosen time immediately.
+    dm_pending: Option<(String, u32, u64)>,
     info: Option<InfoUi>,
     pages: Vec<PageUi>,
     current_page: usize,
@@ -788,6 +795,9 @@ struct Engine {
     comments_total: i64,
     comments_hot: bool,
     comments_loading: bool,
+    comment_input: String,
+    comment_input_focus: bool,
+    comment_send_rx: Option<Receiver<(i64, String)>>,
     comments_end: bool,
     comments_cursor: String,
     /// 0 = 最热, 1 = 最新, eased every loop so the sort pill glides.
@@ -1521,7 +1531,10 @@ impl Engine {
             danmaku_popup: false,
             dm_input: String::new(),
             dm_input_focus: false,
+            dm_time: String::new(),
+            dm_time_focus: false,
             dm_send_rx: None,
+            dm_pending: None,
             info: Some(InfoUi {
                 title: source_title.clone(),
                 video_id: source_id,
@@ -1544,6 +1557,9 @@ impl Engine {
             comments_total: 0,
             comments_hot: true,
             comments_loading: false,
+            comment_input: String::new(),
+            comment_input_focus: false,
+            comment_send_rx: None,
             comments_end: false,
             comments_cursor: String::new(),
             comments_sort_mix: 0.0,
@@ -2322,6 +2338,7 @@ impl Engine {
         self.loop_menu_open = false;
         self.danmaku_popup = false;
         self.dm_input_focus = false;
+        self.dm_time_focus = false;
         self.settings_menu = None;
         self.chrome_shown = true;
         self.ui_dirty = true;
@@ -2381,6 +2398,7 @@ impl Engine {
         self.loop_menu_open = false;
         self.danmaku_popup = false;
         self.dm_input_focus = false;
+        self.dm_time_focus = false;
         self.settings_menu = None;
         self.chrome_shown = true;
         self.ui_dirty = true;
@@ -2848,7 +2866,8 @@ impl Engine {
         match self.sidebar_tab {
             SidebarTab::Comments => {
                 let list_h = self.comments_list_height_active();
-                let list_viewport = (viewport - layout.comments_header.height()).max(1.0);
+                let list_viewport =
+                    (layout.comments_compose.top - layout.comments_header.bottom).max(1.0);
                 (list_h - list_viewport).max(0.0)
             }
             SidebarTab::Episodes => {
@@ -5542,6 +5561,23 @@ impl Engine {
                     Ok((code, message)) => {
                         if code == 0 {
                             self.dm_input.clear();
+                            self.dm_time.clear();
+                            if let Some((sent, mode, progress)) = self.dm_pending.take() {
+                                let item = DanmakuItem {
+                                    progress_ms: progress,
+                                    mode,
+                                    fontsize: 25,
+                                    color: 0xFF_FFFF,
+                                    text: sent,
+                                    mid_hash: String::new(),
+                                    dmid: String::new(),
+                                };
+                                self.danmaku.push_item(item.clone());
+                                self.live_danmaku.push(item);
+                                self.redraw_danmaku_now();
+                            }
+                        } else {
+                            self.dm_pending = None;
                         }
                         self.show_toast(&message, code != 0);
                         self.ui_dirty = true;
@@ -5550,7 +5586,28 @@ impl Engine {
                         self.dm_send_rx = Some(rx);
                     }
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        self.dm_pending = None;
                         self.show_toast("发送弹幕失败：后台线程已退出", true);
+                        self.ui_dirty = true;
+                    }
+                }
+            }
+            if let Some(rx) = self.comment_send_rx.take() {
+                match rx.try_recv() {
+                    Ok((code, message)) => {
+                        if code == 0 {
+                            self.comment_input.clear();
+                            self.comments_total = self.comments_total.saturating_add(1);
+                            self.request_comments(true);
+                        }
+                        self.show_toast(&message, code != 0);
+                        self.ui_dirty = true;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        self.comment_send_rx = Some(rx);
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        self.show_toast("发送评论失败：后台线程已退出", true);
                         self.ui_dirty = true;
                     }
                 }
@@ -6992,10 +7049,14 @@ impl Engine {
                 }
                 self.ui_dirty = true;
             }
-            Command::SendDanmaku { text, mode } => {
+            Command::SendDanmaku {
+                text,
+                mode,
+                progress_ms,
+            } => {
                 if !text.trim().is_empty() {
                     let item = DanmakuItem {
-                        progress_ms: self.position_now(),
+                        progress_ms,
                         mode,
                         fontsize: 25,
                         color: 0xFF_FFFF,
@@ -7146,12 +7207,32 @@ impl Engine {
                     self.ui_dirty = true;
                     return;
                 }
-                if !self.dm_input_focus {
+                if !self.dm_time_focus && !self.dm_input_focus {
+                    if self.comment_input_focus {
+                        let Some(ch) = char::from_u32(code as u32) else {
+                            return;
+                        };
+                        if ch.is_control() || self.comment_input.chars().count() >= 1000 {
+                            return;
+                        }
+                        self.comment_input.push(ch);
+                        self.ui_dirty = true;
+                        return;
+                    }
                     return;
                 }
                 let Some(ch) = char::from_u32(code as u32) else {
                     return;
                 };
+                if self.dm_time_focus {
+                    if ch.is_ascii_digit() || ch == ':' {
+                        if self.dm_time.chars().count() < 12 {
+                            self.dm_time.push(ch);
+                            self.ui_dirty = true;
+                        }
+                    }
+                    return;
+                }
                 if ch.is_control() || self.dm_input.chars().count() >= 100 {
                     return;
                 }
@@ -7474,6 +7555,13 @@ impl Engine {
         let layout = self.overlay.layout;
         let px = x as f32;
         let py = y as f32;
+        // Clicking the picture (or outside the lane) leaves a focused comment
+        // field, otherwise typing would keep being swallowed by the composer
+        // after the user has clearly moved on.
+        if self.comment_input_focus && !layout.sidebar.contains(px, py) {
+            self.comment_input_focus = false;
+            self.ui_dirty = true;
+        }
         // While the splash is up there is no picture to scrub or toggle, but
         // the window must still be movable. Arm the drag before any overlay
         // branch can swallow the press; the toolbar and close button keep
@@ -7645,6 +7733,7 @@ impl Engine {
                 self.loop_menu_open = !self.loop_menu_open;
                 self.danmaku_popup = false;
                 self.dm_input_focus = false;
+                self.dm_time_focus = false;
                 self.settings_menu = None;
                 self.ui_dirty = true;
                 log::line(&format!(
@@ -7804,6 +7893,7 @@ impl Engine {
         }
         self.danmaku_popup = false;
         self.dm_input_focus = false;
+        self.dm_time_focus = false;
         self.loop_menu_open = false;
         self.ui_dirty = true;
         log::line("toolbar popup close");
@@ -7965,6 +8055,9 @@ impl Engine {
         }
         self.sidebar_open = open;
         self.sidebar_tab = tab;
+        self.comment_input_focus = false;
+        self.dm_input_focus = false;
+        self.dm_time_focus = false;
         self.sidebar_scroll = 0.0;
         self.sidebar_scroll_target = 0.0;
         self.settings_menu = None;
@@ -8085,6 +8178,23 @@ impl Engine {
                 }
             }
             SidebarTab::Comments => {
+                // The composer is fixed under the scrolling list, so its hit
+                // tests use raw coordinates, not the list's scroll offset.
+                if layout.comments_input.contains(x, y) {
+                    self.comment_input_focus = true;
+                    self.dm_input_focus = false;
+                    self.dm_time_focus = false;
+                    self.ui_dirty = true;
+                    return true;
+                }
+                if layout.comments_send.contains(x, y) {
+                    self.send_comment();
+                    return true;
+                }
+                if layout.comments_compose.contains(x, y) {
+                    return true;
+                }
+                self.comment_input_focus = false;
                 let sort_y = y + self.sidebar_scroll;
                 if layout.comments_sort[0].contains(x, sort_y) {
                     self.set_comments_sort(true);
@@ -8205,6 +8315,7 @@ impl Engine {
             self.set_sidebar(true, SidebarTab::Info);
         }
         self.dm_input_focus = false;
+        self.dm_time_focus = false;
         self.fav_picker = Some(FavPickerUi {
             loading: true,
             ..Default::default()
@@ -8835,6 +8946,13 @@ impl Engine {
         self.comments_reload_pending = false;
         self.comments_enter = 1.0;
         self.comments_generation = self.comments_generation.wrapping_add(1);
+        self.comment_input.clear();
+        self.comment_input_focus = false;
+        self.dm_input.clear();
+        self.dm_time.clear();
+        self.dm_input_focus = false;
+        self.dm_time_focus = false;
+        self.dm_pending = None;
         self.settings_menu = None;
         self.danmaku.clear();
         let _ = self.danmaku_layer.clear();
@@ -8981,6 +9099,13 @@ impl Engine {
         self.comments_reload_pending = false;
         self.comments_enter = 1.0;
         self.comments_generation = self.comments_generation.wrapping_add(1);
+        self.comment_input.clear();
+        self.comment_input_focus = false;
+        self.dm_input.clear();
+        self.dm_time.clear();
+        self.dm_input_focus = false;
+        self.dm_time_focus = false;
+        self.dm_pending = None;
         self.restart_heartbeat_for_source();
         self.reset_storyboard();
         self.settings_menu = None;
@@ -9717,10 +9842,26 @@ impl Engine {
             self.show_toast("当前来源不支持发送弹幕", true);
             return;
         };
-        let progress = self.position_now();
+        let progress = if self.dm_time.trim().is_empty() {
+            self.position_now()
+        } else {
+            match crate::format::parse_time_ms(&self.dm_time) {
+                Some(ms) if self.duration_ms == 0 || ms <= self.duration_ms => ms,
+                Some(_) => {
+                    self.show_toast("弹幕时间超出了视频时长", true);
+                    return;
+                }
+                None => {
+                    self.show_toast("弹幕时间格式不对，可输入 83 或 1:23", true);
+                    return;
+                }
+            }
+        };
         let (tx, rx) = mpsc::channel();
         self.dm_send_rx = Some(rx);
         self.dm_input_focus = false;
+        self.dm_time_focus = false;
+        self.dm_pending = Some((text.clone(), 1, progress));
         self.show_toast("正在发送弹幕…", false);
         let _ = std::thread::Builder::new()
             .name("player-dm-send".into())
@@ -9734,7 +9875,54 @@ impl Engine {
                     None => Err("网络运行时不可用".to_string()),
                 };
                 let message = match result {
-                    Ok((0, _)) => (0, "弹幕已发送".to_string()),
+                    Ok((0, _)) => (
+                        0,
+                        format!("弹幕已发送 · {}", crate::format::format_time(progress)),
+                    ),
+                    Ok((code, message)) => (code, format!("发送失败 code={code}：{message}")),
+                    Err(error) => (-1, format!("发送失败：{error}")),
+                };
+                let _ = tx.send(message);
+            });
+    }
+
+    /// Post the comment composer text. The network worker returns the API code
+    /// verbatim; success triggers a fresh first page so the new comment (and
+    /// the updated total) is reflected immediately.
+    fn send_comment(&mut self) {
+        let text = self.comment_input.trim().to_string();
+        if text.is_empty() {
+            self.show_toast("请输入评论内容", true);
+            return;
+        }
+        if self.comment_send_rx.is_some() {
+            self.show_toast("正在发送上一条评论…", false);
+            return;
+        }
+        if self.aid == 0 {
+            self.show_toast("视频信息尚未加载，暂时无法评论", true);
+            return;
+        }
+        let Some(session) = self.session.clone() else {
+            self.show_toast("请先登录后再评论", true);
+            return;
+        };
+        let aid = self.aid as i64;
+        let (tx, rx) = mpsc::channel();
+        self.comment_send_rx = Some(rx);
+        self.comment_input_focus = false;
+        self.show_toast("正在发送评论…", false);
+        let _ = std::thread::Builder::new()
+            .name("player-comment-send".into())
+            .spawn(move || {
+                let result = match o11a1::bilibili::shared_runtime() {
+                    Some(runtime) => runtime
+                        .block_on(session.comment_post(aid, &text))
+                        .map_err(|error| format!("{error:#}")),
+                    None => Err("网络运行时不可用".to_string()),
+                };
+                let message = match result {
+                    Ok((0, _)) => (0, "评论已发送".to_string()),
                     Ok((code, message)) => (code, format!("发送失败 code={code}：{message}")),
                     Err(error) => (-1, format!("发送失败：{error}")),
                 };
@@ -9743,6 +9931,22 @@ impl Engine {
     }
 
     fn handle_popup_click(&mut self, x: f32, y: f32, layout: &crate::overlay::Layout) -> bool {
+        if layout.popup_time.contains(x, y) {
+            self.dm_time_focus = true;
+            self.dm_input_focus = false;
+            self.ui_dirty = true;
+            return true;
+        }
+        if layout.popup_text.contains(x, y) {
+            self.dm_input_focus = true;
+            self.dm_time_focus = false;
+            self.ui_dirty = true;
+            return true;
+        }
+        if layout.popup_send.contains(x, y) {
+            self.send_danmaku();
+            return true;
+        }
         if layout.popup_toggle.contains(x, y) {
             self.toggle_danmaku();
             return true;
@@ -9871,6 +10075,20 @@ impl Engine {
             }
             return;
         }
+        if self.dm_time_focus {
+            match key {
+                0x1B => {
+                    self.dm_time_focus = false;
+                }
+                0x0D => self.send_danmaku(),
+                0x08 => {
+                    self.dm_time.pop();
+                }
+                _ => {}
+            }
+            self.ui_dirty = true;
+            return;
+        }
         if self.dm_input_focus {
             match key {
                 0x1B => {
@@ -9879,6 +10097,20 @@ impl Engine {
                 0x0D => self.send_danmaku(),
                 0x08 => {
                     self.dm_input.pop();
+                }
+                _ => {}
+            }
+            self.ui_dirty = true;
+            return;
+        }
+        if self.comment_input_focus {
+            match key {
+                0x1B => {
+                    self.comment_input_focus = false;
+                }
+                0x0D => self.send_comment(),
+                0x08 => {
+                    self.comment_input.pop();
                 }
                 _ => {}
             }
@@ -9909,6 +10141,7 @@ impl Engine {
             } else if self.danmaku_popup {
                 self.danmaku_popup = false;
                 self.dm_input_focus = false;
+                self.dm_time_focus = false;
                 self.ui_dirty = true;
             } else if self.precision_step_open {
                 self.precision_step_open = false;
@@ -10682,6 +10915,9 @@ impl Engine {
             danmaku_popup: self.danmaku_popup,
             danmaku_input: self.dm_input.clone(),
             danmaku_input_focus: self.dm_input_focus,
+            danmaku_time: self.dm_time.clone(),
+            danmaku_time_focus: self.dm_time_focus,
+            danmaku_sending: self.dm_send_rx.is_some(),
             dm_menu: self.dm_menu.clone(),
             undo: self.undo.as_ref().map(|_| UndoToastUi {
                 text: format!("已屏蔽该用户 · {} 秒内可撤销", UNDO_MS / 1000),
@@ -10699,6 +10935,9 @@ impl Engine {
             comments: self.comments.clone(),
             comments_total: self.comments_total,
             comments_loading: self.comments_loading,
+            comment_input: self.comment_input.clone(),
+            comment_input_focus: self.comment_input_focus,
+            comment_sending: self.comment_send_rx.is_some(),
             comments_sort_mix: self.comments_sort_mix,
             comments_enter: self.comments_enter,
             comments_generation: self.comments_generation,

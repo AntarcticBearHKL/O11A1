@@ -504,6 +504,10 @@ pub struct Layout {
     pub loop_rows: [Rect; 4],
     /// 弹幕 settings popover.
     pub popup: Rect,
+    /// Send row inside the popup: time point, text and the send button.
+    pub popup_time: Rect,
+    pub popup_text: Rect,
+    pub popup_send: Rect,
     /// Full first row; clicking anywhere on it toggles the danmaku layer.
     pub popup_toggle: Rect,
     /// Slider tracks (4px high), centered in their 40px rows.
@@ -538,6 +542,10 @@ pub struct Layout {
     pub comments_header: Rect,
     /// The two 28px sort segments (最热 / 最新).
     pub comments_sort: [Rect; 2],
+    /// Composer pinned to the bottom of the comments tab.
+    pub comments_compose: Rect,
+    pub comments_input: Rect,
+    pub comments_send: Rect,
     /// Retry button inside the centered error card.
     pub error_retry: Rect,
     pub stats: Rect,
@@ -723,8 +731,8 @@ impl Layout {
             bottom: sidebar_content.top + 62.0 * s,
         };
         let popup_w = (420.0 * s).min((ui_w - 32.0 * s).max(300.0 * s));
-        // 40px title slot + seven equal 40px rows + 14px bottom padding.
-        let popup_h = 334.0 * s;
+        // 40px title + 44px send row + 8px gap + seven 40px rows + 14px pad.
+        let popup_h = 386.0 * s;
         let popup_bottom = (toolbar.top - 18.0 * s).max(popup_h + 8.0 * s);
         let popup = Rect {
             left: (ui_w - popup_w) * 0.5,
@@ -733,7 +741,26 @@ impl Layout {
             bottom: popup_bottom,
         };
         let popup_pad = 16.0 * s;
-        let row_top = popup.top + 40.0 * s;
+        let send_top = popup.top + 40.0 * s;
+        let popup_time = Rect {
+            left: popup.left + popup_pad,
+            top: send_top + 4.0 * s,
+            right: popup.left + popup_pad + 92.0 * s,
+            bottom: send_top + 40.0 * s,
+        };
+        let popup_send = Rect {
+            left: popup.right - popup_pad - 52.0 * s,
+            top: send_top + 4.0 * s,
+            right: popup.right - popup_pad,
+            bottom: send_top + 40.0 * s,
+        };
+        let popup_text = Rect {
+            left: popup_time.right + 8.0 * s,
+            top: send_top + 4.0 * s,
+            right: popup_send.left - 8.0 * s,
+            bottom: send_top + 40.0 * s,
+        };
+        let row_top = send_top + 52.0 * s;
         let row_h = 40.0 * s;
         let control_left = popup.left + 104.0 * s;
         let control_right = popup.right - popup_pad;
@@ -933,6 +960,27 @@ impl Layout {
                 bottom: sort_top + 28.0 * s,
             },
         ];
+        // The composer owns a fixed strip at the bottom of the lane; the list
+        // scrolls above it and never paints underneath.
+        let compose_h = 58.0 * s;
+        let comments_compose = Rect {
+            left: sidebar_content.left,
+            top: sidebar_content.bottom - compose_h,
+            right: sidebar_content.right,
+            bottom: sidebar_content.bottom,
+        };
+        let comments_send = Rect {
+            left: comments_compose.right - 54.0 * s,
+            top: comments_compose.top + 10.0 * s,
+            right: comments_compose.right,
+            bottom: comments_compose.bottom - 10.0 * s,
+        };
+        let comments_input = Rect {
+            left: comments_compose.left,
+            top: comments_compose.top + 10.0 * s,
+            right: comments_send.left - 8.0 * s,
+            bottom: comments_compose.bottom - 10.0 * s,
+        };
         let error_h = 156.0 * s;
         let error_top = (height * 0.5 - error_h * 0.5).max(top_h + 8.0 * s);
         let content_right = if sidebar_open {
@@ -1024,6 +1072,9 @@ impl Layout {
             loop_menu,
             loop_rows,
             popup,
+            popup_time,
+            popup_text,
+            popup_send,
             popup_toggle,
             popup_opacity,
             popup_font,
@@ -1049,6 +1100,9 @@ impl Layout {
             fav_create_submit,
             comments_header,
             comments_sort,
+            comments_compose,
+            comments_input,
+            comments_send,
             error_retry,
             stats: sidebar_content,
             undo_toast,
@@ -1346,6 +1400,10 @@ pub struct UiModel {
     pub danmaku_popup: bool,
     pub danmaku_input: String,
     pub danmaku_input_focus: bool,
+    /// Typed time point for the next danmaku (blank = current position).
+    pub danmaku_time: String,
+    pub danmaku_time_focus: bool,
+    pub danmaku_sending: bool,
     /// Right-click danmaku menu (null when closed).
     pub dm_menu: Option<DanmakuMenuUi>,
     /// 3 s undo row after blocking a sender.
@@ -1363,6 +1421,10 @@ pub struct UiModel {
     pub comments: Vec<CommentUi>,
     pub comments_total: i64,
     pub comments_loading: bool,
+    /// Composer text, focus and in-flight state for the comments tab.
+    pub comment_input: String,
+    pub comment_input_focus: bool,
+    pub comment_sending: bool,
     /// 0 = 最热 (likes), 1 = 最新 (time). Animated by the engine so the sort
     /// pill glides between the two segments.
     pub comments_sort_mix: f32,
@@ -4179,7 +4241,8 @@ impl Overlay {
         let s = layout.scale;
         let content = layout.sidebar_content;
         let list_top = layout.comments_header.bottom;
-        let viewport = (content.bottom - list_top).max(1.0);
+        let list_bottom = layout.comments_compose.top;
+        let viewport = (list_bottom - list_top).max(1.0);
         let scroll = model
             .sidebar_scroll
             .clamp(0.0, (self.comment_list_height - viewport).max(0.0));
@@ -4202,6 +4265,7 @@ impl Overlay {
                 &self.comment_meta_format,
                 &self.sidebar_text_dim,
             );
+            self.draw_comments_compose(model, layout);
             return;
         }
 
@@ -4240,7 +4304,7 @@ impl Overlay {
         for (row, comment) in rows.iter().zip(model.comments.iter()) {
             let row_top = list_top + row.top - scroll + offset;
             let row_bottom = row_top + row.height;
-            if row_bottom < content.top || row_top > content.bottom {
+            if row_bottom < content.top || row_top > list_bottom {
                 continue;
             }
             let pad_top = 14.0 * s;
@@ -4536,6 +4600,96 @@ impl Overlay {
         if layer.is_some() {
             unsafe { self.d2d.PopLayer() };
         }
+        self.draw_comments_compose(model, layout);
+    }
+
+    /// Pinned comment composer: one input line, send button and a faint hint.
+    /// The text is engine state; the painter only mirrors it.
+    unsafe fn draw_comments_compose(&self, model: &UiModel, layout: &Layout) {
+        let s = layout.scale;
+        let compose = layout.comments_compose;
+        self.fill(compose, &self.sidebar_wallpaper);
+        self.fill(compose, &self.sidebar_panel_bg);
+        self.line(
+            compose.left,
+            compose.top,
+            compose.right,
+            compose.top,
+            1.0 * s,
+            &self.sidebar_line,
+        );
+
+        let input = layout.comments_input;
+        let input_round = D2D1_ROUNDED_RECT {
+            rect: to_d2d(input),
+            radiusX: 9.0 * s,
+            radiusY: 9.0 * s,
+        };
+        self.fill(input, &self.sidebar_chip);
+        self.d2d.DrawRoundedRectangle(
+            &input_round,
+            if model.comment_input_focus {
+                &self.accent_blue
+            } else {
+                &self.sidebar_panel_line
+            },
+            1.0 * s,
+            None,
+        );
+        let placeholder = if model.comment_sending {
+            "正在发送评论…"
+        } else if model.comment_input.is_empty() {
+            "发一条友善的评论，回车发送"
+        } else {
+            ""
+        };
+        let text = if model.comment_input.is_empty() {
+            placeholder
+        } else {
+            model.comment_input.as_str()
+        };
+        self.text_box(
+            text,
+            Rect {
+                left: input.left + 10.0 * s,
+                top: input.top,
+                right: input.right - 8.0 * s,
+                bottom: input.bottom,
+            },
+            &self.comment_meta_format,
+            if model.comment_input.is_empty() {
+                &self.sidebar_text_faint
+            } else {
+                &self.sidebar_text
+            },
+            0,
+        );
+
+        let send = layout.comments_send;
+        let can_send = !model.comment_input.trim().is_empty() && !model.comment_sending;
+        let send_round = D2D1_ROUNDED_RECT {
+            rect: to_d2d(send),
+            radiusX: 9.0 * s,
+            radiusY: 9.0 * s,
+        };
+        self.d2d.FillRoundedRectangle(
+            &send_round,
+            if can_send {
+                &self.accent_blue
+            } else {
+                &self.sidebar_chip
+            },
+        );
+        self.text_centered(
+            if model.comment_sending { "发送中…" } else { "发送" },
+            send,
+            &self.comment_meta_format,
+            if can_send || model.comment_sending {
+                &self.sidebar_text
+            } else {
+                &self.sidebar_text_faint
+            },
+        );
     }
 
     unsafe fn draw_history(&mut self, model: &UiModel, layout: &Layout) {
@@ -6812,6 +6966,59 @@ impl Overlay {
             &self.text,
         );
 
+        // Send row: a direct time point (blank = current playback), the text
+        // and the send button. The time field accepts `83` or `1:23`.
+        let time_placeholder = format!("当前 {}", crate::format::format_time(model.position_ms));
+        let time_text = if model.danmaku_time.is_empty() {
+            time_placeholder.as_str()
+        } else {
+            model.danmaku_time.as_str()
+        };
+        self.popup_input_field(
+            layout.popup_time,
+            time_text,
+            model.danmaku_time.is_empty(),
+            model.danmaku_time_focus,
+            layout,
+        );
+        let text_text = if model.danmaku_input.is_empty() {
+            "发个弹幕…"
+        } else {
+            model.danmaku_input.as_str()
+        };
+        self.popup_input_field(
+            layout.popup_text,
+            text_text,
+            model.danmaku_input.is_empty(),
+            model.danmaku_input_focus,
+            layout,
+        );
+        let send = layout.popup_send;
+        let can_send = !model.danmaku_input.trim().is_empty() && !model.danmaku_sending;
+        let send_round = D2D1_ROUNDED_RECT {
+            rect: to_d2d(send),
+            radiusX: 9.0 * s,
+            radiusY: 9.0 * s,
+        };
+        self.d2d.FillRoundedRectangle(
+            &send_round,
+            if can_send {
+                &self.accent_blue
+            } else {
+                &self.chip
+            },
+        );
+        self.text_centered(
+            if model.danmaku_sending { "发送中" } else { "发送" },
+            send,
+            &self.comment_body_format,
+            if can_send || model.danmaku_sending {
+                &self.text
+            } else {
+                &self.text_faint
+            },
+        );
+
         // Row 0 follows the same label + control geometry as the rows below:
         // the label shares the left column and the switch sits in the right
         // column. The switch has no fill at all — only its border and text
@@ -6870,6 +7077,51 @@ impl Overlay {
             model.density_on,
             density_hot,
             layout,
+        );
+    }
+
+    /// One rounded text box inside the danmaku popup. Focused boxes get an
+    /// accent border; empty text shows `placeholder` in the faint colour.
+    unsafe fn popup_input_field(
+        &self,
+        rect: Rect,
+        text: &str,
+        placeholder: bool,
+        focused: bool,
+        layout: &Layout,
+    ) {
+        let s = layout.scale;
+        let rounded = D2D1_ROUNDED_RECT {
+            rect: to_d2d(rect),
+            radiusX: 9.0 * s,
+            radiusY: 9.0 * s,
+        };
+        self.d2d.FillRoundedRectangle(&rounded, &self.chip);
+        self.d2d.DrawRoundedRectangle(
+            &rounded,
+            if focused {
+                &self.accent_blue
+            } else {
+                &self.panel_border
+            },
+            1.0 * s,
+            None,
+        );
+        self.text_box(
+            text,
+            Rect {
+                left: rect.left + 9.0 * s,
+                top: rect.top,
+                right: rect.right - 8.0 * s,
+                bottom: rect.bottom,
+            },
+            &self.comment_body_format,
+            if placeholder {
+                &self.text_faint
+            } else {
+                &self.text
+            },
+            0,
         );
     }
 
@@ -9107,8 +9359,23 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_is_external_windowed_and_covers_fullscreen() {
-        // Windowed: the lane starts exactly at the video window's right edge;
+    fn comments_composer_and_danmaku_send_row_have_room() {
+        for (width, height, external) in [(1000.0, 700.0, true), (1200.0, 800.0, false)] {
+            let layout = Layout::new(width, height, 1.0, true, false, external);
+            assert!(layout.comments_compose.bottom <= layout.sidebar_content.bottom + 0.01);
+            assert!(layout.comments_compose.top > layout.comments_header.bottom);
+            assert!(layout.comments_input.right > layout.comments_input.left + 80.0);
+            assert!(layout.comments_send.left > layout.comments_input.right);
+            assert!(layout.popup_time.right > layout.popup_time.left);
+            assert!(layout.popup_text.right > layout.popup_text.left + 80.0);
+            assert!(layout.popup_send.left > layout.popup_text.right);
+            assert!((layout.popup.bottom - layout.popup.top - 386.0).abs() < 0.01);
+            assert!(layout.popup_toggle.top >= layout.popup_text.bottom);
+        }
+    }
+
+    #[test]
+    fn sidebar_is_external_windowed_and_covers_fullscreen() {        // Windowed: the lane starts exactly at the video window's right edge;
         // the picture keeps the full window and the toolbar stays centred.
         let windowed = Layout::new(1600.0, 900.0, 1.0, true, false, true);
         assert!((windowed.stage.right - 1600.0).abs() < 0.01);

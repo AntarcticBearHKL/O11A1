@@ -390,11 +390,12 @@ impl Player {
         });
     }
 
-    /// Put a freshly sent comment on screen immediately.
-    pub fn send_danmaku(&self, text: &str, mode: u32) {
+    /// Put a freshly sent comment on screen immediately at its posted time.
+    pub fn send_danmaku(&self, text: &str, mode: u32, progress_ms: u64) {
         self.send(Command::SendDanmaku {
             text: text.to_string(),
             mode,
+            progress_ms,
         });
     }
 

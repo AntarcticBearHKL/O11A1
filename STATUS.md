@@ -3,7 +3,7 @@
 更新：2026-12-06
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
-> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.72\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
+> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.73\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
 
 ## 已实现
 
@@ -483,6 +483,12 @@
   - 每拉取一页推荐前都会重新读取本机观看记录，刚看完的视频不会从后面的推荐页再次混入，和移动端逐页 `hasWatched` 一致。
   - 新增 `watch.bvids` RPC 暴露本机观看过的 BVID 集合；设置字段 `feed_filter_watched` / `feed_time_filter` 写入 `settings.json` 并在加载时规范化。
   - 实测：`feed_filter_watched=true`、`feed_time_filter=three_days` 的打包版首页加载 28 张卡（4 个整行块，每块 4 / 8 / 4 / 8 张），全部在三天内，命中的已看 BVID 为 0；设置页「首页」分类正常渲染，切换后会写回 `settings.json`。
+- **0.9.73 发送评论 / 定时弹幕**：
+  - 原生播放器「评论」页底部新增固定输入条：点击输入、回车或点「发送」提交；成功后清空输入并重载第一页，评论数 +1；失败保留原文并提示 B 站返回的 code / message。
+  - 原生播放器弹幕面板顶部新增发送行：左侧时间点输入（留空 = 当前播放位置，支持 `83`、`1:23`、`1:02:03`），中间弹幕内容，右侧发送按钮；输入时间后按该时间点发送，超出视频时长或格式不对时直接提示。
+  - 发送期间按钮显示「发送中」并禁止重复提交；时间框只接受数字和冒号，内容框上限 100 字，评论上限 1000 字。发送成功立即在本机弹幕列表 / 画面上按所选时间点回显。
+  - 新增 `video.comment.post` RPC（移动端同款 `x/v2/reply/add` 表单：`oid`、`type=1`、`message`、`csrf`），返回 B 站原始 code / message；弹幕仍走已有 WBI `dm/post`，`danmaku.post` 现在把 `progress` 一并传给画面上屏。
+  - 实测（原生播放器，浅色主题）：评论页显示「发一条友善的评论，回车发送」，输入「测试评论」后「发送」变蓝；弹幕面板显示「当前 14:37」时间框与「发个弹幕…」输入框，输入时间 `30`、内容「测试」后发送按钮变蓝；空 aid / 空评论 RPC 分别返回「评论参数无效」和「评论内容不能为空」。core 307 项、原生播放器 106 项测试通过。
 
 ### Rust 引擎
 
@@ -502,8 +508,8 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
-- 产物：`release/O11A1 Setup 0.9.72.exe`（266,345,012 字节，SHA-256 `5a0cfe0b33ac974f78fb8b7525dc1eb63f43038f583331b0f5731c7924d2fa16`；含 FFmpeg 与 Chill Round Gothic 三个字重）。
-- `release-0.9.72/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，独立 Agent 快捷方式已删除。
+- 产物：`release/O11A1 Setup 0.9.73.exe`（266,348,834 字节，SHA-256 `1d2ad0b58d144a3ae4b6b9c36f8cbc2ed2c48e57a7c1ae8ccac55b1e8e2b80e8`；含 FFmpeg 与 Chill Round Gothic 三个字重）。
+- `release-0.9.73/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，独立 Agent 快捷方式已删除。
 - 0.9.71 失效视频实测：`BV1Sg411w7T9` 与 `BV1uAa66LEaP` 在 B 站网页和接口均为 `-404`（视频已删除 / 下架），播放器现在显示「视频不存在或已被删除」，按钮为「关闭」；最近 13 个实际打开的 BV 中 11 个正常，只有这两个已下架。
 - 0.9.70 视频卡实测（1280×800，浅色 / 深色）：首页和收藏页均为封面左下作者、右下时长，标题两行，底部播放量在左、发布时间在右；两行标题与 meta 底部对齐；播放量 1.5万绿 / 19.4万蓝 / 376.2万橙，发布时间按天 / 周 / 月 / 季度取色，和移动端 Bilibili 模式一致。
 - 0.9.69 侧栏实测（1046×588 主窗 + 360×588 侧栏）：信息页标题与 BVID 行收紧，四格操作完整；收藏抽屉默认夹 5→6→5、已选 0→1→0，新建收藏夹弹窗可输入并取消；分享复制官方短链；点赞 1262→1263→1262。深色主题下抽屉 / 新建弹窗同样可读。
