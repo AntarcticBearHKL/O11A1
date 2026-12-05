@@ -38,7 +38,8 @@ use crate::interp::{self, InterpMode};
 use crate::log;
 use crate::overlay::{
     cue_card_layout, dm_menu_rect, dm_menu_row, dm_report_rect, dm_report_row, settings_menu_height,
-    AudioRowUi, ChoiceRowUi, CommentUi, CueLayout, CueUi, DanmakuMenuUi, ImageData, InfoUi,
+    AudioRowUi, ChoiceRowUi, CommentUi, CueLayout, CueUi, DanmakuMenuUi, FavFolderUi,
+    FavPickerUi, ImageData, InfoUi,
     Overlay, PageUi, QualityRowUi, Rect, ReplyUi, SettingsMenu, SidebarTab, StoryboardCellUi,
     ToastUi, UiModel, UndoToastUi, DM_MENU_BLOCK, DM_MENU_COPY, DM_MENU_LABELS, DM_MENU_LIKE,
     DM_MENU_REPORT, DM_REPORT_LABELS, HEAT_BUCKETS, PERFORMANCE_CONTENT_H, SETTINGS_ROWS,
@@ -658,8 +659,14 @@ struct Engine {
     /// 0 = toolbar, 1 = precision panel. A 440 ms time-based morph so the
     /// paper card visibly grows into the panel and back instead of popping.
     precision_anim: f32,
-    /// Start time of the like / coin / favourite icon pulse (0.55 s).
-    info_action_pulse_at: [Option<Instant>; 3],
+    /// Start time of each action animation (like / coin / favourite / share).
+    info_action_anim_at: [Option<Instant>; 4],
+    /// Target state of each action animation (like spring direction).
+    info_action_anim_on: [bool; 4],
+    /// Start time of the "third coin rejected" shake.
+    coin_shake_at: Option<Instant>,
+    /// Start time of the share cell's 已复制 label.
+    share_copied_at: Option<Instant>,
     /// Value and start time of the current morph. Retoggling mid-flight
     /// reverses from wherever the card currently is.
     precision_morph_from: f32,
@@ -820,6 +827,9 @@ struct Engine {
     liked: bool,
     coined: bool,
     favorited: bool,
+    /// Coins the active account has given this video (0-2).
+    coins: i64,
+    fav_picker: Option<FavPickerUi>,
     toast: Option<ToastUi>,
     toast_until: Option<Instant>,
     /// Active companion cue card over the picture, plus cues that arrived
@@ -1441,7 +1451,10 @@ impl Engine {
             precision_open: false,
             precision_dragging: false,
             precision_anim: 0.0,
-            info_action_pulse_at: [None; 3],
+            info_action_anim_at: [None; 4],
+            info_action_anim_on: [false; 4],
+            coin_shake_at: None,
+            share_copied_at: None,
             precision_morph_from: 0.0,
             precision_morph_start: Instant::now(),
             precision_step_open: false,
@@ -1541,6 +1554,8 @@ impl Engine {
             liked: false,
             coined: false,
             favorited: false,
+            coins: 0,
+            fav_picker: None,
             toast: None,
             toast_until: None,
             cue: None,
@@ -2912,12 +2927,20 @@ impl Engine {
         self.ui_dirty = true;
     }
 
-    fn tick_info_action_pulse(&mut self) {
+    fn tick_info_action_anim(&mut self) {
         let active = self
-            .info_action_pulse_at
+            .info_action_anim_at
             .iter()
             .flatten()
-            .any(|started| started.elapsed() < Duration::from_millis(560));
+            .any(|started| started.elapsed() < Duration::from_millis(660))
+            || self
+                .coin_shake_at
+                .map(|started| started.elapsed() < Duration::from_millis(260))
+                .unwrap_or(false)
+            || self
+                .share_copied_at
+                .map(|started| started.elapsed() < Duration::from_millis(1_200))
+                .unwrap_or(false);
         if active {
             self.ui_dirty = true;
         }
@@ -4663,9 +4686,10 @@ impl Engine {
             DetailEvent::Toast { text, error } => self.show_toast(&text, error),
             DetailEvent::States {
                 liked,
-                coined,
+                coins,
                 favorited,
             } => {
+                let now = Instant::now();
                 if let Some(info) = self.info.as_mut() {
                     if liked != self.liked {
                         info.likes = if liked {
@@ -4673,13 +4697,19 @@ impl Engine {
                         } else {
                             info.likes.saturating_sub(1)
                         };
+                        self.info_action_anim_at[0] = Some(now);
+                        self.info_action_anim_on[0] = liked;
                     }
-                    if coined != self.coined {
-                        info.coins = if coined {
-                            info.coins.saturating_add(1)
+                    if coins != self.coins {
+                        if coins > self.coins {
+                            info.coins = info.coins.saturating_add((coins - self.coins) as u64);
                         } else {
-                            info.coins.saturating_sub(1)
-                        };
+                            info.coins = info
+                                .coins
+                                .saturating_sub((self.coins - coins) as u64);
+                        }
+                        self.info_action_anim_at[1] = Some(now);
+                        self.info_action_anim_on[1] = true;
                     }
                     if favorited != self.favorited {
                         info.favorites = if favorited {
@@ -4690,8 +4720,118 @@ impl Engine {
                     }
                 }
                 self.liked = liked;
-                self.coined = coined;
+                self.coins = coins.clamp(0, 2);
+                self.coined = self.coins > 0;
                 self.favorited = favorited;
+                self.ui_dirty = true;
+            }
+            DetailEvent::FavFolders(result) => {
+                if let Some(picker) = self.fav_picker.as_mut() {
+                    picker.loading = false;
+                    match result {
+                        Ok(folders) => {
+                            picker.error = None;
+                            picker.folders = folders
+                                .into_iter()
+                                .map(|folder| FavFolderUi {
+                                    id: folder.id,
+                                    name: folder.name,
+                                    count: folder.count,
+                                    member: folder.member,
+                                    busy: false,
+                                })
+                                .collect();
+                        }
+                        Err(error) => picker.error = Some(error),
+                    }
+                }
+                self.ui_dirty = true;
+            }
+            DetailEvent::FavToggled {
+                folder_id,
+                on,
+                favorited,
+                ok,
+            } => {
+                if let Some(picker) = self.fav_picker.as_mut() {
+                    if let Some(folder) = picker.folders.iter_mut().find(|row| row.id == folder_id)
+                    {
+                        folder.busy = false;
+                        if ok {
+                            folder.member = on;
+                            folder.count = if on {
+                                folder.count.saturating_add(1)
+                            } else {
+                                folder.count.saturating_sub(1)
+                            };
+                        }
+                    }
+                }
+                if ok && favorited != self.favorited {
+                    if let Some(info) = self.info.as_mut() {
+                        info.favorites = if favorited {
+                            info.favorites.saturating_add(1)
+                        } else {
+                            info.favorites.saturating_sub(1)
+                        };
+                    }
+                    self.favorited = favorited;
+                }
+                self.ui_dirty = true;
+            }
+            DetailEvent::FavCreated(result) => {
+                let was_favorited = self.favorited;
+                let (created, error) = match result {
+                    Ok(folder) => {
+                        if let Some(picker) = self.fav_picker.as_mut() {
+                            picker.creating = false;
+                            picker.name_focus = false;
+                            picker.name.clear();
+                            picker.create_error = None;
+                            picker.folders.push(FavFolderUi {
+                                id: folder.id,
+                                name: folder.name,
+                                count: folder.count.max(1),
+                                member: true,
+                                busy: false,
+                            });
+                        }
+                        (true, None)
+                    }
+                    Err(error) => (false, Some(error)),
+                };
+                if let Some(picker) = self.fav_picker.as_mut() {
+                    picker.create_busy = false;
+                    if let Some(error) = error {
+                        picker.create_error = Some(error);
+                    }
+                }
+                if created {
+                    self.favorited = true;
+                    if !was_favorited {
+                        if let Some(info) = self.info.as_mut() {
+                            info.favorites = info.favorites.saturating_add(1);
+                        }
+                    }
+                    self.show_toast("已新建并收藏", false);
+                }
+                self.ui_dirty = true;
+            }
+            DetailEvent::ShareText(text) => {
+                if text.trim().is_empty() {
+                    self.show_toast("没有可复制的分享文案", true);
+                } else {
+                    match clipboard::set_text(&text) {
+                        Ok(()) => {
+                            self.share_copied_at = Some(Instant::now());
+                            self.show_toast("分享文案已复制", false);
+                            log::line(&format!("share copied len={}", text.chars().count()));
+                        }
+                        Err(error) => {
+                            self.show_toast(&format!("复制失败：{error:#}"), true);
+                        }
+                    }
+                }
                 self.ui_dirty = true;
             }
         }
@@ -5361,7 +5501,7 @@ impl Engine {
             self.poll_ab_prefetch();
             self.enforce_ab_loop();
             self.animate_sidebar_scroll();
-            self.tick_info_action_pulse();
+            self.tick_info_action_anim();
             self.advance_comment_animations();
             self.poll_comments_autoload();
             self.shared
@@ -6973,6 +7113,25 @@ impl Engine {
                 self.handle_key(key)
             }
             InputEvent::Char(code) => {
+                let fav_input = self
+                    .fav_picker
+                    .as_ref()
+                    .map(|picker| picker.creating && picker.name_focus)
+                    .unwrap_or(false);
+                if fav_input {
+                    let Some(picker) = self.fav_picker.as_mut() else {
+                        return;
+                    };
+                    let Some(ch) = char::from_u32(code as u32) else {
+                        return;
+                    };
+                    if ch.is_control() || picker.name.chars().count() >= 30 {
+                        return;
+                    }
+                    picker.name.push(ch);
+                    self.ui_dirty = true;
+                    return;
+                }
                 if !self.dm_input_focus {
                     return;
                 }
@@ -7226,6 +7385,23 @@ impl Engine {
                     if step == 0 {
                         return;
                     }
+                    if self.fav_picker.is_some() {
+                        let s = self.overlay.layout.scale;
+                        let viewport = self.overlay.layout.fav_picker_list.height();
+                        let max = self
+                            .fav_picker
+                            .as_ref()
+                            .map(|picker| {
+                                (picker.folders.len() as f32 * 60.0 * s - viewport).max(0.0)
+                            })
+                            .unwrap_or(0.0);
+                        if let Some(picker) = self.fav_picker.as_mut() {
+                            picker.scroll =
+                                (picker.scroll - step as f32 * 44.0 * s).clamp(0.0, max);
+                        }
+                        self.ui_dirty = true;
+                        return;
+                    }
                     let max = self.sidebar_max_scroll();
                     self.sidebar_scroll_target =
                         (self.sidebar_scroll_target - step as f32 * 88.0).clamp(0.0, max);
@@ -7419,7 +7595,12 @@ impl Engine {
             if layout.sidebar.contains(px, py) {
                 // Dragging the lane's background moves the window with it. A
                 // click alone is swallowed, so it can never toggle playback or
-                // dismiss the panel.
+                // dismiss the panel. A click outside the favourite drawer's
+                // content closes the drawer.
+                if self.fav_picker.is_some() {
+                    self.close_fav_picker();
+                    return;
+                }
                 if !self.fullscreen && !self.external {
                     self.sidebar_drag_arm = Some((x, y));
                 }
@@ -7485,6 +7666,14 @@ impl Engine {
         let py = y as f32;
         self.dm_menu_drag = None;
         let layout = self.overlay.layout;
+        // A right click dismisses the favourite drawer first, then the lane.
+        if self.fav_picker.is_some()
+            && self.sidebar_open
+            && layout.sidebar.contains(px, py)
+        {
+            self.close_fav_picker();
+            return;
+        }
         // Right-clicking the open sidebar lane closes it; the rest of the
         // picture keeps its own right-click gestures.
         if self.sidebar_open && layout.sidebar.contains(px, py) {
@@ -7748,6 +7937,9 @@ impl Engine {
     fn set_sidebar(&mut self, open: bool, tab: SidebarTab) {
         self.restore_live_danmaku();
         self.close_dm_menu();
+        if self.fav_picker.take().is_some() {
+            self.ui_dirty = true;
+        }
         self.sidebar_open = open;
         self.sidebar_tab = tab;
         self.sidebar_scroll = 0.0;
@@ -7806,6 +7998,7 @@ impl Engine {
     fn select_sidebar_tab(&mut self, tab: SidebarTab) {
         if self.sidebar_open && self.sidebar_tab == tab {
             self.note_activity();
+            self.close_fav_picker();
             if tab == SidebarTab::Episodes {
                 self.center_sidebar_episode();
             }
@@ -7830,6 +8023,9 @@ impl Engine {
     fn handle_sidebar_click(&mut self, x: f32, y: f32, layout: &crate::overlay::Layout) -> bool {
         match self.sidebar_tab {
             SidebarTab::Info => {
+                if self.fav_picker.is_some() {
+                    return self.handle_fav_picker_click(x, y, layout);
+                }
                 let y = y + self.sidebar_scroll;
                 if layout.info_owner.contains(x, y) {
                     if let Some(mid) = self.info.as_ref().map(|info| info.owner_mid).filter(|mid| *mid > 0) {
@@ -7947,19 +8143,280 @@ impl Engine {
     }
 
     fn info_action(&mut self, index: usize) {
-        if index < 3 {
-            self.info_action_pulse_at[index] = Some(Instant::now());
+        match index {
+            0 => {
+                log::line("detail action 点赞");
+                if self.detail_tx.send(DetailRequest::Like).is_err() {
+                    self.show_toast("当前来源没有可用的登录会话", true);
+                }
+            }
+            1 => {
+                log::line("detail action 投币");
+                if self.coins >= 2 {
+                    self.coin_shake_at = Some(Instant::now());
+                    self.show_toast("最多投 2 枚硬币", true);
+                    self.ui_dirty = true;
+                    return;
+                }
+                if self.detail_tx.send(DetailRequest::Coin).is_err() {
+                    self.show_toast("当前来源没有可用的登录会话", true);
+                }
+            }
+            2 => {
+                log::line("detail action 收藏");
+                self.open_fav_picker();
+            }
+            _ => {
+                log::line("detail action 分享");
+                self.copy_share();
+            }
+        }
+    }
+
+    fn open_fav_picker(&mut self) {
+        if self.info.is_none() {
+            self.show_toast("视频信息尚未加载", true);
+            return;
+        }
+        if !self.sidebar_open || self.sidebar_tab != SidebarTab::Info {
+            self.set_sidebar(true, SidebarTab::Info);
+        }
+        self.dm_input_focus = false;
+        self.fav_picker = Some(FavPickerUi {
+            loading: true,
+            ..Default::default()
+        });
+        self.ui_dirty = true;
+        if self.detail_tx.send(DetailRequest::FavFolders).is_err() {
+            if let Some(picker) = self.fav_picker.as_mut() {
+                picker.loading = false;
+                picker.error = Some("当前来源没有可用的登录会话".into());
+            }
             self.ui_dirty = true;
         }
-        let request = match index {
-            0 => DetailRequest::Like,
-            1 => DetailRequest::Coin,
-            _ => DetailRequest::Favorite,
+    }
+
+    fn close_fav_picker(&mut self) {
+        if self.fav_picker.take().is_some() {
+            self.ui_dirty = true;
+        }
+    }
+
+    fn start_fav_create(&mut self) {
+        if let Some(picker) = self.fav_picker.as_mut() {
+            picker.creating = true;
+            picker.create_busy = false;
+            picker.create_error = None;
+            picker.name.clear();
+            picker.name_focus = true;
+            self.ui_dirty = true;
+        }
+    }
+
+    fn cancel_fav_create(&mut self) {
+        if let Some(picker) = self.fav_picker.as_mut() {
+            picker.creating = false;
+            picker.create_busy = false;
+            picker.create_error = None;
+            picker.name_focus = false;
+            self.ui_dirty = true;
+        }
+    }
+
+    fn submit_fav_create(&mut self) {
+        let Some(picker) = self.fav_picker.as_mut() else {
+            return;
         };
-        let label = ["点赞", "投币", "收藏"][index.min(2)];
-        log::line(&format!("detail action {label}"));
-        if self.detail_tx.send(request).is_err() {
+        let name = picker.name.trim().to_string();
+        if name.is_empty() {
+            picker.create_error = Some("请输入收藏夹名称".into());
+            self.ui_dirty = true;
+            return;
+        }
+        if picker.create_busy {
+            return;
+        }
+        picker.create_busy = true;
+        picker.create_error = None;
+        self.ui_dirty = true;
+        if self
+            .detail_tx
+            .send(DetailRequest::FavCreate { title: name })
+            .is_err()
+        {
+            if let Some(picker) = self.fav_picker.as_mut() {
+                picker.create_busy = false;
+                picker.create_error = Some("当前来源没有可用的登录会话".into());
+            }
+            self.ui_dirty = true;
+        }
+    }
+
+    fn toggle_fav_folder(&mut self, folder_id: i64) {
+        let Some(picker) = self.fav_picker.as_mut() else {
+            return;
+        };
+        let Some(folder) = picker.folders.iter_mut().find(|row| row.id == folder_id) else {
+            return;
+        };
+        if folder.busy {
+            return;
+        }
+        let on = !folder.member;
+        folder.busy = true;
+        self.ui_dirty = true;
+        if self
+            .detail_tx
+            .send(DetailRequest::FavToggle { folder_id, on })
+            .is_err()
+        {
+            if let Some(folder) = self
+                .fav_picker
+                .as_mut()
+                .and_then(|picker| picker.folders.iter_mut().find(|row| row.id == folder_id))
+            {
+                folder.busy = false;
+            }
             self.show_toast("当前来源没有可用的登录会话", true);
+        }
+    }
+
+    fn handle_fav_picker_click(
+        &mut self,
+        x: f32,
+        y: f32,
+        layout: &crate::overlay::Layout,
+    ) -> bool {
+        let Some(creating) = self.fav_picker.as_ref().map(|picker| picker.creating) else {
+            return false;
+        };
+        if creating {
+            if layout.fav_create_cancel.contains(x, y) {
+                self.cancel_fav_create();
+                return true;
+            }
+            if layout.fav_create_submit.contains(x, y) {
+                self.submit_fav_create();
+                return true;
+            }
+            if layout.fav_create_input.contains(x, y) {
+                if let Some(picker) = self.fav_picker.as_mut() {
+                    picker.name_focus = true;
+                    self.ui_dirty = true;
+                }
+                return true;
+            }
+            if layout.fav_create_card.contains(x, y) {
+                return true;
+            }
+            self.cancel_fav_create();
+            return true;
+        }
+        if layout.fav_picker_close.contains(x, y) {
+            self.close_fav_picker();
+            return true;
+        }
+        if layout.fav_picker_new.contains(x, y) {
+            self.start_fav_create();
+            return true;
+        }
+        if layout.fav_picker_list.contains(x, y) {
+            let Some((scroll, count)) = self
+                .fav_picker
+                .as_ref()
+                .map(|picker| (picker.scroll, picker.folders.len()))
+            else {
+                return true;
+            };
+            for index in 0..count {
+                if layout.fav_picker_row(index, scroll).contains(x, y) {
+                    let id = self
+                        .fav_picker
+                        .as_ref()
+                        .and_then(|picker| picker.folders.get(index).map(|folder| folder.id));
+                    if let Some(id) = id {
+                        self.toggle_fav_folder(id);
+                    }
+                    return true;
+                }
+            }
+            return true;
+        }
+        if layout.fav_picker.contains(x, y) {
+            return true;
+        }
+        self.close_fav_picker();
+        true
+    }
+
+    fn copy_share(&mut self) {
+        let title = self
+            .info
+            .as_ref()
+            .map(|info| info.title.clone())
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| self.source.title.clone());
+        if title.trim().is_empty() && self.info.is_none() {
+            self.show_toast("没有可分享的视频信息", true);
+            return;
+        }
+        if self
+            .detail_tx
+            .send(DetailRequest::Share { title })
+            .is_err()
+        {
+            let fallback = self.share_fallback();
+            if fallback.is_empty() {
+                self.show_toast("没有可分享的视频信息", true);
+                return;
+            }
+            match clipboard::set_text(&fallback) {
+                Ok(()) => {
+                    self.share_copied_at = Some(Instant::now());
+                    self.show_toast("分享文案已复制", false);
+                }
+                Err(error) => self.show_toast(&format!("复制失败：{error:#}"), true),
+            }
+            self.ui_dirty = true;
+        }
+    }
+
+    fn share_fallback(&self) -> String {
+        let title = self
+            .info
+            .as_ref()
+            .map(|info| info.title.trim().to_string())
+            .unwrap_or_else(|| self.source.title.trim().to_string());
+        let id = self
+            .info
+            .as_ref()
+            .map(|info| info.video_id.trim().to_string())
+            .filter(|id| !id.is_empty())
+            .or_else(|| {
+                self.source
+                    .bvid
+                    .clone()
+                    .filter(|bvid| !bvid.trim().is_empty())
+            })
+            .or_else(|| {
+                if self.aid > 0 {
+                    Some(format!("av{}", self.aid))
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_default();
+        let link = if id.is_empty() {
+            String::new()
+        } else {
+            format!("https://www.bilibili.com/video/{id}")
+        };
+        if title.is_empty() {
+            link
+        } else if link.is_empty() {
+            format!("《{title}》")
+        } else {
+            format!("《{title}》 {link}")
         }
     }
 
@@ -8474,6 +8931,15 @@ impl Engine {
         if let Some((tx, rx)) = detail {
             self.detail_tx = tx;
             self.detail_rx = rx;
+            self.liked = false;
+            self.coined = false;
+            self.favorited = false;
+            self.coins = 0;
+            self.fav_picker = None;
+            self.share_copied_at = None;
+            self.info_action_anim_at = [None; 4];
+            self.info_action_anim_on = [false; 4];
+            self.coin_shake_at = None;
             let _ = self.detail_tx.send(DetailRequest::Info);
             log::line("detail info requested after source resolve");
         }
@@ -9363,6 +9829,25 @@ impl Engine {
     }
 
     fn handle_key(&mut self, key: u32) {
+        let fav_input = self
+            .fav_picker
+            .as_ref()
+            .map(|picker| picker.creating && picker.name_focus)
+            .unwrap_or(false);
+        if fav_input {
+            match key {
+                0x1B => self.cancel_fav_create(),
+                0x0D => self.submit_fav_create(),
+                0x08 => {
+                    if let Some(picker) = self.fav_picker.as_mut() {
+                        picker.name.pop();
+                    }
+                    self.ui_dirty = true;
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.dm_input_focus {
             match key {
                 0x1B => {
@@ -9375,6 +9860,19 @@ impl Engine {
                 _ => {}
             }
             self.ui_dirty = true;
+            return;
+        }
+        if key == 0x1B && self.fav_picker.is_some() {
+            let creating = self
+                .fav_picker
+                .as_ref()
+                .map(|picker| picker.creating)
+                .unwrap_or(false);
+            if creating {
+                self.cancel_fav_create();
+            } else {
+                self.close_fav_picker();
+            }
             return;
         }
         // Escape is structural: it always peels the topmost UI layer before a
@@ -10075,14 +10573,25 @@ impl Engine {
         };
         let (screen_width, screen_height) = window::monitor_size(self.hwnd);
         let now = Instant::now();
-        let action_pulse = std::array::from_fn(|index| {
-            self.info_action_pulse_at[index]
+        let action_anim = std::array::from_fn(|index| {
+            self.info_action_anim_at[index]
                 .map(|started| {
                     let elapsed = now.saturating_duration_since(started).as_secs_f32();
-                    (1.0 - elapsed / 0.55).clamp(0.0, 1.0)
+                    (elapsed / 0.66).clamp(0.0, 1.0)
                 })
-                .unwrap_or(0.0)
+                .unwrap_or(1.0)
         });
+        let coin_shake = self
+            .coin_shake_at
+            .map(|started| {
+                let elapsed = now.saturating_duration_since(started).as_secs_f32();
+                (elapsed / 0.26).clamp(0.0, 1.0)
+            })
+            .unwrap_or(1.0);
+        let share_copied = self
+            .share_copied_at
+            .map(|started| started.elapsed() < Duration::from_millis(1_200))
+            .unwrap_or(false);
         let model = UiModel {
             title: self.source.title.clone(),
             playing: self.playing,
@@ -10173,7 +10682,12 @@ impl Engine {
             liked: self.liked,
             coined: self.coined,
             favorited: self.favorited,
-            action_pulse,
+            coins: self.coins,
+            action_anim,
+            action_anim_on: self.info_action_anim_on,
+            coin_shake,
+            share_copied,
+            fav_picker: self.fav_picker.clone(),
             toast: self.toast.clone(),
             cue: self.cue_ui(),
             quality_label: self.source.qn_label.clone(),

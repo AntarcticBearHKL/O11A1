@@ -740,6 +740,56 @@ impl Session {
         self.post_form(COIN_ADD_URL, &referer, body).await
     }
 
+    /// The official copy-share text for one video, e.g.
+    /// `《标题》 https://b23.tv/xxxx`. Mirrors the mobile app's
+    /// `x/share/click` call; callers fall back to their own title + long link
+    /// when this endpoint fails.
+    pub async fn share_content(&self, aid: i64, title: &str) -> Result<String> {
+        if aid <= 0 {
+            bail!("缺少视频信息");
+        }
+        let buvid = self
+            .cookie_value("buvid3")
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "o11a1".to_string());
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs())
+            .unwrap_or(0);
+        let body = format!(
+            "platform=unix&share_channel=COPY&share_id=main.ugc-video-detail.0.0.pv&share_mode=4&oid={aid}&buvid={}&build=7710300&share_title={}&ts={ts}",
+            encode_component(&buvid),
+            encode_component(title),
+        );
+        let response = self
+            .client
+            .post(SHARE_CLICK_URL)
+            .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(REFERER, format!("https://www.bilibili.com/video/av{aid}"))
+            .body(body)
+            .send()
+            .await?;
+        let status = response.status().as_u16();
+        let text = response.text().await?;
+        let resp: ShareClickResp = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+            .map_err(|error| anyhow!("生成分享链接响应解析失败（HTTP {status}）：{error}"))?;
+        crate::debug_log(&format!(
+            "share_click aid={aid} http={status} code={} msg={}",
+            resp.code, resp.message
+        ));
+        if resp.code != 0 {
+            return Err(fav_error("生成分享链接失败", resp.code, &resp.message));
+        }
+        let content = resp
+            .data
+            .map(|data| data.content.trim().to_string())
+            .unwrap_or_default();
+        if content.is_empty() {
+            bail!("分享接口没有返回文案");
+        }
+        Ok(content)
+    }
+
     // -- Favourites (收藏) -------------------------------------------------
 }
 
@@ -2796,6 +2846,22 @@ struct FavFavouredData {
     favoured: bool,
     #[serde(default)]
     count: i64,
+}
+
+#[derive(Deserialize)]
+struct ShareClickResp {
+    #[serde(default)]
+    code: i64,
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    data: Option<ShareClickData>,
+}
+
+#[derive(Deserialize, Default)]
+struct ShareClickData {
+    #[serde(default)]
+    content: String,
 }
 
 #[derive(Deserialize)]

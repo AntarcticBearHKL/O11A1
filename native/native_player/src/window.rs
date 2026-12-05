@@ -1791,6 +1791,21 @@ unsafe extern "system" fn sidebar_wndproc(
             LRESULT(0)
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        // The lane normally leaves focus on the player, but route typing here
+        // too so the favourite-folder name field still works if the sidebar
+        // window does get activated (taskbar, alt-tab, accessibility tools).
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            if let Some(events) = events {
+                events.push(InputEvent::Key(wparam.0 as u32));
+            }
+            LRESULT(0)
+        }
+        WM_CHAR => {
+            if let Some(events) = events {
+                events.push(InputEvent::Char(wparam.0 as u16));
+            }
+            LRESULT(0)
+        }
         WM_NCHITTEST => LRESULT(1), // HTCLIENT
         WM_MOUSEMOVE => {
             if let Some(events) = events {

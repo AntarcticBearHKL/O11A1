@@ -41,6 +41,16 @@ pub struct InfoData {
     pub cover: Option<ImageData>,
 }
 
+/// One favourite folder row in the player's picker. `member` is the video's
+/// membership; `count` is the folder's own item count.
+#[derive(Clone, Default)]
+pub struct FavFolderData {
+    pub id: i64,
+    pub name: String,
+    pub count: u32,
+    pub member: bool,
+}
+
 #[derive(Clone, Default)]
 pub struct CommentData {
     pub rpid: i64,
@@ -86,7 +96,17 @@ pub enum DetailRequest {
     },
     Like,
     Coin,
-    Favorite,
+    FavFolders,
+    FavToggle {
+        folder_id: i64,
+        on: bool,
+    },
+    FavCreate {
+        title: String,
+    },
+    Share {
+        title: String,
+    },
 }
 
 pub enum DetailEvent {
@@ -100,9 +120,19 @@ pub enum DetailEvent {
     },
     States {
         liked: bool,
-        coined: bool,
+        /// Number of coins the active account has given this video (0-2).
+        coins: i64,
         favorited: bool,
     },
+    FavFolders(Result<Vec<FavFolderData>, String>),
+    FavToggled {
+        folder_id: i64,
+        on: bool,
+        favorited: bool,
+        ok: bool,
+    },
+    FavCreated(Result<FavFolderData, String>),
+    ShareText(String),
 }
 
 fn runtime() -> Option<&'static tokio::runtime::Runtime> {
@@ -142,8 +172,9 @@ fn run(
 ) {
     let mut info: Option<InfoData> = None;
     let mut liked = false;
-    let mut coined = false;
+    let mut coins = 0i64;
     let mut favorited = false;
+    let mut folders: Vec<FavFolderData> = Vec::new();
     while let Ok(request) = requests.recv() {
         match request {
             DetailRequest::Info => match load_info(&session, &bvid, cid) {
@@ -154,23 +185,23 @@ fn run(
                             .map(|runtime| {
                                 runtime.block_on(async {
                                     let liked = session.like_state(&bvid).await.unwrap_or(0) > 0;
-                                    let coined = session.coin_state(&bvid).await.unwrap_or(0) > 0;
+                                    let coins = session.coin_state(&bvid).await.unwrap_or(0);
                                     let favorited = session
                                         .fav_state(data.aid)
                                         .await
                                         .map(|(fav, _)| fav)
                                         .unwrap_or(false);
-                                    (liked, coined, favorited)
+                                    (liked, coins, favorited)
                                 })
                             })
                     {
                         let _ = events.send(DetailEvent::States {
                             liked: state.0,
-                            coined: state.1,
+                            coins: state.1,
                             favorited: state.2,
                         });
                         liked = state.0;
-                        coined = state.1;
+                        coins = state.1;
                         favorited = state.2;
                     }
                     info = Some(data.clone());
@@ -241,7 +272,7 @@ fn run(
                         liked = next;
                         let _ = events.send(DetailEvent::States {
                             liked,
-                            coined,
+                            coins,
                             favorited,
                         });
                         let _ = events.send(DetailEvent::Toast {
@@ -263,10 +294,10 @@ fn run(
                     .and_then(|runtime| runtime.block_on(session.add_coin(&bvid, 1, false)));
                 match result {
                     Ok(()) => {
-                        coined = true;
+                        coins = (coins + 1).min(2);
                         let _ = events.send(DetailEvent::States {
                             liked,
-                            coined,
+                            coins,
                             favorited,
                         });
                         let _ = events.send(DetailEvent::Toast {
@@ -282,52 +313,188 @@ fn run(
                     }
                 }
             }
-            DetailRequest::Favorite => {
+            DetailRequest::FavFolders => {
                 let Some(data) = info.as_ref() else {
+                    let _ = events.send(DetailEvent::FavFolders(Err("视频信息尚未加载".into())));
+                    continue;
+                };
+                let result = runtime()
+                    .ok_or_else(|| anyhow!("no runtime"))
+                    .and_then(|runtime| {
+                        runtime.block_on(session.fav_folders_all(data.aid))
+                    })
+                    .map(|list| {
+                        list.into_iter()
+                            .map(|folder| FavFolderData {
+                                id: folder.id,
+                                name: folder.name,
+                                count: folder.count,
+                                member: folder.member == Some(true),
+                            })
+                            .collect::<Vec<_>>()
+                    });
+                if let Ok(list) = &result {
+                    folders = list.clone();
+                    favorited = folders.iter().any(|folder| folder.member);
+                    let _ = events.send(DetailEvent::States {
+                        liked,
+                        coins,
+                        favorited,
+                    });
+                }
+                let _ = events.send(DetailEvent::FavFolders(
+                    result.map_err(|error| format!("{error:#}")),
+                ));
+            }
+            DetailRequest::FavToggle { folder_id, on } => {
+                let Some(data) = info.as_ref() else {
+                    let _ = events.send(DetailEvent::FavToggled {
+                        folder_id,
+                        on,
+                        favorited,
+                        ok: false,
+                    });
                     continue;
                 };
                 let result = runtime()
                     .ok_or_else(|| anyhow!("no runtime"))
                     .and_then(|runtime| {
                         runtime.block_on(async {
-                            let folders = session.fav_folders_all(data.aid).await?;
-                            if let Some(folder) =
-                                folders.iter().find(|folder| folder.member == Some(true))
-                            {
-                                session.fav_deal(data.aid, &[], &[folder.id]).await?;
-                                Ok(false)
-                            } else if let Some(folder) = folders.first() {
-                                session.fav_deal(data.aid, &[folder.id], &[]).await?;
-                                Ok(true)
+                            if on {
+                                session.fav_deal(data.aid, &[folder_id], &[]).await
                             } else {
-                                Err(anyhow!("没有可用的收藏夹"))
+                                session.fav_deal(data.aid, &[], &[folder_id]).await
                             }
                         })
                     });
                 match result {
-                    Ok(next) => {
-                        favorited = next;
+                    Ok(()) => {
+                        if let Some(folder) = folders.iter_mut().find(|row| row.id == folder_id) {
+                            folder.member = on;
+                            folder.count = if on {
+                                folder.count.saturating_add(1)
+                            } else {
+                                folder.count.saturating_sub(1)
+                            };
+                        }
+                        favorited = folders.iter().any(|folder| folder.member);
+                        let _ = events.send(DetailEvent::FavToggled {
+                            folder_id,
+                            on,
+                            favorited,
+                            ok: true,
+                        });
                         let _ = events.send(DetailEvent::States {
                             liked,
-                            coined,
+                            coins,
                             favorited,
-                        });
-                        let _ = events.send(DetailEvent::Toast {
-                            text: if next { "已收藏" } else { "已取消收藏" }.into(),
-                            error: false,
                         });
                     }
                     Err(error) => {
+                        let _ = events.send(DetailEvent::FavToggled {
+                            folder_id,
+                            on,
+                            favorited,
+                            ok: false,
+                        });
                         let _ = events.send(DetailEvent::Toast {
-                            text: format!("收藏失败：{error}"),
+                            text: format!("收藏失败：{error:#}"),
                             error: true,
                         });
                     }
                 }
             }
+            DetailRequest::FavCreate { title } => {
+                let Some(data) = info.as_ref() else {
+                    let _ = events.send(DetailEvent::FavCreated(Err("视频信息尚未加载".into())));
+                    continue;
+                };
+                let result = runtime()
+                    .ok_or_else(|| anyhow!("no runtime"))
+                    .and_then(|runtime| {
+                        runtime.block_on(async {
+                            let id = session.fav_create(&title, 0).await?;
+                            session.fav_deal(data.aid, &[id], &[]).await?;
+                            Ok(id)
+                        })
+                    });
+                match result {
+                    Ok(id) => {
+                        let created = FavFolderData {
+                            id,
+                            name: title.trim().to_string(),
+                            count: 1,
+                            member: true,
+                        };
+                        folders.push(created.clone());
+                        favorited = true;
+                        let _ = events.send(DetailEvent::FavCreated(Ok(created)));
+                        let _ = events.send(DetailEvent::States {
+                            liked,
+                            coins,
+                            favorited,
+                        });
+                    }
+                    Err(error) => {
+                        let _ = events.send(DetailEvent::FavCreated(Err(format!("{error:#}"))));
+                    }
+                }
+            }
+            DetailRequest::Share { title } => {
+                let fallback = share_fallback(&title, &bvid, info.as_ref().map(|data| data.aid));
+                let Some(data) = info.as_ref() else {
+                    let _ = events.send(DetailEvent::ShareText(fallback));
+                    continue;
+                };
+                let text = runtime()
+                    .ok_or_else(|| anyhow!("no runtime"))
+                    .and_then(|runtime| {
+                        runtime.block_on(session.share_content(data.aid, title.trim()))
+                    })
+                    .map(|content| {
+                        let content = content.trim().to_string();
+                        if content.is_empty() {
+                            fallback.clone()
+                        } else {
+                            content
+                        }
+                    })
+                    .unwrap_or_else(|error| {
+                        log::line(&format!("share content fallback reason={error:#}"));
+                        fallback
+                    });
+                let _ = events.send(DetailEvent::ShareText(text));
+            }
         }
     }
     log::line("detail worker stopped");
+}
+
+/// Official share text needs the aid, but the player can open local or direct
+/// sources without one. Mirror the mobile fallback: a bracketed title and the
+/// long video link, whichever of the two exists.
+fn share_fallback(title: &str, bvid: &str, aid: Option<i64>) -> String {
+    let clean_title = title.trim();
+    let bvid = bvid.trim();
+    let id = if !bvid.is_empty() {
+        bvid.to_string()
+    } else {
+        aid.filter(|aid| *aid > 0)
+            .map(|aid| format!("av{aid}"))
+            .unwrap_or_default()
+    };
+    let link = if id.is_empty() {
+        String::new()
+    } else {
+        format!("https://www.bilibili.com/video/{id}")
+    };
+    if clean_title.is_empty() {
+        link
+    } else if link.is_empty() {
+        format!("《{clean_title}》")
+    } else {
+        format!("《{clean_title}》 {link}")
+    }
 }
 
 fn load_info(session: &o11a1::bilibili::Session, bvid: &str, cid: u64) -> Result<InfoData> {
@@ -525,5 +692,31 @@ fn load_avatars(
     log::line(&format!("detail avatars loaded n={}", loaded.len()));
     if !loaded.is_empty() {
         let _ = events.send(DetailEvent::Avatars(loaded));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::share_fallback;
+
+    #[test]
+    fn share_fallback_puts_title_before_the_long_link() {
+        assert_eq!(
+            share_fallback("  标题  ", "BV1xx411c7mD", Some(7)),
+            "《标题》 https://www.bilibili.com/video/BV1xx411c7mD"
+        );
+    }
+
+    #[test]
+    fn share_fallback_degrades_to_aid_then_title_then_link() {
+        assert_eq!(
+            share_fallback("标题", "", Some(7)),
+            "《标题》 https://www.bilibili.com/video/av7"
+        );
+        assert_eq!(share_fallback("标题", "", None), "《标题》");
+        assert_eq!(
+            share_fallback("", "BV1xx411c7mD", None),
+            "https://www.bilibili.com/video/BV1xx411c7mD"
+        );
     }
 }

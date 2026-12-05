@@ -93,6 +93,10 @@ pub(super) const COIN_STATE_URL: &str = "https://api.bilibili.com/x/web-interfac
 
 pub(super) const COIN_ADD_URL: &str = "https://api.bilibili.com/x/web-interface/coin/add";
 
+/// Official copy-share text: the mobile app POSTs here and gets a `b23.tv`
+/// short link in `data.content`.
+pub(super) const SHARE_CLICK_URL: &str = "https://api.bilibili.com/x/share/click";
+
 pub(super) const FAV_FOLDERS_URL: &str =
     "https://api.bilibili.com/x/v3/fav/folder/created/list-all";
 

@@ -324,6 +324,32 @@ pub struct InfoUi {
 }
 
 #[derive(Clone, Default)]
+pub struct FavFolderUi {
+    pub id: i64,
+    pub name: String,
+    pub count: u32,
+    pub member: bool,
+    /// A toggle for this row is in flight; the row dims and ignores clicks.
+    pub busy: bool,
+}
+
+/// The in-sidebar favourite drawer. The engine owns this state so clicks and
+/// network replies can update it without rebuilding the whole overlay.
+#[derive(Clone, Default)]
+pub struct FavPickerUi {
+    pub folders: Vec<FavFolderUi>,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub scroll: f32,
+    /// The centred new-folder dialog is open.
+    pub creating: bool,
+    pub create_busy: bool,
+    pub create_error: Option<String>,
+    pub name: String,
+    pub name_focus: bool,
+}
+
+#[derive(Clone, Default)]
 pub struct ToastUi {
     pub text: String,
     pub error: bool,
@@ -487,7 +513,7 @@ pub struct Layout {
     pub popup_area: [Rect; 4],
     pub popup_blocks: [Rect; 3],
     pub popup_density: Rect,
-    pub info_actions: [Rect; 3],
+    pub info_actions: [Rect; 4],
     /// Info tab hero: full-width cover, title, uploader row and stats.
     pub info_cover: Rect,
     pub info_title: Rect,
@@ -498,6 +524,16 @@ pub struct Layout {
     pub info_id_copy: Rect,
     /// Description body below the 简介 header.
     pub info_description: Rect,
+    /// In-sidebar favourite drawer: scrim, card, close button, scroll list,
+    /// new-folder row and the centred create dialog.
+    pub fav_picker: Rect,
+    pub fav_picker_close: Rect,
+    pub fav_picker_list: Rect,
+    pub fav_picker_new: Rect,
+    pub fav_create_card: Rect,
+    pub fav_create_input: Rect,
+    pub fav_create_cancel: Rect,
+    pub fav_create_submit: Rect,
     /// Sticky comments header: title/count on the left, sort segments right.
     pub comments_header: Rect,
     /// The two 28px sort segments (最热 / 最新).
@@ -754,7 +790,7 @@ impl Layout {
             };
         }
         let popup_density = row_rect(6);
-        let mut info_actions = [Rect::default(); 3];
+        let mut info_actions = [Rect::default(); 4];
         let info_cover = Rect {
             left: sidebar_content.left,
             top: sidebar_content.top,
@@ -764,18 +800,20 @@ impl Layout {
                     .min(sidebar_content.height() * 0.24)
                     .max(120.0 * s),
         };
-        let info_title_top = info_cover.bottom + 12.0 * s;
+        // The title box is two 19px lines; a tighter owner gap keeps a
+        // one-line title from leaving a blank paragraph above the UP card.
+        let info_title_top = info_cover.bottom + 10.0 * s;
         let info_title = Rect {
             left: sidebar_content.left,
             top: info_title_top,
             right: sidebar_content.right,
-            bottom: info_title_top + 58.0 * s,
+            bottom: info_title_top + 46.0 * s,
         };
         let info_owner = Rect {
             left: sidebar_content.left,
-            top: info_title.bottom + 10.0 * s,
+            top: info_title.bottom + 4.0 * s,
             right: sidebar_content.right,
-            bottom: info_title.bottom + 118.0 * s,
+            bottom: info_title.bottom + 4.0 * s + 108.0 * s,
         };
         let info_stats = Rect {
             left: sidebar_content.left,
@@ -783,21 +821,24 @@ impl Layout {
             right: sidebar_content.right,
             bottom: info_owner.bottom + 30.0 * s,
         };
+        // BVID + copy stay together at the left edge; the play count and date
+        // own the right edge instead of the id field stretching across.
         let info_id = Rect {
             left: sidebar_content.left,
             top: info_stats.top,
-            right: sidebar_content.right - 166.0 * s,
+            right: sidebar_content.left + 112.0 * s,
             bottom: info_stats.bottom,
         };
         let info_id_copy = Rect {
-            left: info_id.right - 24.0 * s,
-            top: info_id.top + 2.0 * s,
-            right: info_id.right - 2.0 * s,
-            bottom: info_id.bottom - 2.0 * s,
+            left: info_id.right - 18.0 * s,
+            top: info_id.top - 1.0 * s,
+            right: info_id.right,
+            bottom: info_id.bottom + 1.0 * s,
         };
-        // An 80px action card with three icon + count cells.
+        // A four-cell action card, matching the mobile detail page: like,
+        // coin, favourite and share share one equal row.
         let action_top = info_stats.bottom + 14.0 * s;
-        let action_w = (sidebar_content.width() - 12.0 * s) / 3.0;
+        let action_w = (sidebar_content.width() - 18.0 * s) / 4.0;
         for (index, rect) in info_actions.iter_mut().enumerate() {
             let left = sidebar_content.left + index as f32 * (action_w + 6.0 * s);
             *rect = Rect {
@@ -809,9 +850,65 @@ impl Layout {
         }
         let info_description = Rect {
             left: sidebar_content.left,
-            top: info_actions[0].bottom + 16.0 * s,
+            top: info_actions[0].bottom + 14.0 * s,
             right: sidebar_content.right,
             bottom: sidebar_content.bottom,
+        };
+        // Favourite drawer anchored inside the lane. The create dialog is
+        // centred over it, like the iOS alert.
+        let fav_picker = Rect {
+            left: sidebar_content.left + 4.0 * s,
+            top: sidebar_content.top + 18.0 * s,
+            right: sidebar_content.right - 4.0 * s,
+            bottom: sidebar_content.bottom - 4.0 * s,
+        };
+        let fav_picker_close = Rect {
+            left: fav_picker.right - 40.0 * s,
+            top: fav_picker.top + 10.0 * s,
+            right: fav_picker.right - 12.0 * s,
+            bottom: fav_picker.top + 38.0 * s,
+        };
+        let fav_picker_list = Rect {
+            left: fav_picker.left + 8.0 * s,
+            top: fav_picker.top + 58.0 * s,
+            right: fav_picker.right - 8.0 * s,
+            bottom: fav_picker.bottom - 56.0 * s,
+        };
+        let fav_picker_new = Rect {
+            left: fav_picker.left + 10.0 * s,
+            top: fav_picker.bottom - 48.0 * s,
+            right: fav_picker.right - 10.0 * s,
+            bottom: fav_picker.bottom - 8.0 * s,
+        };
+        let create_w = (300.0 * s).min((sidebar_content.width() - 16.0 * s).max(220.0 * s));
+        let create_h = 198.0 * s;
+        let create_left = (sidebar_content.left + sidebar_content.right - create_w) * 0.5;
+        let create_top = (sidebar_content.top + sidebar_content.bottom - create_h) * 0.5;
+        let fav_create_card = Rect {
+            left: create_left,
+            top: create_top,
+            right: create_left + create_w,
+            bottom: create_top + create_h,
+        };
+        let fav_create_input = Rect {
+            left: fav_create_card.left + 16.0 * s,
+            top: fav_create_card.top + 52.0 * s,
+            right: fav_create_card.right - 16.0 * s,
+            bottom: fav_create_card.top + 92.0 * s,
+        };
+        let create_btn_w = (fav_create_card.width() - 42.0 * s) * 0.5;
+        let create_btn_top = fav_create_card.bottom - 58.0 * s;
+        let fav_create_cancel = Rect {
+            left: fav_create_card.left + 16.0 * s,
+            top: create_btn_top,
+            right: fav_create_card.left + 16.0 * s + create_btn_w,
+            bottom: create_btn_top + 42.0 * s,
+        };
+        let fav_create_submit = Rect {
+            left: fav_create_cancel.right + 10.0 * s,
+            top: create_btn_top,
+            right: fav_create_card.right - 16.0 * s,
+            bottom: create_btn_top + 42.0 * s,
         };
         let comments_header = Rect {
             left: sidebar_content.left,
@@ -942,6 +1039,14 @@ impl Layout {
             info_id,
             info_id_copy,
             info_description,
+            fav_picker,
+            fav_picker_close,
+            fav_picker_list,
+            fav_picker_new,
+            fav_create_card,
+            fav_create_input,
+            fav_create_cancel,
+            fav_create_submit,
             comments_header,
             comments_sort,
             error_retry,
@@ -998,6 +1103,19 @@ impl Layout {
 
     pub fn progress_fraction(&self, x: f32) -> f32 {
         ((x - self.track.left) / self.track.width().max(1.0)).clamp(0.0, 1.0)
+    }
+
+    /// One favourite folder row inside the drawer's scroll list.
+    pub fn fav_picker_row(&self, index: usize, scroll: f32) -> Rect {
+        let s = self.scale;
+        let h = 60.0 * s;
+        let top = self.fav_picker_list.top + index as f32 * h - scroll;
+        Rect {
+            left: self.fav_picker_list.left,
+            top,
+            right: self.fav_picker_list.right,
+            bottom: top + h - 6.0 * s,
+        }
     }
 
     pub fn episode_row(&self, index: usize, scroll: f32) -> Rect {
@@ -1256,8 +1374,18 @@ pub struct UiModel {
     pub liked: bool,
     pub coined: bool,
     pub favorited: bool,
-    /// 1 -> 0 over 0.55 s for the three info actions.
-    pub action_pulse: [f32; 3],
+    /// Coins the active account has given this video (0-2). Drives the
+    /// stacked coin badge, independent of the video's total coin count.
+    pub coins: i64,
+    /// 0 -> 1 over 0.55 s, once per info action (like / coin / fav / share).
+    pub action_anim: [f32; 4],
+    /// Target state of each action animation (used by the like spring).
+    pub action_anim_on: [bool; 4],
+    /// 0 -> 1 over 0.25 s after a third coin is rejected.
+    pub coin_shake: f32,
+    /// Share cell shows 已复制 for a moment after a successful copy.
+    pub share_copied: bool,
+    pub fav_picker: Option<FavPickerUi>,
     pub toast: Option<ToastUi>,
     /// Agent companion cue floating over the video (null when none is due).
     pub cue: Option<CueUi>,
@@ -1429,6 +1557,8 @@ pub struct Overlay {
     info_coin_on: ID2D1SolidColorBrush,
     info_fav: ID2D1SolidColorBrush,
     info_fav_on: ID2D1SolidColorBrush,
+    info_share: ID2D1SolidColorBrush,
+    info_share_on: ID2D1SolidColorBrush,
     /// Home-page paper + wallpaper for the full-height sidebar lane.
     sidebar_wallpaper: ID2D1SolidColorBrush,
     /// Top strip stays dark in both themes, like the old player title bar.
@@ -1650,12 +1780,15 @@ impl Overlay {
             let sidebar_chip = solid(&render_target, color(255, 255, 255, 0.08))?;
             let sidebar_hover = solid(&render_target, color(255, 255, 255, 0.12))?;
             let sidebar_avatar_bg = solid(&render_target, color(52, 58, 70, 1.0))?;
-            let info_like = solid(&render_target, color(248, 159, 174, 1.0))?;
+            // Exact mobile detail palette (Theme.swift pastel actions).
+            let info_like = solid(&render_target, color(249, 159, 183, 1.0))?;
             let info_like_on = solid(&render_target, color(237, 99, 141, 1.0))?;
-            let info_coin = solid(&render_target, color(245, 199, 107, 1.0))?;
-            let info_coin_on = solid(&render_target, color(217, 166, 46, 1.0))?;
-            let info_fav = solid(&render_target, color(250, 197, 130, 1.0))?;
+            let info_coin = solid(&render_target, color(250, 205, 114, 1.0))?;
+            let info_coin_on = solid(&render_target, color(230, 165, 60, 1.0))?;
+            let info_fav = solid(&render_target, color(250, 173, 128, 1.0))?;
             let info_fav_on = solid(&render_target, color(232, 127, 79, 1.0))?;
+            let info_share = solid(&render_target, color(139, 205, 236, 1.0))?;
+            let info_share_on = solid(&render_target, color(77, 170, 219, 1.0))?;
             let sidebar_wallpaper = solid(&render_target, color(15, 16, 19, 1.0))?;
             let top_bg = solid(&render_target, color(15, 17, 22, 0.88))?;
             let top_bg_hot = solid(&render_target, color(17, 20, 27, 0.95))?;
@@ -1824,6 +1957,8 @@ impl Overlay {
                 info_coin_on,
                 info_fav,
                 info_fav_on,
+                info_share,
+                info_share_on,
                 sidebar_wallpaper,
                 top_bg,
                 top_bg_hot,
@@ -2763,12 +2898,26 @@ impl Overlay {
         } else {
             info.title.as_str()
         };
+        // Anchor the title to the bottom of its two-line slot: a one-line
+        // title then sits right above the UP card instead of leaving a blank
+        // paragraph between them.
+        let title_lines = self
+            .wrap_with_format(title, title_rect.width(), &self.title_format)
+            .len()
+            .max(1) as f32;
+        let title_line_h = self
+            .styles
+            .get(&(windows::core::Interface::as_raw(&self.title_format) as usize))
+            .map(|style| style.line_height)
+            .unwrap_or(23.0 * s);
+        let title_drawn_h = (title_lines * title_line_h).min(title_rect.height());
+        let title_top = title_rect.top + (title_rect.height() - title_drawn_h).max(0.0);
         self.text_wrapped(
             title,
             title_rect.left,
-            title_rect.top,
+            title_top,
             title_rect.width(),
-            title_rect.height(),
+            title_drawn_h.max(title_line_h),
             &self.title_format,
             if info.title.trim().is_empty() {
                 &self.sidebar_text_faint
@@ -2948,9 +3097,10 @@ impl Overlay {
             );
         }
 
-        // Three equal action cells, like the iOS detail page: icon over count.
-        let counts = [info.likes, info.coins, info.favorites];
-        let active = [model.liked, model.coined, model.favorited];
+        // Four equal action cells, like the iOS detail page: icon over count,
+        // with 分享 as the fourth cell and no count.
+        let counts = [info.likes, info.coins, info.favorites, 0];
+        let active = [model.liked, model.coined, model.favorited, false];
         for (index, rect) in layout.info_actions.iter().enumerate() {
             let rect = shifted(*rect);
             let hot = model
@@ -2970,36 +3120,84 @@ impl Overlay {
                     &self.sidebar_chip
                 },
             );
-            let pulse = model.action_pulse.get(index).copied().unwrap_or(0.0);
-            let icon_s = s * (1.0 + pulse * 0.24);
+            let anim = model.action_anim.get(index).copied().unwrap_or(0.0);
             let cx = (rect.left + rect.right) * 0.5;
             let icon_y = rect.top + 25.0 * s;
             let (resting, active_ink) = match index {
                 0 => (&self.info_like, &self.info_like_on),
                 1 => (&self.info_coin, &self.info_coin_on),
-                _ => (&self.info_fav, &self.info_fav_on),
+                2 => (&self.info_fav, &self.info_fav_on),
+                _ => (&self.info_share, &self.info_share_on),
             };
-            let ink = if active[index] { active_ink } else { resting };
+            let ink = if active.get(index).copied().unwrap_or(false) {
+                active_ink
+            } else {
+                resting
+            };
             match index {
-                0 => self.icon_thumb(cx, icon_y, icon_s, ink),
-                1 => self.icon_coin(cx, icon_y, icon_s, ink),
-                _ => self.icon_star(cx, icon_y, icon_s, ink),
+                0 => {
+                    // iOS spring: 0.7 -> 1 on like, 1.18 -> 1 on unlike, with
+                    // a 1.5px expanding ring on the liked transition.
+                    let scale = if anim <= 0.0 || anim >= 1.0 {
+                        1.0
+                    } else if model.action_anim_on.get(0).copied().unwrap_or(false) {
+                        1.0 - 0.3 * (1.0 - anim).powi(2)
+                    } else {
+                        1.18 - 0.18 * anim
+                    };
+                    let icon_s = s * scale;
+                    if model.liked {
+                        self.icon_thumb_filled(cx, icon_y, icon_s, ink);
+                    } else {
+                        self.icon_thumb(cx, icon_y, icon_s, ink);
+                    }
+                    if model.liked && anim > 0.0 && anim < 0.92 {
+                        let radius = (15.0 + 16.5 * anim) * s;
+                        let alpha = (1.0 - anim) * 0.75;
+                        let _ = self.info_like_on.SetOpacity(alpha);
+                        self.d2d.DrawEllipse(
+                            &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                                point: Vector2::new(cx, icon_y),
+                                radiusX: radius,
+                                radiusY: radius,
+                            },
+                            &self.info_like_on,
+                            1.5 * s,
+                            None,
+                        );
+                        let _ = self.info_like_on.SetOpacity(1.0);
+                    }
+                }
+                1 => {
+                    let shake_x = if model.coin_shake > 0.0 && model.coin_shake < 1.0 {
+                        let wave = (model.coin_shake * std::f32::consts::TAU * 2.0).sin();
+                        wave * (1.0 - model.coin_shake) * 4.0 * s
+                    } else {
+                        0.0
+                    };
+                    self.icon_coin_action(
+                        cx + shake_x,
+                        icon_y,
+                        s,
+                        model.coins,
+                        anim,
+                        model.action_anim_on.get(1).copied().unwrap_or(false),
+                    );
+                }
+                2 => self.icon_star_fill(cx, icon_y, s, ink, model.favorited),
+                _ => self.icon_share(cx, icon_y, s, ink),
             }
-            if pulse > 0.01 {
-                let radius = 16.0 * s + (1.0 - pulse) * 16.0 * s;
-                self.d2d.DrawEllipse(
-                    &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
-                        point: Vector2::new(cx, icon_y),
-                        radiusX: radius,
-                        radiusY: radius,
-                    },
-                    active_ink,
-                    1.2 * s,
-                    None,
-                );
-            }
+            let label = if index == 3 {
+                if model.share_copied {
+                    "已复制".to_string()
+                } else {
+                    "分享".to_string()
+                }
+            } else {
+                compact_number(counts[index])
+            };
             self.text_centered(
-                &compact_number(counts[index]),
+                &label,
                 Rect {
                     left: rect.left + 4.0 * s,
                     top: rect.top + 44.0 * s,
@@ -3007,7 +3205,7 @@ impl Overlay {
                     bottom: rect.top + 64.0 * s,
                 },
                 &self.info_label_format,
-                ink,
+                &self.sidebar_text_dim,
             );
         }
 
@@ -3040,6 +3238,405 @@ impl Overlay {
                 },
             );
         }
+
+        self.draw_fav_picker(model, layout);
+    }
+
+    /// The in-sidebar favourite drawer and its centred create dialog. It is
+    /// painted last inside the info tab so it covers the hero and scrolls
+    /// nothing behind it.
+    unsafe fn draw_fav_picker(&self, model: &UiModel, layout: &Layout) {
+        let Some(picker) = &model.fav_picker else {
+            return;
+        };
+        let s = layout.scale;
+        let content = layout.sidebar_content;
+        let card = layout.fav_picker;
+        let pointer = model.pointer;
+
+        // Dim the info page under the drawer.
+        let _ = self.sidebar_wallpaper.SetOpacity(0.62);
+        self.fill(content, &self.sidebar_wallpaper);
+        let _ = self.sidebar_wallpaper.SetOpacity(1.0);
+
+        let rounded = D2D1_ROUNDED_RECT {
+            rect: to_d2d(card),
+            radiusX: 14.0 * s,
+            radiusY: 14.0 * s,
+        };
+        self.d2d.FillRoundedRectangle(&rounded, &self.sidebar_panel_bg);
+        self.d2d
+            .DrawRoundedRectangle(&rounded, &self.sidebar_panel_line, 1.0 * s, None);
+
+        self.text_box(
+            "收藏到",
+            Rect {
+                left: card.left + 16.0 * s,
+                top: card.top + 12.0 * s,
+                right: card.right - 56.0 * s,
+                bottom: card.top + 42.0 * s,
+            },
+            &self.comment_author_format,
+            &self.sidebar_text,
+            0,
+        );
+        let selected = picker.folders.iter().filter(|folder| folder.member).count();
+        self.text_right(
+            &format!("已选 {selected} 个"),
+            layout.fav_picker_close.left - 4.0 * s,
+            card.top + 18.0 * s,
+            (layout.fav_picker_close.left - card.left - 24.0 * s).max(20.0),
+            &self.info_label_format,
+            &self.sidebar_text_faint,
+        );
+        let close_cx = (layout.fav_picker_close.left + layout.fav_picker_close.right) * 0.5;
+        let close_cy = (layout.fav_picker_close.top + layout.fav_picker_close.bottom) * 0.5;
+        let close_hot = pointer
+            .map(|(x, y)| layout.fav_picker_close.contains(x, y))
+            .unwrap_or(false);
+        if close_hot {
+            let close_bg = Rect {
+                left: close_cx - 13.0 * s,
+                top: close_cy - 13.0 * s,
+                right: close_cx + 13.0 * s,
+                bottom: close_cy + 13.0 * s,
+            };
+            self.fill(
+                close_bg,
+                if close_hot {
+                    &self.sidebar_hover
+                } else {
+                    &self.sidebar_chip
+                },
+            );
+        }
+        self.icon_path(
+            "M 4 4 L 12 12 M 12 4 L 4 12",
+            16.0,
+            16.0,
+            close_cx,
+            close_cy,
+            s,
+            if close_hot {
+                &self.sidebar_text
+            } else {
+                &self.sidebar_text_dim
+            },
+            1.5 * s,
+            false,
+        );
+        self.line(
+            card.left + 16.0 * s,
+            card.top + 48.0 * s,
+            card.right - 16.0 * s,
+            card.top + 48.0 * s,
+            1.0 * s,
+            &self.sidebar_panel_line,
+        );
+
+        let list = layout.fav_picker_list;
+        let list_clip = to_d2d(list);
+        self.d2d
+            .PushAxisAlignedClip(&list_clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        if picker.folders.is_empty() {
+            let status = if picker.loading {
+                "正在加载收藏夹…".to_string()
+            } else if let Some(error) = &picker.error {
+                error.clone()
+            } else {
+                "还没有收藏夹".to_string()
+            };
+            self.text_centered(
+                &status,
+                Rect {
+                    left: list.left + 8.0 * s,
+                    top: list.top + 28.0 * s,
+                    right: list.right - 8.0 * s,
+                    bottom: list.top + 96.0 * s,
+                },
+                &self.small_format,
+                if picker.error.is_some() {
+                    &self.danger_soft
+                } else {
+                    &self.sidebar_text_faint
+                },
+            );
+        } else {
+            for (index, folder) in picker.folders.iter().enumerate() {
+                let row = layout.fav_picker_row(index, picker.scroll);
+                if row.bottom < list.top || row.top > list.bottom {
+                    continue;
+                }
+                let hot = pointer
+                    .map(|(x, y)| row.contains(x, y))
+                    .unwrap_or(false);
+                if folder.member || hot {
+                    let row_round = D2D1_ROUNDED_RECT {
+                        rect: to_d2d(row),
+                        radiusX: 9.0 * s,
+                        radiusY: 9.0 * s,
+                    };
+                    self.d2d.FillRoundedRectangle(
+                        &row_round,
+                        if folder.member {
+                            &self.sidebar_chip
+                        } else {
+                            &self.sidebar_hover
+                        },
+                    );
+                }
+                let name_ink = if folder.member {
+                    &self.accent_blue
+                } else {
+                    &self.sidebar_text
+                };
+                let ink = if folder.busy {
+                    &self.sidebar_text_faint
+                } else {
+                    name_ink
+                };
+                self.text_box(
+                    &folder.name,
+                    Rect {
+                        left: row.left + 12.0 * s,
+                        top: row.top + 8.0 * s,
+                        right: row.right - 38.0 * s,
+                        bottom: row.top + 32.0 * s,
+                    },
+                    &self.comment_author_format,
+                    ink,
+                    0,
+                );
+                self.text_box(
+                    &format!("{} 个内容", folder.count),
+                    Rect {
+                        left: row.left + 12.0 * s,
+                        top: row.top + 30.0 * s,
+                        right: row.right - 38.0 * s,
+                        bottom: row.top + 50.0 * s,
+                    },
+                    &self.info_label_format,
+                    &self.sidebar_text_faint,
+                    0,
+                );
+                let check_cx = row.right - 24.0 * s;
+                let check_cy = (row.top + row.bottom) * 0.5;
+                if folder.member {
+                    self.d2d.FillEllipse(
+                        &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                            point: Vector2::new(check_cx, check_cy),
+                            radiusX: 9.0 * s,
+                            radiusY: 9.0 * s,
+                        },
+                        &self.accent_blue,
+                    );
+                    self.icon_path(
+                        "M 4.5 8.2 L 6.8 10.5 L 11.5 5.5",
+                        16.0,
+                        16.0,
+                        check_cx,
+                        check_cy,
+                        s,
+                        &self.accent_fg,
+                        1.6 * s,
+                        false,
+                    );
+                } else {
+                    self.d2d.DrawEllipse(
+                        &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                            point: Vector2::new(check_cx, check_cy),
+                            radiusX: 8.5 * s,
+                            radiusY: 8.5 * s,
+                        },
+                        &self.sidebar_text_faint,
+                        1.2 * s,
+                        None,
+                    );
+                }
+            }
+        }
+        self.d2d.PopAxisAlignedClip();
+
+        let new_hot = pointer
+            .map(|(x, y)| layout.fav_picker_new.contains(x, y))
+            .unwrap_or(false);
+        let new_round = D2D1_ROUNDED_RECT {
+            rect: to_d2d(layout.fav_picker_new),
+            radiusX: 9.0 * s,
+            radiusY: 9.0 * s,
+        };
+        self.d2d.FillRoundedRectangle(
+            &new_round,
+            if new_hot {
+                &self.sidebar_hover
+            } else {
+                &self.sidebar_chip
+            },
+        );
+        let plus_cx = layout.fav_picker_new.left + 20.0 * s;
+        let plus_cy = (layout.fav_picker_new.top + layout.fav_picker_new.bottom) * 0.5;
+        self.icon_path(
+            "M 8 3 L 8 13 M 3 8 L 13 8",
+            16.0,
+            16.0,
+            plus_cx,
+            plus_cy,
+            s,
+            &self.accent_blue,
+            1.6 * s,
+            false,
+        );
+        self.text_box(
+            "新建收藏夹",
+            Rect {
+                left: plus_cx + 14.0 * s,
+                top: layout.fav_picker_new.top,
+                right: layout.fav_picker_new.right - 10.0 * s,
+                bottom: layout.fav_picker_new.bottom,
+            },
+            &self.comment_author_format,
+            &self.accent_blue,
+            0,
+        );
+
+        if !picker.creating {
+            return;
+        }
+
+        // Centred create dialog over the drawer, mirroring the iOS alert.
+        let _ = self.sidebar_wallpaper.SetOpacity(0.48);
+        self.fill(content, &self.sidebar_wallpaper);
+        let _ = self.sidebar_wallpaper.SetOpacity(1.0);
+        let dialog = layout.fav_create_card;
+        let dialog_round = D2D1_ROUNDED_RECT {
+            rect: to_d2d(dialog),
+            radiusX: 12.0 * s,
+            radiusY: 12.0 * s,
+        };
+        // Opaque paper: the drawer rows must not read through the alert.
+        self.d2d
+            .FillRoundedRectangle(&dialog_round, &self.sidebar_wallpaper);
+        self.d2d
+            .DrawRoundedRectangle(&dialog_round, &self.sidebar_panel_line, 1.0 * s, None);
+        self.text_centered(
+            "新建收藏夹",
+            Rect {
+                left: dialog.left + 16.0 * s,
+                top: dialog.top + 14.0 * s,
+                right: dialog.right - 16.0 * s,
+                bottom: dialog.top + 42.0 * s,
+            },
+            &self.comment_author_format,
+            &self.sidebar_text,
+        );
+        let input = layout.fav_create_input;
+        let input_round = D2D1_ROUNDED_RECT {
+            rect: to_d2d(input),
+            radiusX: 8.0 * s,
+            radiusY: 8.0 * s,
+        };
+        self.d2d.FillRoundedRectangle(&input_round, &self.sidebar_chip);
+        self.d2d.DrawRoundedRectangle(
+            &input_round,
+            if picker.name_focus {
+                &self.accent_blue
+            } else {
+                &self.sidebar_panel_line
+            },
+            if picker.name_focus { 1.4 * s } else { 1.0 * s },
+            None,
+        );
+        let name = picker.name.trim_end();
+        let placeholder = name.is_empty();
+        self.text_box(
+            if placeholder { "收藏夹名称" } else { name },
+            Rect {
+                left: input.left + 10.0 * s,
+                top: input.top + 4.0 * s,
+                right: input.right - 10.0 * s,
+                bottom: input.bottom - 4.0 * s,
+            },
+            &self.comment_author_format,
+            if placeholder {
+                &self.sidebar_text_faint
+            } else {
+                &self.sidebar_text
+            },
+            0,
+        );
+        if picker.name_focus && !picker.create_busy {
+            let caret_x = (input.left + 10.0 * s
+                + self.text_width(name, &self.comment_author_format)
+                + 1.0 * s)
+                .min(input.right - 10.0 * s);
+            self.line(
+                caret_x,
+                input.top + 10.0 * s,
+                caret_x,
+                input.bottom - 10.0 * s,
+                1.4 * s,
+                &self.accent_blue,
+            );
+        }
+        if let Some(error) = &picker.create_error {
+            self.text_box(
+                error,
+                Rect {
+                    left: dialog.left + 16.0 * s,
+                    top: input.bottom + 2.0 * s,
+                    right: dialog.right - 16.0 * s,
+                    bottom: input.bottom + 24.0 * s,
+                },
+                &self.info_label_format,
+                &self.danger_soft,
+                0,
+            );
+        }
+        let cancel = layout.fav_create_cancel;
+        let cancel_hot = pointer
+            .map(|(x, y)| cancel.contains(x, y))
+            .unwrap_or(false);
+        let cancel_round = D2D1_ROUNDED_RECT {
+            rect: to_d2d(cancel),
+            radiusX: 7.0 * s,
+            radiusY: 7.0 * s,
+        };
+        self.d2d.FillRoundedRectangle(
+            &cancel_round,
+            if cancel_hot {
+                &self.sidebar_hover
+            } else {
+                &self.sidebar_chip
+            },
+        );
+        self.text_centered(
+            "取消",
+            cancel,
+            &self.comment_author_format,
+            &self.sidebar_text,
+        );
+        let submit = layout.fav_create_submit;
+        let submit_enabled = !picker.create_busy && !picker.name.trim().is_empty();
+        let submit_round = D2D1_ROUNDED_RECT {
+            rect: to_d2d(submit),
+            radiusX: 7.0 * s,
+            radiusY: 7.0 * s,
+        };
+        let _ = self
+            .accent_blue
+            .SetOpacity(if submit_enabled { 1.0 } else { 0.42 });
+        self.d2d.FillRoundedRectangle(&submit_round, &self.accent_blue);
+        let _ = self.accent_blue.SetOpacity(1.0);
+        self.text_centered(
+            if picker.create_busy {
+                "创建中…"
+            } else {
+                "创建"
+            },
+            submit,
+            &self.comment_author_format,
+            &self.accent_fg,
+        );
     }
 
     unsafe fn cover_placeholder(&self, rect: Rect) {
@@ -6699,9 +7296,160 @@ impl Overlay {
         );
     }
 
-    unsafe fn icon_coin(&self, cx: f32, cy: f32, s: f32, brush: &ID2D1SolidColorBrush) {
+    /// `hand.thumbsup.fill`: the same silhouette, filled for the liked state.
+    unsafe fn icon_thumb_filled(&self, cx: f32, cy: f32, s: f32, brush: &ID2D1SolidColorBrush) {
         self.icon_path(
-            "M 12 3 A 9 9 0 1 0 12 21 A 9 9 0 1 0 12 3 M 9 9 L 12 12 L 15 9 M 12 12 L 12 17",
+            "M 7.2 10.2 L 7.2 20.8 L 4.4 20.8 C 3.1 20.8 2 19.7 2 18.4 L 2 12.6 C 2 11.3 3.1 10.2 4.4 10.2 Z M 8.4 10.4 L 11.7 3.5 C 12.3 2.2 13.5 1.7 14.6 2.2 C 15.7 2.7 16.3 4 16.1 5.3 L 15.5 8.5 L 19.2 8.5 C 21 8.5 22.3 10.1 21.9 11.9 L 20.6 18.7 C 20.3 20.1 19.1 21 17.7 21 L 8.4 21 Z",
+            24.0,
+            24.0,
+            cx,
+            cy,
+            s,
+            brush,
+            1.0 * s,
+            true,
+        );
+    }
+
+    /// Stacked coin badge: grey coin at 0, one gold coin at 1, two offset
+    /// coins at 2. The 0→1 transition flips from the bottom; 1→2 springs the
+    /// second coin out from behind.
+    unsafe fn icon_coin_action(
+        &self,
+        cx: f32,
+        cy: f32,
+        s: f32,
+        coins: i64,
+        anim: f32,
+        on: bool,
+    ) {
+        let coin_side = 24.0;
+        let clip = to_d2d(Rect {
+            left: cx - 13.0 * s,
+            top: cy - 13.0 * s,
+            right: cx + 13.0 * s,
+            bottom: cy + 13.0 * s,
+        });
+        self.d2d
+            .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        let coins = coins.clamp(0, 2);
+        let animating = on && anim > 0.0 && anim < 1.0;
+        if coins <= 1 {
+            let scale = s * 0.9;
+            let mut flip = 1.0f32;
+            let ink = if coins == 0 {
+                if animating {
+                    // 0→1: gold replaces grey halfway through the flip.
+                    flip = (1.0 - 2.0 * anim).abs().max(0.04);
+                    if anim >= 0.5 {
+                        &self.info_coin_on
+                    } else {
+                        &self.sidebar_text_faint
+                    }
+                } else {
+                    &self.sidebar_text_faint
+                }
+            } else {
+                &self.info_coin_on
+            };
+            if flip != 1.0 {
+                let transform = Matrix3x2 {
+                    M11: 1.0,
+                    M12: 0.0,
+                    M21: 0.0,
+                    M22: flip,
+                    M31: 0.0,
+                    M32: cy * (1.0 - flip),
+                };
+                self.render_target.SetTransform(&transform);
+            }
+            self.draw_coin_geometry(cx, cy, scale, ink, coin_side);
+            if flip != 1.0 {
+                self.render_target.SetTransform(&Matrix3x2::identity());
+            }
+        } else {
+            let ease = if animating {
+                1.0 - (1.0 - anim).powi(3)
+            } else {
+                1.0
+            };
+            let back_scale = s * 0.75 * (0.68 + 0.32 * ease);
+            let front_scale = s * (0.9 - 0.15 * ease);
+            let back_dx = -3.5 * s * ease;
+            let back_dy = -3.5 * s * ease;
+            let front_dx = 2.5 * s * ease;
+            let front_dy = 2.5 * s * ease;
+            let _ = self.info_coin.SetOpacity(if animating { ease } else { 1.0 });
+            self.draw_coin_geometry(
+                cx + back_dx,
+                cy + back_dy,
+                back_scale,
+                &self.info_coin,
+                coin_side,
+            );
+            let _ = self.info_coin.SetOpacity(1.0);
+            self.draw_coin_geometry(
+                cx + front_dx,
+                cy + front_dy,
+                front_scale,
+                &self.info_coin_on,
+                coin_side,
+            );
+        }
+        self.d2d.PopAxisAlignedClip();
+    }
+
+    unsafe fn draw_coin_geometry(
+        &self,
+        cx: f32,
+        cy: f32,
+        scale: f32,
+        brush: &ID2D1SolidColorBrush,
+        coin_side: f32,
+    ) {
+        self.icon_path(
+            "M 12 2.6 A 9.4 9.4 0 1 0 12 21.4 A 9.4 9.4 0 1 0 12 2.6",
+            coin_side,
+            coin_side,
+            cx,
+            cy,
+            scale,
+            brush,
+            0.0,
+            true,
+        );
+        // Bitcoin B: a solid silhouette with two counters filled back in with
+        // the coin colour. At 18px this reads better than a single stroked
+        // glyph that the 24-unit path format cannot close reliably.
+        self.icon_path(
+            "M 8.9 5.6 L 11.1 5.6 L 11.1 7.2 L 12.8 7.2 C 15.0 7.2 16.4 8.2 16.4 9.8 C 16.4 10.8 15.9 11.6 14.9 12.0 C 16.2 12.4 16.8 13.3 16.8 14.5 C 16.8 16.3 15.4 17.4 12.9 17.4 L 11.1 17.4 L 11.1 19.0 L 8.9 19.0 L 8.9 17.4 L 8.3 17.4 L 8.3 7.2 L 8.9 7.2 Z",
+            coin_side,
+            coin_side,
+            cx,
+            cy,
+            scale,
+            &self.sidebar_panel_bg,
+            0.0,
+            true,
+        );
+        for hole in [
+            "M 11.1 8.8 L 12.3 8.8 C 13.4 8.8 14.0 9.2 14.0 9.9 C 14.0 10.7 13.4 11.1 12.3 11.1 L 11.1 11.1 Z",
+            "M 11.1 12.9 L 12.5 12.9 C 13.7 12.9 14.3 13.3 14.3 14.1 C 14.3 14.9 13.7 15.3 12.5 15.3 L 11.1 15.3 Z",
+        ] {
+            self.icon_path(hole, coin_side, coin_side, cx, cy, scale, brush, 0.0, true);
+        }
+    }
+
+    unsafe fn icon_star_fill(
+        &self,
+        cx: f32,
+        cy: f32,
+        s: f32,
+        brush: &ID2D1SolidColorBrush,
+        filled: bool,
+    ) {
+        self.icon_path(
+            "M 12 3 L 14.6 8.8 L 21 9.6 L 16.3 14 L 17.6 20.3 L 12 17.2 L 6.4 20.3 L 7.7 14 L 3 9.6 L 9.4 8.8 Z",
             24.0,
             24.0,
             cx,
@@ -6709,13 +7457,14 @@ impl Overlay {
             s,
             brush,
             1.7 * s,
-            false,
+            filled,
         );
     }
 
-    unsafe fn icon_star(&self, cx: f32, cy: f32, s: f32, brush: &ID2D1SolidColorBrush) {
+    /// `square.and.arrow.up`: an open-top tray with an upward arrow.
+    unsafe fn icon_share(&self, cx: f32, cy: f32, s: f32, brush: &ID2D1SolidColorBrush) {
         self.icon_path(
-            "M 12 3 L 14.6 8.8 L 21 9.6 L 16.3 14 L 17.6 20.3 L 12 17.2 L 6.4 20.3 L 7.7 14 L 3 9.6 L 9.4 8.8 Z",
+            "M 12 15 L 12 3 M 7.6 7.4 L 12 3 L 16.4 7.4 M 5 11 L 5 19 C 5 20.1 5.9 21 7 21 L 17 21 C 18.1 21 19 20.1 19 19 L 19 11",
             24.0,
             24.0,
             cx,
@@ -6951,8 +7700,8 @@ impl Overlay {
         s: f32,
         brush: &ID2D1SolidColorBrush,
     ) {
-        let w = 9.0 * s;
-        let h = 10.0 * s;
+        let w = 10.0 * s;
+        let h = 11.5 * s;
         let centre_x = (rect.left + rect.right) * 0.5;
         let centre_y = (rect.top + rect.bottom) * 0.5;
         let back = Rect {
@@ -8413,15 +9162,29 @@ mod tests {
         // target must stay inside the side content.
         assert!(layout.info_cover.bottom > layout.info_cover.top);
         assert!(layout.info_title.top >= layout.info_cover.bottom);
-        assert!(layout.info_owner.top >= layout.info_title.bottom);
+        assert!(
+            layout.info_owner.top - layout.info_title.bottom <= 4.0 * layout.scale + 0.01,
+            "the UP card must sit right under the title"
+        );
         assert!(layout.info_stats.top >= layout.info_owner.bottom);
         assert!((layout.info_id.top - layout.info_stats.top).abs() < 0.01);
         assert!((layout.info_id.bottom - layout.info_stats.bottom).abs() < 0.01);
         assert!(layout.info_id_copy.left > layout.info_id.left + 40.0);
         assert!(layout.info_id_copy.right <= layout.info_id.right);
+        assert!(
+            layout.info_id_copy.left - layout.info_id.left <= 112.0 * layout.scale + 0.01,
+            "the copy affordance stays in the compact BVID span"
+        );
         assert!(layout.info_actions[0].top > layout.info_id.bottom);
-        assert!(layout.info_actions[2].right <= layout.sidebar_content.right + 0.01);
+        assert!((layout.info_actions[3].right - layout.sidebar_content.right).abs() < 0.01);
+        assert!((layout.info_actions[0].width() - layout.info_actions[3].width()).abs() < 0.01);
         assert!(layout.info_description.top > layout.info_actions[0].bottom);
+        assert!(layout.fav_picker.left >= layout.sidebar_content.left);
+        assert!(layout.fav_picker.right <= layout.sidebar_content.right + 0.01);
+        assert!(layout.fav_picker_list.top > layout.fav_picker.top);
+        assert!(layout.fav_picker_list.bottom < layout.fav_picker_new.top);
+        assert!(layout.fav_create_card.left >= layout.sidebar_content.left);
+        assert!(layout.fav_create_card.right <= layout.sidebar_content.right + 0.01);
     }
 }
 
