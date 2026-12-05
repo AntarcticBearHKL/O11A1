@@ -670,11 +670,20 @@ pub async fn remote_source(
 ) -> Result<RemoteSource> {
     let info = session.playurl(bvid, cid).await?;
     let track = pick_video_track(&info)?;
-    let url = track
-        .urls
-        .first()
-        .cloned()
-        .unwrap_or_else(|| track.url.clone());
+    // Match the player: prefer a mirror this process already measured, then
+    // fall back to the primary. `download_movie` retries every mirror if this
+    // one still refuses the range read.
+    let backups: Vec<String> = track.urls.iter().skip(1).cloned().collect();
+    let url = session
+        .cached_choice(&track.url, &backups)
+        .map(|choice| choice.url)
+        .unwrap_or_else(|| {
+            track
+                .urls
+                .first()
+                .cloned()
+                .unwrap_or_else(|| track.url.clone())
+        });
     if url.trim().is_empty() {
         bail!("没有可用的视频 CDN");
     }
@@ -695,7 +704,7 @@ async fn stream_to_file(
     progress: Option<ProgressFn<'_>>,
     cancel: &AtomicBool,
 ) -> Result<u64> {
-    let response = session.open_stream(url, referer).await?;
+    let response = session.open_media_stream(url, referer).await?;
     if !response.status().is_success() {
         bail!("视频 HTTP {}", response.status().as_u16());
     }

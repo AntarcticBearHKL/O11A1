@@ -243,6 +243,25 @@ impl Session {
         Ok(response)
     }
 
+    /// Open a video CDN stream with the same identity the native player sends:
+    /// the session `Cookie` plus the video page `Referer`. The bare
+    /// [`Self::open_stream`] request (UA + Referer only) is answered with a
+    /// 567 by the media CDN for logged-in streams, while the player's cached
+    /// downloads succeed. HTTP/1.1 matches the media cache as well; Bilibili
+    /// resets multiplexed HTTP/2 range bodies.
+    pub async fn open_media_stream(&self, url: &str, referer: &str) -> Result<reqwest::Response> {
+        let mut request = live_stream_client()?
+            .get(url)
+            .version(reqwest::Version::HTTP_11)
+            .header(REFERER, referer)
+            .header(reqwest::header::ACCEPT_ENCODING, "identity");
+        if let Some(cookie) = self.api_cookie_header() {
+            request = request.header(reqwest::header::COOKIE, cookie);
+        }
+        let response = request.send().await?.error_for_status()?;
+        Ok(response)
+    }
+
     async fn live_json(&self, url: &str, params: &[(&str, String)]) -> Result<serde_json::Value> {
         self.get_query_json::<serde_json::Value>(url, params, Some(LIVE_REFERER))
             .await

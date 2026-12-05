@@ -909,7 +909,7 @@ impl Session {
 
 impl Session {
     /// Raw `Cookie` header for the `api.bilibili.com` origin, if any.
-    fn api_cookie_header(&self) -> Option<String> {
+    pub(super) fn api_cookie_header(&self) -> Option<String> {
         let api_url = Url::parse("https://api.bilibili.com/").ok()?;
         let header = self.jar.cookies(&api_url)?;
         header.to_str().ok().map(|text| text.to_string())

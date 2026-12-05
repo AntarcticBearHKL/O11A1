@@ -7573,17 +7573,19 @@ impl FishEngine {
             &serde_json::json!({ "bvid": binding.bvid }),
         )?;
         let window_s = interval_s.saturating_mul(30);
+        // Opening gifts must never be all-or-nothing: a CDN/ffmpeg failure in
+        // one channel should still let the model cue from the others.
         let subtitles = self.tool_subtitles(
             session,
             state,
             &serde_json::json!({ "start_s": start_s, "window_s": window_s }),
-        )?;
+        );
         let danmaku = self.tool_danmaku(
             session,
             state,
             &serde_json::json!({ "start_s": start_s, "window_s": window_s, "limit": 160 }),
-        )?;
-        let clip_outcome = self.tool_watch_clip(
+        );
+        let window_outcome = self.tool_watch_clip(
             config,
             session,
             state,
@@ -7592,8 +7594,56 @@ impl FishEngine {
                 "interval_s": interval_s,
                 "focus": if focus.is_empty() { "一起看开局窗口" } else { focus },
             }),
-        )?;
+        );
 
+        let mut errors: Vec<String> = Vec::new();
+        let mut bytes = open.bytes;
+        let subtitles_value = match &subtitles {
+            Ok(outcome) => {
+                bytes = bytes.saturating_add(outcome.bytes);
+                outcome.content.trim().parse::<serde_json::Value>().ok()
+            }
+            Err(error) => {
+                errors.push(format!("字幕：{error:#}"));
+                None
+            }
+        };
+        let danmaku_value = match &danmaku {
+            Ok(outcome) => {
+                bytes = bytes.saturating_add(outcome.bytes);
+                outcome.content.trim().parse::<serde_json::Value>().ok()
+            }
+            Err(error) => {
+                errors.push(format!("弹幕：{error:#}"));
+                None
+            }
+        };
+        let (window_value, images, has_frames) = match window_outcome {
+            Ok(outcome) => {
+                bytes = bytes.saturating_add(outcome.bytes);
+                (
+                    outcome.content.trim().parse::<serde_json::Value>().ok(),
+                    outcome.images,
+                    true,
+                )
+            }
+            Err(error) => {
+                errors.push(format!("画面：{error:#}"));
+                (
+                    Some(serde_json::json!({
+                        "error": clip(&format!("{error:#}"), 400),
+                        "note": "这一窗口没有拼图；先用字幕和弹幕规划时间轴，下一次 watch_clip 再试画面。",
+                    })),
+                    Vec::new(),
+                    false,
+                )
+            }
+        };
+        let note = if has_frames {
+            "这是开局礼包。直接根据这份信息 cue_plan；后续窗口再用 watch_clip，不要重复读取开场。"
+        } else {
+            "开局礼包已返回文字材料，但拼图获取失败。先根据字幕和弹幕 cue_plan；后续 watch_clip 会重试画面。"
+        };
         let output = serde_json::json!({
             "player_id": binding.player_id,
             "bvid": binding.bvid,
@@ -7601,23 +7651,23 @@ impl FishEngine {
             "position_s": start_s,
             "window_s": window_s,
             "video": open.content.trim().parse::<serde_json::Value>().ok(),
-            "subtitles": subtitles.content.trim().parse::<serde_json::Value>().ok(),
-            "danmaku": danmaku.content.trim().parse::<serde_json::Value>().ok(),
-            "window": clip_outcome.content.trim().parse::<serde_json::Value>().ok(),
-            "note": "这是开局礼包。直接根据这份信息 cue_plan；后续窗口再用 watch_clip，不要重复读取开场。",
+            "subtitles": subtitles_value,
+            "danmaku": danmaku_value,
+            "window": window_value,
+            "errors": errors,
+            "note": note,
         });
         let text = pretty_json(&output);
-        let clip_bytes = clip_outcome.bytes;
         Ok(AgentToolOutcome {
             content: text.clone(),
             output: text,
-            summary: format!("开局礼包 · {} · 30 帧", clip(&binding.title, 40)),
-            images: clip_outcome.images,
-            bytes: open
-                .bytes
-                .saturating_add(subtitles.bytes)
-                .saturating_add(danmaku.bytes)
-                .saturating_add(clip_bytes),
+            summary: if has_frames {
+                format!("开局礼包 · {} · 30 帧", clip(&binding.title, 40))
+            } else {
+                format!("开局礼包 · {} · 画面暂缺", clip(&binding.title, 40))
+            },
+            images,
+            bytes,
             rate: None,
         })
     }

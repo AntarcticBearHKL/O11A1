@@ -1,6 +1,6 @@
 ﻿# O11A1 实现状态
 
-更新：2026-12-04
+更新：2026-12-05
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
 > 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.68\win-unpacked\O11A1.exe`；`O11A1 Agent.lnk` 指向同一个 exe，参数为 `--agent`，只打开独立 Agent 窗口。
@@ -474,9 +474,10 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
-- 产物：`release/O11A1 Setup 0.9.68.exe`（266,307,110 字节，SHA-256 `00b85369023274ece1b8c2ce6ec9ceae0179cc683e6e593ad0de98187c420f2c`；含 FFmpeg 与 Chill Round Gothic 三个字重）。
+- 产物：`release/O11A1 Setup 0.9.68.exe`（266,322,446 字节，SHA-256 `2e62943a1f9056c7fcb7416ef73d2a173b69d83eb0ad22c23c638fb6f6877904`；含 FFmpeg 与 Chill Round Gothic 三个字重）。
 - `release-0.9.68/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 指向这里，`O11A1 Agent.lnk` 用 `--agent` 打开独立 Agent 窗口。
 - 0.9.68 实测：窗口化 1000×700 播放器打开信息侧栏后仍为 1000×700，独立的 `O11A1PlayerSidebar` 360×700 窗口贴在视频右侧，主画面和补边不变，底部工具条保持整窗居中；点击侧栏「评论」tab 和右键关闭都通过输入转发生效，拖动缩放时侧栏窗口同步跟随。F11 全屏 1920×1080 时侧栏切回画面内覆盖右侧 360px，工具条仍居中、右上角关闭按钮消失。竖屏源补边为同帧模糊副本，弹幕 band 每 8–20ms 重排、`dm_fps=118.8–123.0`，视频 `pos_ms` 持续推进。精准定位面板在打包应用 1046×588 窗口内实测 760×112，播放时 5 秒标签随刻度连续左移，长/中/短刻度分别为全高、2/3、1/3。0.9.67 的 UP 页首屏骨架与独立 Agent 验收继续保留。
+- 0.9.68 一起看开局礼包实测：`watch_bootstrap` 44.4s 返回视频信息、字幕、160 条弹幕与 30 帧拼图，首个回复直接 `cue_plan` 8 条打点，随后自动继续 `watch_clip`。媒体 CDN 的 567 通过给 `open_media_stream` 补会话 Cookie、强制 HTTP/1.1、按播放器缓存镜像选择修复；字幕 / 弹幕 / 画面任一渠道失败时礼包仍返回其余材料，并把错误写进 `errors`，不再整包失败。
 - 独立 Agent 实测：快捷方式启动后只有 Agent 窗口可见，主壳隐藏；再点普通快捷方式会显示主壳；引擎、账号与主壳共用同一进程；空会话有提示和输入框，可直接对话。
 - 已实测：首页、账号、播放器、视频 + 弹幕、下载、养鱼 tiny 模型下载；养鱼页只有「下一步」与逐轮思考/工具记录。
 - **0.7.2 回退**：移除 0.7.0 / 0.7.1 的 RIFE 插帧、7 个 ONNX 模型、DirectML 运行库以及设置页 / 播放器侧栏的「插帧算法」行；插帧恢复为原来的 GPU 线性混合，安装包回到约 206 MB。
