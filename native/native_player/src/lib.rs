@@ -370,9 +370,22 @@ impl Player {
         self.send(Command::Preview(time_ms));
     }
 
-    pub fn cue_toast(&self, text: &str, skip_ms: Option<u64>) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn cue_card(
+        &self,
+        cue_id: &str,
+        kind: &str,
+        text: &str,
+        at_ms: u64,
+        end_ms: u64,
+        skip_ms: Option<u64>,
+    ) {
         self.send(Command::Cue {
+            cue_id: cue_id.to_string(),
+            kind: kind.to_string(),
             text: text.to_string(),
+            at_ms,
+            end_ms,
             skip_ms,
         });
     }

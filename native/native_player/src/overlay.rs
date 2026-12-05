@@ -329,6 +329,32 @@ pub struct ToastUi {
     pub error: bool,
 }
 
+/// One companion cue shown over the picture: a 吐槽 / 高能 / 提问 note or a
+/// time-sensitive 跳过 offer. The card lives on the video layer instead of the
+/// toolbar, so it survives chrome auto-hide and reads like a note from the
+/// Agent. `enter` eases the slide-in; `progress` drains the auto-hide line.
+#[derive(Clone, Default)]
+pub struct CueUi {
+    pub kind: String,
+    pub text: String,
+    pub at_ms: u64,
+    /// End of the suggested skip range, when this is a `skip_offer`.
+    pub skip_ms: Option<u64>,
+    pub enter: f32,
+    /// 1 at arrival, 0 when the card is about to leave.
+    pub progress: f32,
+    pub queued: usize,
+}
+
+/// Hit regions for the cue card, shared by the painter and the input handler.
+#[derive(Clone, Copy, Default)]
+pub struct CueLayout {
+    pub card: Rect,
+    pub close: Rect,
+    pub skip: Rect,
+    pub keep: Rect,
+}
+
 /// One open danmaku context menu. `x`/`y` are the pointer coordinates in client
 /// pixels; the geometry helper clamps the panel into the window.
 #[derive(Clone, Default)]
@@ -1233,6 +1259,8 @@ pub struct UiModel {
     /// 1 -> 0 over 0.55 s for the three info actions.
     pub action_pulse: [f32; 3],
     pub toast: Option<ToastUi>,
+    /// Agent companion cue floating over the video (null when none is due).
+    pub cue: Option<CueUi>,
     pub quality_label: String,
     /// Persistent opening-quality height (`0` = highest available).
     pub player_quality_height: u32,
@@ -1442,6 +1470,60 @@ pub struct Overlay {
     pub frames: u64,
     /// Successful UI presents, used for the HUD's UI FPS line.
     presents: u64,
+}
+
+/// Geometry of the floating companion cue. Always anchored above the control
+/// panel so it does not jump when the chrome auto-hides. The card stays in the
+/// lower-left corner, clear of the centered subtitle band on normal widths.
+pub fn cue_card_layout(layout: &Layout, cue: &CueUi) -> CueLayout {
+    let s = layout.scale;
+    let card_w = (470.0 * s).min((layout.width - 48.0 * s).max(120.0 * s));
+    let card_h = if cue.skip_ms.is_some() {
+        178.0 * s
+    } else {
+        144.0 * s
+    };
+    let enter = cue.enter.clamp(0.0, 1.0);
+    let slide = (1.0 - enter) * 14.0 * s;
+    let bottom = layout.panel.top - 16.0 * s;
+    let top = (bottom - card_h + slide).max(layout.top_bar.bottom + 8.0 * s);
+    let card = Rect {
+        left: 24.0 * s,
+        top,
+        right: 24.0 * s + card_w,
+        bottom: top + card_h,
+    };
+    let content_left = card.left + 18.0 * s;
+    let content_right = card.right - 16.0 * s;
+    let close = Rect {
+        left: card.right - 38.0 * s,
+        top: card.top + 10.0 * s,
+        right: card.right - 12.0 * s,
+        bottom: card.top + 34.0 * s,
+    };
+    let button_top = card.bottom - 58.0 * s;
+    let button_h = 32.0 * s;
+    let gap = 8.0 * s;
+    let row_w = (content_right - content_left).max(120.0 * s);
+    let skip_w = ((row_w - gap) * 0.64).max(0.0);
+    let skip = Rect {
+        left: content_left,
+        top: button_top,
+        right: content_left + skip_w,
+        bottom: button_top + button_h,
+    };
+    let keep = Rect {
+        left: skip.right + gap,
+        top: button_top,
+        right: content_right,
+        bottom: button_top + button_h,
+    };
+    CueLayout {
+        card,
+        close,
+        skip,
+        keep,
+    }
 }
 
 impl Overlay {
@@ -2164,6 +2246,9 @@ impl Overlay {
                 self.draw_bottom_panel(model, &layout);
             }
             self.draw_volume_osd(model, &layout);
+            if !model.mini {
+                self.draw_cue(model, &layout);
+            }
             if !model.mini && model.chrome_shown && model.loop_menu_open {
                 self.draw_loop_menu(model, &layout);
             }
@@ -5794,6 +5879,198 @@ impl Overlay {
                     &self.text_dim
                 },
             );
+        }
+    }
+
+    /// Floating companion cue over the picture. A quiet paper note for 吐槽 /
+    /// 高能 / 提问, and a louder but still paper-toned card for a 跳过 offer with
+    /// two explicit buttons. The card sits above the toolbar, clear of the
+    /// centered subtitle band, and keeps the same place when chrome hides.
+    unsafe fn draw_cue(&self, model: &UiModel, layout: &Layout) {
+        let Some(cue) = &model.cue else {
+            return;
+        };
+        let s = layout.scale;
+        let geom = cue_card_layout(layout, cue);
+        let card = geom.card;
+        let (accent, label) = match cue.kind.as_str() {
+            "skip_offer" => (&self.info_fav_on, "可跳过"),
+            "ask" => (&self.info_like_on, "想问你"),
+            "highlight" => (&self.info_coin_on, "高能"),
+            _ => (&self.accent_blue, "吐槽"),
+        };
+        let skip_offer = cue.skip_ms.is_some();
+        let rounded = D2D1_ROUNDED_RECT {
+            rect: to_d2d(card),
+            radiusX: 14.0 * s,
+            radiusY: 14.0 * s,
+        };
+        self.d2d.FillRoundedRectangle(&rounded, &self.stats_panel);
+        self.d2d.DrawRoundedRectangle(
+            &rounded,
+            if skip_offer {
+                accent
+            } else {
+                &self.panel_border
+            },
+            if skip_offer { 1.3 * s } else { 1.0 * s },
+            None,
+        );
+        // Accent rail, inset from the rounded edge so it reads as part of the
+        // paper rather than a full-height border.
+        let rail = D2D1_ROUNDED_RECT {
+            rect: to_d2d(Rect {
+                left: card.left + 10.0 * s,
+                top: card.top + 15.0 * s,
+                right: card.left + 13.0 * s,
+                bottom: card.bottom - 15.0 * s,
+            }),
+            radiusX: 1.5 * s,
+            radiusY: 1.5 * s,
+        };
+        self.d2d.FillRoundedRectangle(&rail, accent);
+
+        let text_left = card.left + 24.0 * s;
+        self.text(
+            label,
+            text_left,
+            card.top + 13.0 * s,
+            120.0 * s,
+            &self.comment_name_format,
+            accent,
+        );
+        let label_w = self.text_width(label, &self.comment_name_format);
+        let clock = match cue.skip_ms {
+            Some(skip) => format!("{} – {}", format_time(cue.at_ms), format_time(skip)),
+            None => format_time(cue.at_ms),
+        };
+        self.text(
+            &clock,
+            text_left + label_w + 10.0 * s,
+            card.top + 14.0 * s,
+            (geom.close.left - text_left - label_w - 44.0 * s).max(52.0 * s),
+            &self.small_format,
+            &self.text_faint,
+        );
+        if cue.queued > 0 {
+            self.text(
+                &format!("+{}", cue.queued),
+                geom.close.left - 34.0 * s,
+                card.top + 14.0 * s,
+                22.0 * s,
+                &self.small_format,
+                &self.text_faint,
+            );
+        }
+
+        // Close affordance: a hairline X with a quiet hover disc. Clicking the
+        // body of a comment card dismisses it too; a skip offer needs an
+        // explicit button so a stray click cannot jump the video.
+        let close_hot = model
+            .pointer
+            .map(|(x, y)| geom.close.contains(x, y))
+            .unwrap_or(false);
+        if close_hot {
+            let disc = D2D1_ROUNDED_RECT {
+                rect: to_d2d(geom.close),
+                radiusX: 7.0 * s,
+                radiusY: 7.0 * s,
+            };
+            self.d2d.FillRoundedRectangle(&disc, &self.hover);
+        }
+        let cx = (geom.close.left + geom.close.right) * 0.5;
+        let cy = (geom.close.top + geom.close.bottom) * 0.5;
+        let ink = if close_hot {
+            &self.text
+        } else {
+            &self.text_faint
+        };
+        self.line(cx - 3.5 * s, cy - 3.5 * s, cx + 3.5 * s, cy + 3.5 * s, 1.1 * s, ink);
+        self.line(cx + 3.5 * s, cy - 3.5 * s, cx - 3.5 * s, cy + 3.5 * s, 1.1 * s, ink);
+
+        let body_top = card.top + 40.0 * s;
+        let body_h = if skip_offer {
+            64.0 * s
+        } else {
+            (card.bottom - 18.0 * s - body_top).max(20.0 * s)
+        };
+        self.text_wrapped(
+            &ellipsize(&cue.text, if skip_offer { 100 } else { 130 }),
+            text_left,
+            body_top,
+            (card.right - 24.0 * s - text_left).max(80.0 * s),
+            body_h,
+            &self.info_body_format,
+            &self.text,
+        );
+
+        if let Some(skip) = cue.skip_ms {
+            let skip_hot = model
+                .pointer
+                .map(|(x, y)| geom.skip.contains(x, y))
+                .unwrap_or(false);
+            let keep_hot = model
+                .pointer
+                .map(|(x, y)| geom.keep.contains(x, y))
+                .unwrap_or(false);
+            let btn = D2D1_ROUNDED_RECT {
+                rect: to_d2d(geom.skip),
+                radiusX: 8.0 * s,
+                radiusY: 8.0 * s,
+            };
+            self.d2d.FillRoundedRectangle(&btn, accent);
+            if skip_hot {
+                self.d2d.FillRoundedRectangle(&btn, &self.hover);
+            }
+            self.text_centered(
+                &format!("跳过 · {}", format_time(skip)),
+                geom.skip,
+                &self.body_format,
+                &self.top_bg,
+            );
+            let keep = D2D1_ROUNDED_RECT {
+                rect: to_d2d(geom.keep),
+                radiusX: 8.0 * s,
+                radiusY: 8.0 * s,
+            };
+            self.d2d.FillRoundedRectangle(&keep, &self.chip);
+            if keep_hot {
+                self.d2d.FillRoundedRectangle(&keep, &self.hover);
+            }
+            self.d2d
+                .DrawRoundedRectangle(&keep, &self.panel_border, 1.0 * s, None);
+            self.text_centered("保留", geom.keep, &self.body_format, &self.text_dim);
+        }
+
+        // Draining auto-hide line: time left for a comment, distance to the
+        // end of the skip range for an offer.
+        let track_top = card.bottom - 11.0 * s;
+        let track = Rect {
+            left: card.left + 18.0 * s,
+            top: track_top,
+            right: card.right - 18.0 * s,
+            bottom: track_top + 2.0 * s,
+        };
+        let track_rounded = D2D1_ROUNDED_RECT {
+            rect: to_d2d(track),
+            radiusX: 1.0 * s,
+            radiusY: 1.0 * s,
+        };
+        self.d2d.FillRoundedRectangle(&track_rounded, &self.chip);
+        let fraction = cue.progress.clamp(0.0, 1.0);
+        if fraction > 0.002 {
+            let fill = Rect {
+                left: track.left,
+                top: track.top,
+                right: track.left + track.width() * fraction,
+                bottom: track.bottom,
+            };
+            let fill_rounded = D2D1_ROUNDED_RECT {
+                rect: to_d2d(fill),
+                radiusX: 1.0 * s,
+                radiusY: 1.0 * s,
+            };
+            self.d2d.FillRoundedRectangle(&fill_rounded, accent);
         }
     }
 

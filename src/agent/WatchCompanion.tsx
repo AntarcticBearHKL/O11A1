@@ -200,11 +200,14 @@ export function WatchCompanion({
     for (const cue of actionable) {
       if (sentCues.current.has(cue.id)) continue;
       sentCues.current.add(cue.id);
-      const label = cueLabel(cue.kind);
-      const text = `${mmss(cue.at_s)} · ${label} · ${cue.text}${cue.kind === 'skip_offer' ? ' · 点击跳过' : ''}`;
+      const text = cue.text;
       void call('player.command', {
         playerId: binding.player_id,
         cmd: 'cue',
+        cueId: cue.id,
+        kind: cue.kind,
+        at: Math.round(cue.at_s * 1000),
+        end: Math.round(cue.end_s * 1000),
         value: cue.kind === 'skip_offer' ? Math.round(cue.end_s * 1000) : 0,
         text,
       }).catch(() => {});

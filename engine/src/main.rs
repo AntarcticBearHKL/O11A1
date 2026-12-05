@@ -2285,7 +2285,24 @@ async fn player_command(app: &Arc<App>, params: Value) -> Rpc<Value> {
         "screenshot" => player.screenshot(),
         "cue" => {
             let text = params.get("text").and_then(Value::as_str).unwrap_or("");
-            player.cue_toast(text, value.as_u64().filter(|value| *value > 0));
+            let cue_id = params
+                .get("cueId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let kind = params
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("comment");
+            let at_ms = params.get("at").and_then(Value::as_u64).unwrap_or(0);
+            let end_ms = params.get("end").and_then(Value::as_u64).unwrap_or(0);
+            player.cue_card(
+                cue_id,
+                kind,
+                text,
+                at_ms,
+                end_ms,
+                value.as_u64().filter(|value| *value > 0),
+            );
         }
         "mini" => player.toggle_mini(),
         "speed_up" => player.speed_up(),

@@ -1,7 +1,7 @@
 //! The player engine: window thread, decode sessions, pacer, audio clock,
 //! overlay state and every command the public [`crate::Player`] can send.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -37,13 +37,13 @@ use crate::heartbeat::{Beat, Heartbeat};
 use crate::interp::{self, InterpMode};
 use crate::log;
 use crate::overlay::{
-    dm_menu_rect, dm_menu_row, dm_report_rect, dm_report_row, settings_menu_height, AudioRowUi,
-    ChoiceRowUi, CommentUi, DanmakuMenuUi, ImageData, InfoUi, Layout, Overlay, PageUi, QualityRowUi, Rect,
-    ReplyUi,
-    SettingsMenu, SidebarTab, StoryboardCellUi, ToastUi, UiModel, UndoToastUi, DM_MENU_BLOCK,
-    DM_MENU_COPY, DM_MENU_LABELS, DM_MENU_LIKE, DM_MENU_REPORT, DM_REPORT_LABELS, HEAT_BUCKETS,
-    PERFORMANCE_CONTENT_H, SETTINGS_ROWS, TB_COMMENTS, TB_DANMAKU, TB_INFO, TB_MUTE, TB_PERF,
-    TB_PRECISION, TB_SERIES, TB_SETTINGS, TB_SPEED, DEFAULT_QUALITY_HEIGHTS, quality_height_label,
+    cue_card_layout, dm_menu_rect, dm_menu_row, dm_report_rect, dm_report_row, settings_menu_height,
+    AudioRowUi, ChoiceRowUi, CommentUi, CueLayout, CueUi, DanmakuMenuUi, ImageData, InfoUi,
+    Overlay, PageUi, QualityRowUi, Rect, ReplyUi, SettingsMenu, SidebarTab, StoryboardCellUi,
+    ToastUi, UiModel, UndoToastUi, DM_MENU_BLOCK, DM_MENU_COPY, DM_MENU_LABELS, DM_MENU_LIKE,
+    DM_MENU_REPORT, DM_REPORT_LABELS, HEAT_BUCKETS, PERFORMANCE_CONTENT_H, SETTINGS_ROWS,
+    TB_COMMENTS, TB_DANMAKU, TB_INFO, TB_MUTE, TB_PERF, TB_PRECISION, TB_SERIES, TB_SETTINGS,
+    TB_SPEED, DEFAULT_QUALITY_HEIGHTS, quality_height_label,
 };
 use crate::source::{MediaSource, TrackRequest};
 use crate::state::{PlayerState, SaveDebouncer, SAVE_DEBOUNCE};
@@ -177,10 +177,14 @@ pub enum Command {
     /// Hovered seek time (ms) for the native storyboard thumbnail; `None`
     /// clears the preview.
     Preview(Option<u64>),
-    /// Show a companion cue in the video window. `skip_ms` turns the toast
-    /// into a click-to-skip prompt.
+    /// Show a companion cue in the video window. A `skip_ms` target turns it
+    /// into a two-button 跳过 offer; no target is a note card.
     Cue {
+        cue_id: String,
+        kind: String,
         text: String,
+        at_ms: u64,
+        end_ms: u64,
         skip_ms: Option<u64>,
     },
     /// Show a locally sent danmaku immediately.
@@ -419,6 +423,19 @@ fn spawn_audio_session(open: AudioOpen) -> AudioEngine {
     );
     audio.send(AudioCommand::Pause);
     audio
+}
+
+/// One queued Agent cue. The card is fully native so it survives chrome
+/// auto-hide and stays readable over any video frame.
+struct CueCard {
+    cue_id: String,
+    kind: String,
+    text: String,
+    at_ms: u64,
+    /// End of the suggested skip range; `None` for a note card.
+    skip_ms: Option<u64>,
+    born: Instant,
+    ttl: Duration,
 }
 
 struct Engine {
@@ -805,8 +822,10 @@ struct Engine {
     favorited: bool,
     toast: Option<ToastUi>,
     toast_until: Option<Instant>,
-    /// A cue toast can be clicked to seek to this point.
-    toast_action: Option<u64>,
+    /// Active companion cue card over the picture, plus cues that arrived
+    /// while it was still showing. Skip offers preempt note cards.
+    cue: Option<CueCard>,
+    cue_queue: VecDeque<CueCard>,
     queue_len: usize,
     dropped: u64,
     audio_ms: u64,
@@ -1524,7 +1543,8 @@ impl Engine {
             favorited: false,
             toast: None,
             toast_until: None,
-            toast_action: None,
+            cue: None,
+            cue_queue: VecDeque::new(),
             queue_len: 0,
             dropped: 0,
             audio_ms: 0,
@@ -3245,40 +3265,173 @@ impl Engine {
             error,
         });
         self.toast_until = Some(Instant::now() + Duration::from_secs(3));
-        self.toast_action = None;
         self.chrome_shown = true;
         self.last_mouse_activity = Instant::now();
         self.ui_dirty = true;
         log::line(&format!("toast error={} text={text}", u8::from(error)));
     }
 
-    fn show_cue_toast(&mut self, text: &str, skip_ms: Option<u64>) {
-        let text = text.chars().take(80).collect::<String>();
-        self.toast = Some(ToastUi { text, error: false });
-        self.toast_until = Some(Instant::now() + Duration::from_secs(12));
-        self.toast_action = skip_ms.filter(|value| *value > 0);
-        self.chrome_shown = true;
-        self.last_mouse_activity = Instant::now();
+    /// Queue one companion cue. A 跳过 offer preempts a note that is already on
+    /// screen; notes queue behind each other. Identical cue ids are ignored, so
+    /// the renderer can re-send an outstanding card safely.
+    fn show_cue_card(
+        &mut self,
+        cue_id: String,
+        kind: String,
+        text: String,
+        at_ms: u64,
+        _end_ms: u64,
+        skip_ms: Option<u64>,
+    ) {
+        let skip_ms = skip_ms.filter(|value| *value > 0);
+        if let Some(target) = skip_ms {
+            if self.position_now() >= target {
+                log::line(&format!("cue card dropped already_past target_ms={target}"));
+                return;
+            }
+        }
+        let ttl = if skip_ms.is_some() {
+            Duration::from_secs(60)
+        } else if kind == "ask" || kind == "highlight" {
+            Duration::from_secs(11)
+        } else {
+            Duration::from_secs(9)
+        };
+        let card = CueCard {
+            cue_id,
+            kind,
+            text: text.chars().take(280).collect(),
+            at_ms,
+            skip_ms,
+            born: Instant::now(),
+            ttl,
+        };
+        let duplicate = self
+            .cue
+            .as_ref()
+            .map(|active| !card.cue_id.is_empty() && active.cue_id == card.cue_id)
+            .unwrap_or(false)
+            || self
+                .cue_queue
+                .iter()
+                .any(|queued| !card.cue_id.is_empty() && queued.cue_id == card.cue_id);
+        if duplicate {
+            return;
+        }
+        let incoming_skip = card.skip_ms.is_some();
+        let active_skip = self
+            .cue
+            .as_ref()
+            .map(|active| active.skip_ms.is_some())
+            .unwrap_or(false);
+        let replaced = self.cue.is_some() && incoming_skip && !active_skip;
+        if replaced {
+            // A 跳过 offer is time-sensitive. Keep the interrupted note behind
+            // it if the note is still fresh; `advance_cue` drops stale cards.
+            if let Some(previous) = self.cue.take() {
+                let fresh = self.position_now() <= previous.at_ms.saturating_add(25_000);
+                if fresh {
+                    if self.cue_queue.len() >= 3 {
+                        self.cue_queue.pop_front();
+                    }
+                    self.cue_queue.push_front(previous);
+                }
+            }
+            self.cue = Some(card);
+        } else if self.cue.is_none() {
+            self.cue = Some(card);
+        } else {
+            if self.cue_queue.len() >= 3 {
+                self.cue_queue.pop_front();
+            }
+            self.cue_queue.push_back(card);
+        }
         self.ui_dirty = true;
-        log::line(&format!("cue toast skip={skip_ms:?}"));
+        log::line(&format!(
+            "cue card kind={} skip={:?} queued={} replaced={}",
+            self.cue
+                .as_ref()
+                .map(|card| card.kind.as_str())
+                .unwrap_or("?"),
+            self.cue.as_ref().and_then(|card| card.skip_ms),
+            self.cue_queue.len(),
+            u8::from(replaced)
+        ));
     }
 
-    fn toast_rect(&self, layout: &Layout) -> Option<Rect> {
-        let toast = self.toast.as_ref()?;
-        let s = layout.scale;
-        let width =
-            (toast.text.chars().count() as f32 * 13.0 + 32.0).clamp(180.0, 520.0) * s;
-        let bottom = if self.chrome_shown {
-            layout.panel.top - 18.0 * s
-        } else {
-            layout.height - 24.0 * s
+    fn advance_cue(&mut self) {
+        loop {
+            let Some(mut card) = self.cue_queue.pop_front() else {
+                self.cue = None;
+                break;
+            };
+            let now = self.position_now();
+            let stale = match card.skip_ms {
+                Some(target) => now >= target,
+                None => now > card.at_ms.saturating_add(25_000),
+            };
+            if stale {
+                continue;
+            }
+            card.born = Instant::now();
+            self.cue = Some(card);
+            break;
+        }
+        self.ui_dirty = true;
+    }
+
+    /// Dismiss the visible card and immediately show the next queued one.
+    fn dismiss_cue(&mut self, seek_ms: Option<u64>) {
+        if let Some(target) = seek_ms {
+            log::line(&format!("cue card skip target_ms={target}"));
+            self.seek(target);
+        }
+        self.advance_cue();
+    }
+
+    fn poll_cue_cards(&mut self) {
+        let Some(card) = &self.cue else {
+            return;
         };
-        Some(Rect {
-            left: (layout.width - width) * 0.5,
-            top: bottom - 32.0 * s,
-            right: (layout.width + width) * 0.5,
-            bottom,
+        let expired = if let Some(target) = card.skip_ms {
+            // An offer stays while its range is still ahead; the hard 60 s cap
+            // covers a paused player that never reaches the target.
+            self.position_ms >= target || card.born.elapsed() >= card.ttl
+        } else {
+            card.born.elapsed() >= card.ttl
+        };
+        if expired {
+            self.advance_cue();
+        }
+    }
+
+    fn cue_ui(&self) -> Option<CueUi> {
+        let card = self.cue.as_ref()?;
+        let enter = (card.born.elapsed().as_secs_f32() / 0.22).clamp(0.0, 1.0);
+        let enter = 1.0 - (1.0 - enter).powi(3);
+        let progress = if let Some(skip) = card.skip_ms {
+            let span = skip.saturating_sub(card.at_ms).max(1);
+            (skip.saturating_sub(self.position_ms) as f32 / span as f32).clamp(0.0, 1.0)
+        } else {
+            (1.0 - card.born.elapsed().as_secs_f32() / card.ttl.as_secs_f32().max(0.1))
+                .clamp(0.0, 1.0)
+        };
+        Some(CueUi {
+            kind: card.kind.clone(),
+            text: card.text.clone(),
+            at_ms: card.at_ms,
+            skip_ms: card.skip_ms,
+            enter,
+            progress,
+            queued: self.cue_queue.len(),
         })
+    }
+
+    fn cue_layout(&self) -> Option<CueLayout> {
+        Some(cue_card_layout(
+            &self.overlay.layout,
+            &self.cue_ui()?,
+        ))
     }
 
     // ------------------------------------------------------- player state I/O
@@ -5204,6 +5357,7 @@ impl Engine {
             }
 
             self.position_ms = self.position_now();
+            self.poll_cue_cards();
             self.poll_ab_prefetch();
             self.enforce_ab_loop();
             self.animate_sidebar_scroll();
@@ -5254,7 +5408,6 @@ impl Engine {
             {
                 self.toast = None;
                 self.toast_until = None;
-                self.toast_action = None;
                 self.ui_dirty = true;
             }
             // The overlay runs on an adaptive grid: 60–120 Hz only while the
@@ -6645,7 +6798,14 @@ impl Engine {
             Command::SetAudioOnly(on) => self.set_audio_only(on),
             Command::ToggleAudioOnly => self.toggle_audio_only(),
             Command::Screenshot => self.screenshot(),
-            Command::Cue { text, skip_ms } => self.show_cue_toast(&text, skip_ms),
+            Command::Cue {
+                cue_id,
+                kind,
+                text,
+                at_ms,
+                end_ms,
+                skip_ms,
+            } => self.show_cue_card(cue_id, kind, text, at_ms, end_ms, skip_ms),
             Command::CycleSpeed(direction) => self.cycle_speed(direction),
             Command::SetRect {
                 x,
@@ -7140,18 +7300,31 @@ impl Engine {
         {
             self.window_drag_arm = Some((x, y));
         }
-        if self.toast_action.is_some() {
-            if let Some(rect) = self.toast_rect(&layout) {
-                if rect.contains(px, py) {
-                    if let Some(target) = self.toast_action.take() {
-                        self.toast = None;
-                        self.toast_until = None;
-                        self.ui_dirty = true;
-                        log::line(&format!("cue toast seek target={target}"));
-                        self.seek(target);
-                    }
+        let cue_hit = self
+            .cue_ui()
+            .map(|cue| (cue_card_layout(&layout, &cue), cue.skip_ms));
+        if let Some((geom, skip)) = cue_hit {
+            if geom.close.contains(px, py) {
+                self.dismiss_cue(None);
+                return;
+            }
+            if let Some(target) = skip {
+                if geom.skip.contains(px, py) {
+                    self.dismiss_cue(Some(target));
                     return;
                 }
+                if geom.keep.contains(px, py) {
+                    self.dismiss_cue(None);
+                    return;
+                }
+                if geom.card.contains(px, py) {
+                    // A skip offer needs an explicit choice; a click on the
+                    // paper must not jump the video by accident.
+                    return;
+                }
+            } else if geom.card.contains(px, py) {
+                self.dismiss_cue(None);
+                return;
             }
         }
         if self.precision_open {
@@ -8108,6 +8281,10 @@ impl Engine {
         // drop the old next-item reservation before the new source pins itself.
         self.record_watch_progress();
         self.reset_queue_prefetch();
+        // Cues belong to the old video's timeline.
+        self.cue = None;
+        self.cue_queue.clear();
+        self.ui_dirty = true;
         if self.source_pending {
             // A newer click arrived while the previous source is resolving;
             // run it as soon as that answer lands (last click wins).
@@ -9823,6 +10000,11 @@ impl Engine {
             || self.danmaku_popup
             || self.dm_menu.is_some()
             || self.toast.is_some()
+            || self
+                .cue
+                .as_ref()
+                .map(|card| card.born.elapsed() < Duration::from_millis(260))
+                .unwrap_or(false)
             || self.volume_wheel_until.is_some()
             || self.drag_preview.is_some()
             || self.hover_preview.is_some()
@@ -9993,6 +10175,7 @@ impl Engine {
             favorited: self.favorited,
             action_pulse,
             toast: self.toast.clone(),
+            cue: self.cue_ui(),
             quality_label: self.source.qn_label.clone(),
             player_quality_height: self.quality_height_pref,
             audio_label: self.source.audio_label.clone(),
