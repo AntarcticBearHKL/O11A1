@@ -246,7 +246,7 @@
   letter-spacing: 0.08em;
 }
 .agent-active-findings-head button {
-  margin-left: auto;
+  margin-left: 0;
   border: 0;
   background: transparent;
   color: var(--text-faint);
@@ -255,6 +255,14 @@
   cursor: pointer;
 }
 .agent-active-findings-head button:hover { color: var(--text); }
+.agent-active-findings-head button:disabled { opacity: 0.35; cursor: default; }
+.agent-active-findings-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-left: auto;
+}
+.agent-active-clear.confirm { color: var(--danger); }
 .agent-finding {
   display: flex;
   gap: 14px;

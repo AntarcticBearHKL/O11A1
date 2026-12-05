@@ -181,6 +181,8 @@ function ActivePane({
   onStart,
   onStop,
   onRefresh,
+  onClear,
+  clearing,
   onOpen,
   onAsk,
   onFeedback,
@@ -191,10 +193,13 @@ function ActivePane({
   onStart: () => void;
   onStop: () => void;
   onRefresh: () => void;
+  onClear: () => void;
+  clearing: boolean;
   onOpen: (bvid: string) => void;
   onAsk: (finding: any) => void;
   onFeedback: (id: number, status: 'saved' | 'ignored') => void;
 }) {
+  const [confirmClear, setConfirmClear] = useState(false);
   const running = Boolean(snapshot?.active_running);
   const note = String(snapshot?.active_note || '');
   const current = snapshot?.active_current;
@@ -216,6 +221,15 @@ function ActivePane({
             : -1;
   const stages = ['找候选', '粗筛', '精看', '挖重点', '判断'];
   const visible = findings.filter((finding) => finding?.status !== 'ignored');
+  const clearCache = () => {
+    if (confirmClear) {
+      setConfirmClear(false);
+      onClear();
+      return;
+    }
+    setConfirmClear(true);
+    window.setTimeout(() => setConfirmClear(false), 3000);
+  };
   return (
     <main className="agent-active">
       <section className="agent-active-control">
@@ -255,9 +269,20 @@ function ActivePane({
         <div className="agent-active-findings-head">
           <span>今日发现</span>
           <span>{visible.length}</span>
-          <button type="button" onClick={onRefresh} disabled={busy}>
-            {busy ? '读取中…' : '刷新'}
-          </button>
+          <div className="agent-active-findings-actions">
+            <button
+              type="button"
+              className={`agent-active-clear${confirmClear ? ' confirm' : ''}`}
+              onClick={clearCache}
+              disabled={busy || running || clearing}
+              title={running ? '先停止巡逻，再清空缓存' : '清除已看过的视频、今日发现和本轮过程'}
+            >
+              {clearing ? '清空中…' : confirmClear ? '确认清空' : '清空缓存'}
+            </button>
+            <button type="button" onClick={onRefresh} disabled={busy}>
+              {busy ? '读取中…' : '刷新'}
+            </button>
+          </div>
         </div>
         {visible.length ? (
           visible.map((finding) => (
@@ -552,6 +577,7 @@ function AgentChat() {
   const [watchError, setWatchError] = useState('');
   const [findings, setFindings] = useState<any[]>([]);
   const [findingsBusy, setFindingsBusy] = useState(false);
+  const [clearingCache, setClearingCache] = useState(false);
   const autoSelected = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -799,6 +825,20 @@ function AgentChat() {
       await load(true);
     } catch (reason: any) {
       show(reason?.message || String(reason), true);
+    }
+  };
+
+  const clearActiveCache = async () => {
+    setClearingCache(true);
+    try {
+      await call('fish.agent.active.clear');
+      await load(true);
+      await loadFindings();
+      show('主动缓存已清空');
+    } catch (reason: any) {
+      show(reason?.message || String(reason), true);
+    } finally {
+      setClearingCache(false);
     }
   };
 
@@ -1215,6 +1255,8 @@ function AgentChat() {
               onStart={() => void startActive()}
               onStop={() => void stopActive()}
               onRefresh={() => void loadFindings()}
+              onClear={() => void clearActiveCache()}
+              clearing={clearingCache}
               onOpen={openBvid}
               onAsk={askAboutFinding}
               onFeedback={(id, status) => void feedbackFinding(id, status)}

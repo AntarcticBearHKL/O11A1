@@ -1525,6 +1525,11 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             engine.active_feedback(id, &status).map_err(e)?;
             Ok(json!({ "id": id, "status": status }))
         }
+        "fish.agent.active.clear" => {
+            let engine = fish_engine(app).await?;
+            let removed = engine.active_clear_cache().map_err(e)?;
+            Ok(json!({ "removed": removed, "snapshot": engine.snapshot() }))
+        }
         "fish.agent.taste.get" => {
             let engine = fish_engine(app).await?;
             engine.taste_get().map_err(e)

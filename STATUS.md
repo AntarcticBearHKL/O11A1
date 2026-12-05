@@ -122,6 +122,7 @@
   - 网页搜索：新增 `web_search`，参数 `query` 和 `limit`（1–10，默认 6）。走 Bing 的免费 RSS 搜索接口（`format=rss`，不需要 API Key），返回标题、链接和摘要；Bing 无结果时回退 DuckDuckGo HTML / Lite。搜索使用独立 HTTP 客户端和浏览器 UA，不携带 B 站 Cookie；标题截断 160 字、摘要截断 500 字。系统提示要求站外资料用 `web_search`、引用时给链接，不编造搜索结果。实测 Agent 工具链搜索「Rust reqwest 教程」返回 3 条结果并正常转述。
   - **Agent 双模式**：标题栏「主动 / 对话」切换，选择写入 `o11a1:agent-mode`。主动模式在后台独立线程持续巡逻：首页候选 → 跳过已看过 / 已判断 → 读取视频信息、官方字幕、热门评论和全片弹幕密度 → 模型按信息增量 / 论证链 / 操作价值 / 反常识 / 冲突 / 高价值片段 / 风险 / 个人相关性提炼 3–5 个重点 → 写入发现收件箱。低于 4 分或「不值得」不进入收件箱。巡逻低频持续（最短 60 秒一条），只读，直到用户停止；状态、当前视频、发现 / 跳过数通过 `fish.state` 实时回传。
   - 主动过程：标题栏新增「本轮过程」按钮，按对话转录显示当前视频的完整系统提示词、起始消息和每一步工具：推荐视频（候选列表与耗时）→ 视频信息 → 字幕 → 评论 → 弹幕高能片段 → 模型判断（模型名、输入 / 输出 / 缓存 token、耗时）→ 收件箱写入 → 最终判断回复。顶部固定显示本轮累计输入、输出、缓存、总 token 和人民币费用；控制条也显示「发现 / 跳过 / token / 费用」。`fish.state` 新增 `active_agent`、`active_tokens_in`、`active_tokens_out`、`active_tokens_cached`、`active_cost_cny`；主动运行中页面按 1 秒轮询，过程实时刷新。
+  - 主动缓存清理：「今日发现」标题右侧新增「清空缓存」，两次点击确认（3 秒内再点一次），巡逻运行中按钮禁用并提示先停止。`fish.agent.active.clear` 清空 `active_seen`、`active_findings`、本轮过程、发现 / 跳过计数和本轮 token / 费用；保留真实观看历史、口味记忆和旧 verdicts，因此清空后同一批视频可以重新被巡逻评估。
   - 检查面板：发现收件箱、口味记忆、本轮过程从独立窗口改为 Agent 页内浮层（sheet），不再创建 `agent.html` 窗口，也不写 `agent-*-window.json`；浮层铺在 Agent 列上方，点背景或右上角 × 关闭。收件箱「让 Agent 深挖」切到对话并预填问题，用户仍可修改后发送。
   - 独立 Agent 合并：删除 `agent.html`、`src/agent/main.tsx`、`--agent` 启动参数、`O11A1 Agent.lnk`、独立工具 / 检查窗口及其 preload IPC；Agent 作为主程序「Agent」页（`#/fish`）直接渲染原独立窗口的单列对话 UI，保留 主动 / 对话 / 一起看、对话记录、用量、工具图标、空会话和输入框。旧 Fish 页的标题、Agent / 试验台 / 设置 tabs、旧 `AgentPanel` 和试验台组件全部删除；API Key / 模型设置移入「工具与设置」浮层。主壳顶部栏、底部 dock 保留，Agent 页内部滚动，输入框停在 dock 上方。
   - 被动模式：对话页保留只读 `favorites_audit` 审计，并新增写工具：`favorites_manage` 新建 / 改名 / 删除空夹，`favorite` 单视频添加 / 移除 / 覆盖，`favorites_assign` 按 bvid → 收藏夹数组的字典批量覆盖（只改字典列出的视频，空数组 = 取消全部收藏，一次最多 30 个）。删除空夹由工具内部调用收藏夹资源列表 API 实际校验：数量为 0 且第一页没有任何视频才执行删除；非空夹直接拒绝；默认收藏夹受保护不可删。B 站删除接口参数是 `media_ids`（复数），旧代码用的 `media_id` 会返回 -400，已修复。
@@ -476,7 +477,7 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
-- 产物：`release/O11A1 Setup 0.9.68.exe`（266,320,937 字节，SHA-256 `bdd241111a26c089097339e02352d5a962a88cc0a43b5932eb03d16c01d5b862`；含 FFmpeg 与 Chill Round Gothic 三个字重）。
+- 产物：`release/O11A1 Setup 0.9.68.exe`（266,322,214 字节，SHA-256 `3fd1bfb5fb161c298d6c4fec8ff3c020c0b44669270bd2565035139c5d2451e9`；含 FFmpeg 与 Chill Round Gothic 三个字重）。
 - `release-0.9.68/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 指向这里，独立 Agent 快捷方式已删除。
 - 0.9.68 实测：窗口化 1000×700 播放器打开信息侧栏后仍为 1000×700，独立的 `O11A1PlayerSidebar` 360×700 窗口贴在视频右侧，主画面和补边不变，底部工具条保持整窗居中；点击侧栏「评论」tab 和右键关闭都通过输入转发生效，拖动缩放时侧栏窗口同步跟随。F11 全屏 1920×1080 时侧栏切回画面内覆盖右侧 360px，工具条仍居中、右上角关闭按钮消失。竖屏源补边为同帧模糊副本，弹幕 band 每 8–20ms 重排、`dm_fps=118.8–123.0`，视频 `pos_ms` 持续推进。精准定位面板在打包应用 1046×588 窗口内实测 760×112，播放时 5 秒标签随刻度连续左移，长/中/短刻度分别为全高、2/3、1/3。0.9.67 的 UP 页首屏骨架与独立 Agent 验收继续保留。
 - 0.9.68 一起看开局礼包实测：`watch_bootstrap` 44.4s 返回视频信息、字幕、160 条弹幕与 30 帧拼图，首个回复直接 `cue_plan` 8 条打点，随后自动继续 `watch_clip`。媒体 CDN 的 567 通过给 `open_media_stream` 补会话 Cookie、强制 HTTP/1.1、按播放器缓存镜像选择修复；字幕 / 弹幕 / 画面任一渠道失败时礼包仍返回其余材料，并把错误写进 `errors`，不再整包失败。

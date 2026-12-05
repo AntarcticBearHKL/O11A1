@@ -3149,6 +3149,34 @@ impl FishEngine {
         }
     }
 
+    /// Clear the patrol's own cache: videos it already evaluated, today's
+    /// findings, the run trace and the run token counters. Real watch history,
+    /// taste memory and verdicts are deliberately kept — this only makes the
+    /// patrol willing to look at the same videos again.
+    pub fn active_clear_cache(&self) -> Result<usize> {
+        if self.active_running.load(Ordering::SeqCst) {
+            bail!("请先停止巡逻，再清空缓存");
+        }
+        let removed = {
+            let db = self.lock_db()?;
+            let findings = db.execute("DELETE FROM active_findings", [])?;
+            db.execute("DELETE FROM active_seen", [])?;
+            findings
+        };
+        self.active_found.store(0, Ordering::SeqCst);
+        self.active_skipped.store(0, Ordering::SeqCst);
+        self.set_active_current(None);
+        if let Ok(mut usage) = self.active_usage.lock() {
+            *usage = ActiveUsage::default();
+        }
+        if let Ok(mut trace) = self.active_trace.lock() {
+            *trace = None;
+        }
+        self.active_set_note("缓存已清空，可以重新开始巡逻");
+        self.publish();
+        Ok(removed)
+    }
+
     /// Newest active findings first.
     pub fn active_findings(&self, limit: usize) -> Result<Vec<ActiveFinding>> {
         let db = self.lock_db()?;
@@ -10598,6 +10626,30 @@ mod tests {
         assert_eq!(snapshot.active_tokens_out, 300);
         assert_eq!(snapshot.active_tokens_cached, 400);
         assert!((snapshot.active_cost_cny - 0.0021).abs() < 1e-9);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn active_clear_cache_drops_seen_and_findings() {
+        let path = temp_db("active-clear");
+        let engine = FishEngine::open_at(&path).expect("open");
+        engine.mark_active_seen("BV1CLEAR");
+        engine
+            .save_active_finding(&ActiveFinding {
+                bvid: "BV1CLEAR".to_string(),
+                title: "待清空".to_string(),
+                score: 7.0,
+                verdict: "可以看".to_string(),
+                created_at: now(),
+                status: "new".to_string(),
+                ..ActiveFinding::default()
+            })
+            .expect("save finding");
+        assert!(engine.active_seen("BV1CLEAR"));
+        assert_eq!(engine.active_findings(10).expect("findings").len(), 1);
+        assert_eq!(engine.active_clear_cache().expect("clear"), 1);
+        assert!(!engine.active_seen("BV1CLEAR"));
+        assert!(engine.active_findings(10).expect("findings").is_empty());
         cleanup(&path);
     }
 
