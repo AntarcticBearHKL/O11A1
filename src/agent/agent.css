@@ -1116,6 +1116,42 @@
 .agent-watch-page .agent-watch-row { padding: 9px 0; }
 .agent-watch-page .agent-watch-row p { font-size: 10.5px; }
 .agent-watch-page .agent-watch-hint { padding: 12px 2px; }
+.agent-watch-history { margin-top: 18px; }
+.agent-watch-history-row {
+  display: grid;
+  grid-template-columns: 38px auto minmax(0, 1fr) auto;
+  gap: 5px;
+  align-items: baseline;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.agent-watch-history-row.past { opacity: 0.62; }
+.agent-watch-history-row time {
+  color: var(--text-faint);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 8.5px;
+  font-variant-numeric: tabular-nums;
+}
+.agent-watch-history-row p {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 10px;
+  line-height: 1.5;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.agent-watch-history-row em {
+  color: var(--text-faint);
+  font-size: 8.5px;
+  font-style: normal;
+  white-space: nowrap;
+}
+.agent-watch-history-row.accepted em { color: var(--success); }
+.agent-watch-history-row.dismissed em,
+.agent-watch-history-row.expired em { color: var(--text-faint); }
+.agent-watch-history-row.fired em { color: var(--accent); }
 .agent-watch-trace {
   flex: none;
   margin-top: 20px;

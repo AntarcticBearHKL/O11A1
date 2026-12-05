@@ -2283,6 +2283,10 @@ async fn player_command(app: &Arc<App>, params: Value) -> Rpc<Value> {
         "audio_only" => player.set_audio_only(value.as_bool().unwrap_or(false)),
         "brightness" => player.set_brightness(value.as_f64().unwrap_or(1.0) as f32),
         "screenshot" => player.screenshot(),
+        "cue" => {
+            let text = params.get("text").and_then(Value::as_str).unwrap_or("");
+            player.cue_toast(text, value.as_u64().filter(|value| *value > 0));
+        }
         "mini" => player.toggle_mini(),
         "speed_up" => player.speed_up(),
         "speed_down" => player.speed_down(),

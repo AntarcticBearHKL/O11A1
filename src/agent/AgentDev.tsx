@@ -1034,9 +1034,9 @@ function AgentChat() {
         text:
           `一起看开始：player_id=${playerId}，bvid=${bvid}《${title}》，总时长 ${watchClock(durationS)}，` +
           `当前播放头 ${watchClock(currentS)}。` +
-          `不要预看全片；从当前播放头之后开始滚动预看，优先用 5 秒间隔，每个窗口 150 秒（30 帧）。` +
-          '每看完一个窗口必须立即调用 cue_plan，把该窗口的 comment / ask / skip_offer / highlight append 到同一个 player_id，' +
-          '再继续下一个窗口；不要等全部看完才一次性输出。先处理接下来的 2–3 个窗口，后续由「继续预看」接力。' +
+          `第一步只调用 watch_bootstrap：start_s=${currentS}，interval_s=5。它会一次返回视频信息、当前窗口字幕、弹幕和 30 帧拼图。` +
+          '拿到礼包后立刻用 cue_plan 把这一窗口的 comment / ask / skip_offer / highlight append 到同一个 player_id，不要先调用 player_now / open_video / subtitles / danmaku / watch_clip。' +
+          '然后继续下一个 150 秒窗口，每看完一个窗口立即 cue_plan，不要等全部看完才输出；先处理接下来的 2–3 个窗口，后续由「继续预看」接力。' +
           '不要直接控制播放器，skip_offer 只提案。',
       });
       await load(true);

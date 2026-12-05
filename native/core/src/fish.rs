@@ -5341,6 +5341,7 @@ impl FishEngine {
             "dm_thread" => self.tool_dm_thread(session, &args),
             "dm_send" => self.tool_dm_send(session, &args),
             "player_now" => self.tool_player_now(),
+            "watch_bootstrap" => self.tool_watch_bootstrap(config, session, state, &args),
             "cue_plan" => self.tool_cue_plan(&args),
             "cue_clear" => self.tool_cue_clear(&args),
             "my_followings" => self.tool_my_followings(session, &args),
@@ -7535,6 +7536,90 @@ impl FishEngine {
                 mmss(binding.position_ms / 1000)
             ),
         ))
+    }
+
+    /// One first-turn bundle: video info, the first window's subtitles and
+    /// danmaku, and the 30-frame sheet. It removes the slow opening sequence of
+    /// player_now -> open_video -> subtitles -> danmaku -> watch_clip.
+    fn tool_watch_bootstrap(
+        &self,
+        config: &EngineConfig,
+        session: &Arc<Session>,
+        state: &mut AgentRunState,
+        args: &serde_json::Value,
+    ) -> Result<AgentToolOutcome> {
+        let binding = self
+            .watch_binding()
+            .ok_or_else(|| anyhow!("请先在 Agent 的一起看面板连接播放窗口"))?;
+        let start_s = args
+            .get("start_s")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(binding.position_ms / 1000);
+        let interval_s = args
+            .get("interval_s")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(5);
+        if ![1, 5, 10, 20, 30, 60].contains(&interval_s) {
+            bail!("interval_s 只能是 1 / 5 / 10 / 20 / 30 / 60 秒");
+        }
+        let focus = args
+            .get("focus")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+
+        let open = self.tool_open_video(
+            session,
+            state,
+            &serde_json::json!({ "bvid": binding.bvid }),
+        )?;
+        let window_s = interval_s.saturating_mul(30);
+        let subtitles = self.tool_subtitles(
+            session,
+            state,
+            &serde_json::json!({ "start_s": start_s, "window_s": window_s }),
+        )?;
+        let danmaku = self.tool_danmaku(
+            session,
+            state,
+            &serde_json::json!({ "start_s": start_s, "window_s": window_s, "limit": 160 }),
+        )?;
+        let clip_outcome = self.tool_watch_clip(
+            config,
+            session,
+            state,
+            &serde_json::json!({
+                "start_s": start_s,
+                "interval_s": interval_s,
+                "focus": if focus.is_empty() { "一起看开局窗口" } else { focus },
+            }),
+        )?;
+
+        let output = serde_json::json!({
+            "player_id": binding.player_id,
+            "bvid": binding.bvid,
+            "title": binding.title,
+            "position_s": start_s,
+            "window_s": window_s,
+            "video": open.content.trim().parse::<serde_json::Value>().ok(),
+            "subtitles": subtitles.content.trim().parse::<serde_json::Value>().ok(),
+            "danmaku": danmaku.content.trim().parse::<serde_json::Value>().ok(),
+            "window": clip_outcome.content.trim().parse::<serde_json::Value>().ok(),
+            "note": "这是开局礼包。直接根据这份信息 cue_plan；后续窗口再用 watch_clip，不要重复读取开场。",
+        });
+        let text = pretty_json(&output);
+        let clip_bytes = clip_outcome.bytes;
+        Ok(AgentToolOutcome {
+            content: text.clone(),
+            output: text,
+            summary: format!("开局礼包 · {} · 30 帧", clip(&binding.title, 40)),
+            images: clip_outcome.images,
+            bytes: open
+                .bytes
+                .saturating_add(subtitles.bytes)
+                .saturating_add(danmaku.bytes)
+                .saturating_add(clip_bytes),
+            rate: None,
+        })
     }
 
     fn tool_cue_plan(&self, args: &serde_json::Value) -> Result<AgentToolOutcome> {

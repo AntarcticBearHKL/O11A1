@@ -38,7 +38,7 @@ use crate::interp::{self, InterpMode};
 use crate::log;
 use crate::overlay::{
     dm_menu_rect, dm_menu_row, dm_report_rect, dm_report_row, settings_menu_height, AudioRowUi,
-    ChoiceRowUi, CommentUi, DanmakuMenuUi, ImageData, InfoUi, Overlay, PageUi, QualityRowUi, Rect,
+    ChoiceRowUi, CommentUi, DanmakuMenuUi, ImageData, InfoUi, Layout, Overlay, PageUi, QualityRowUi, Rect,
     ReplyUi,
     SettingsMenu, SidebarTab, StoryboardCellUi, ToastUi, UiModel, UndoToastUi, DM_MENU_BLOCK,
     DM_MENU_COPY, DM_MENU_LABELS, DM_MENU_LIKE, DM_MENU_REPORT, DM_REPORT_LABELS, HEAT_BUCKETS,
@@ -177,6 +177,12 @@ pub enum Command {
     /// Hovered seek time (ms) for the native storyboard thumbnail; `None`
     /// clears the preview.
     Preview(Option<u64>),
+    /// Show a companion cue in the video window. `skip_ms` turns the toast
+    /// into a click-to-skip prompt.
+    Cue {
+        text: String,
+        skip_ms: Option<u64>,
+    },
     /// Show a locally sent danmaku immediately.
     SendDanmaku {
         text: String,
@@ -799,6 +805,8 @@ struct Engine {
     favorited: bool,
     toast: Option<ToastUi>,
     toast_until: Option<Instant>,
+    /// A cue toast can be clicked to seek to this point.
+    toast_action: Option<u64>,
     queue_len: usize,
     dropped: u64,
     audio_ms: u64,
@@ -1516,6 +1524,7 @@ impl Engine {
             favorited: false,
             toast: None,
             toast_until: None,
+            toast_action: None,
             queue_len: 0,
             dropped: 0,
             audio_ms: 0,
@@ -3236,10 +3245,40 @@ impl Engine {
             error,
         });
         self.toast_until = Some(Instant::now() + Duration::from_secs(3));
+        self.toast_action = None;
         self.chrome_shown = true;
         self.last_mouse_activity = Instant::now();
         self.ui_dirty = true;
         log::line(&format!("toast error={} text={text}", u8::from(error)));
+    }
+
+    fn show_cue_toast(&mut self, text: &str, skip_ms: Option<u64>) {
+        let text = text.chars().take(80).collect::<String>();
+        self.toast = Some(ToastUi { text, error: false });
+        self.toast_until = Some(Instant::now() + Duration::from_secs(12));
+        self.toast_action = skip_ms.filter(|value| *value > 0);
+        self.chrome_shown = true;
+        self.last_mouse_activity = Instant::now();
+        self.ui_dirty = true;
+        log::line(&format!("cue toast skip={skip_ms:?}"));
+    }
+
+    fn toast_rect(&self, layout: &Layout) -> Option<Rect> {
+        let toast = self.toast.as_ref()?;
+        let s = layout.scale;
+        let width =
+            (toast.text.chars().count() as f32 * 13.0 + 32.0).clamp(180.0, 520.0) * s;
+        let bottom = if self.chrome_shown {
+            layout.panel.top - 18.0 * s
+        } else {
+            layout.height - 24.0 * s
+        };
+        Some(Rect {
+            left: (layout.width - width) * 0.5,
+            top: bottom - 32.0 * s,
+            right: (layout.width + width) * 0.5,
+            bottom,
+        })
     }
 
     // ------------------------------------------------------- player state I/O
@@ -5215,6 +5254,7 @@ impl Engine {
             {
                 self.toast = None;
                 self.toast_until = None;
+                self.toast_action = None;
                 self.ui_dirty = true;
             }
             // The overlay runs on an adaptive grid: 60–120 Hz only while the
@@ -6605,6 +6645,7 @@ impl Engine {
             Command::SetAudioOnly(on) => self.set_audio_only(on),
             Command::ToggleAudioOnly => self.toggle_audio_only(),
             Command::Screenshot => self.screenshot(),
+            Command::Cue { text, skip_ms } => self.show_cue_toast(&text, skip_ms),
             Command::CycleSpeed(direction) => self.cycle_speed(direction),
             Command::SetRect {
                 x,
@@ -7098,6 +7139,20 @@ impl Engine {
             && !(self.chrome_shown && layout.top_close.contains(px, py))
         {
             self.window_drag_arm = Some((x, y));
+        }
+        if self.toast_action.is_some() {
+            if let Some(rect) = self.toast_rect(&layout) {
+                if rect.contains(px, py) {
+                    if let Some(target) = self.toast_action.take() {
+                        self.toast = None;
+                        self.toast_until = None;
+                        self.ui_dirty = true;
+                        log::line(&format!("cue toast seek target={target}"));
+                        self.seek(target);
+                    }
+                    return;
+                }
+            }
         }
         if self.precision_open {
             if self.handle_precision_click(px, py) {

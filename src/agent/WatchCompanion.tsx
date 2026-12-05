@@ -50,6 +50,14 @@ function cueLabel(kind: string): string {
   return '提醒';
 }
 
+function cueStatus(status: string): string {
+  if (status === 'fired') return '已提示';
+  if (status === 'accepted') return '已执行';
+  if (status === 'dismissed') return '已忽略';
+  if (status === 'expired') return '已过期';
+  return '待触发';
+}
+
 const KIND_TONE: Record<string, string> = {
   skip_offer: 'skip',
   ask: 'ask',
@@ -88,8 +96,7 @@ export function WatchCompanion({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const lastExtend = useRef(0);
-  const bindingRef = useRef<WatchBinding | null>(null);
-  bindingRef.current = binding;
+  const sentCues = useRef<Set<string>>(new Set());
 
   const loadWatch = useCallback(async () => {
     try {
@@ -185,6 +192,29 @@ export function WatchCompanion({
       .slice(0, 5),
     [playerCues, positionMs],
   );
+
+  // Mirror due cues into the native player window. Skip offers become a
+  // click-to-seek toast; normal comments just pop in the video and fade.
+  useEffect(() => {
+    if (!binding) return;
+    for (const cue of actionable) {
+      if (sentCues.current.has(cue.id)) continue;
+      sentCues.current.add(cue.id);
+      const label = cueLabel(cue.kind);
+      const text = `${mmss(cue.at_s)} · ${label} · ${cue.text}${cue.kind === 'skip_offer' ? ' · 点击跳过' : ''}`;
+      void call('player.command', {
+        playerId: binding.player_id,
+        cmd: 'cue',
+        value: cue.kind === 'skip_offer' ? Math.round(cue.end_s * 1000) : 0,
+        text,
+      }).catch(() => {});
+      void call('fish.agent.watch.ack', {
+        playerId: binding.player_id,
+        cueId: cue.id,
+        status: 'fired',
+      }).catch(() => {});
+    }
+  }, [actionable, binding?.player_id]);
 
   // Proactive loop: once the current plan is used up, ask the Agent to extend
   // it from the live playhead. The Agent decides whether there is anything
@@ -387,6 +417,26 @@ export function WatchCompanion({
               <div className="agent-watch-hint">
                 暂无待触发的打点。Agent 预看后会自动排进来；播放超过当前计划时，它会继续往后补。
               </div>
+            )}
+          </div>
+
+          <div className="agent-watch-history">
+            <div className="agent-watch-section-head">
+              <span>打点记录</span>
+              <span>{playerCues.length} 条</span>
+            </div>
+            {playerCues.length ? [...playerCues].sort((a, b) => a.at_s - b.at_s).map((cue) => (
+              <div
+                className={`agent-watch-history-row${cue.at_s * 1000 < positionMs ? ' past' : ''}${cue.status !== 'pending' ? ` ${cue.status}` : ''}`}
+                key={cue.id}
+              >
+                <time>{mmss(cue.at_s)}</time>
+                <span className={`agent-watch-tag ${KIND_TONE[cue.kind] || 'comment'}`}>{cueLabel(cue.kind)}</span>
+                <p>{cue.text}</p>
+                <em>{cueStatus(cue.status)}</em>
+              </div>
+            )) : (
+              <div className="agent-watch-hint">还没有打点记录。Agent 预看后会边看边从这里追加。</div>
             )}
           </div>
 

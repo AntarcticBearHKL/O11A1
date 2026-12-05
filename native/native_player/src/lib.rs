@@ -370,6 +370,13 @@ impl Player {
         self.send(Command::Preview(time_ms));
     }
 
+    pub fn cue_toast(&self, text: &str, skip_ms: Option<u64>) {
+        self.send(Command::Cue {
+            text: text.to_string(),
+            skip_ms,
+        });
+    }
+
     /// Put a freshly sent comment on screen immediately.
     pub fn send_danmaku(&self, text: &str, mode: u32) {
         self.send(Command::SendDanmaku {
