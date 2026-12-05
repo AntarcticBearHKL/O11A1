@@ -28,6 +28,11 @@
   --line-strong: rgba(31, 28, 23, 0.16);
   --danger: #d54848;
   --success: #2c8b62;
+  /* Play-count ladder from the mobile Bilibili card. */
+  --play-10k: #2f8a5a;
+  --play-100k: #2f7cf6;
+  --play-1m: #c77700;
+  --play-10m: #d3453d;
   --rail: #17181d;
   --rail-2: #1d1e24;
   --rail-ink: #f4f1e9;
@@ -74,6 +79,10 @@
   --line-strong: rgba(255, 255, 255, 0.15);
   --danger: #ff7f78;
   --success: #6ad3a2;
+  --play-10k: #6ad3a2;
+  --play-100k: #7fb6ff;
+  --play-1m: #ffb35c;
+  --play-10m: #ff8578;
   --rail: #090a0c;
   --rail-2: #111217;
   --rail-ink: #f2efe7;
@@ -1385,30 +1394,49 @@ input[type='number'] { font-variant-numeric: tabular-nums; }
   /* Flat grid: row and column breathing room are the same. */
   gap: 24px;
 }
+/* One Bilibili-style card everywhere: a rounded surface with the cover on
+   top, then title + play/time. The home feed used to be the only place with
+   this shell; search, favourites, history and UP pages now share it too. */
 .video-card {
   position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
   cursor: default;
-  overflow: visible;
-  border-radius: 0;
-  background: transparent;
-  border: 0;
+  overflow: hidden;
+  border-radius: 24px;
+  background: color-mix(in srgb, var(--card-solid) 90%, transparent);
+  border: 1px solid color-mix(in srgb, var(--line) 58%, transparent);
   box-shadow: none;
   animation: rd-card 0.5s var(--ease) both;
-  transition: transform 0.26s var(--ease);
+  transition:
+    translate 0.26s var(--ease),
+    background 0.22s var(--ease);
 }
 .video-card:nth-child(n+15) { animation: none; }
-.video-card:hover { transform: translateY(-4px); box-shadow: none; }
-.video-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 14px; }
+.video-card:hover {
+  transform: none;
+  translate: 0 -3px;
+  background: color-mix(in srgb, var(--card-solid) 94%, transparent);
+  box-shadow: none;
+}
+.video-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 26px; }
+[data-theme='dark'] .video-card {
+  background: color-mix(in srgb, var(--card-solid) 90%, transparent);
+  border-color: color-mix(in srgb, var(--line) 58%, transparent);
+  box-shadow: none;
+}
+[data-theme='dark'] .video-card:hover {
+  background: color-mix(in srgb, var(--card-solid) 95%, transparent);
+}
 .video-card .cover {
   position: relative;
   flex: 0 0 auto;
   aspect-ratio: 16 / 9;
   overflow: hidden;
-  border-radius: 20px;
+  border-radius: 23px 23px 0 0;
   background: var(--surface-2);
+  isolation: isolate;
 }
 .video-card .cover img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform 0.6s var(--ease); }
 .video-card:hover .cover img { transform: scale(1.045); }
@@ -1515,30 +1543,106 @@ input[type='number'] { font-variant-numeric: tabular-nums; }
   letter-spacing: 0.06em;
 }
 .live-badge::before { content: ''; width: 5px; height: 5px; border-radius: 50%; background: #fff; animation: rd-pulse 1.8s ease-in-out infinite; }
-.video-card .body { height: auto; padding: 12px 2px 10px; }
-.video-title {
-  font-size: 13.4px;
+
+/* Author and duration sit on the preview, exactly like the mobile Bilibili
+   grid card: white text with a soft black shadow, no opaque badge behind. */
+.cover-author {
+  position: absolute;
+  left: 10px;
+  bottom: 8px;
+  z-index: 3;
+  max-width: calc(100% - 92px);
+  overflow: hidden;
+  color: #fff;
+  font-size: 12.5px;
   font-weight: 500;
-  line-height: 1.45;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-shadow: 1px 1px 2px rgba(0, 0, 0, 0.88);
+}
+.cover-author.link { cursor: pointer; }
+.cover-author.link:hover,
+.cover-author.link:focus-visible {
+  color: #fff;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  outline: none;
+}
+.cover-duration {
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+  z-index: 3;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 1px 1px 2px rgba(0, 0, 0, 0.88);
+}
+.video-card .body {
+  height: auto;
+  min-height: 78px;
+  padding: 10px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+}
+.video-card .video-title { flex: 0 0 auto; }
+.video-title {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.35;
   letter-spacing: -0.01em;
-  color: var(--text);
+  color: color-mix(in srgb, var(--text) 74%, transparent);
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  white-space: normal;
+  overflow-wrap: break-word;
 }
 .video-meta {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  min-height: 24px;
-  margin-top: 7px;
+  gap: 10px;
+  min-height: 18px;
+  margin-top: auto;
+  padding-top: 6px;
   color: var(--text-dim);
-  font-size: 11px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
   overflow: visible;
   white-space: nowrap;
 }
+.video-meta-spacer { flex: 1 1 auto; min-width: 4px; }
+.video-play {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-dim);
+  font-size: 11.5px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+}
+.video-time {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 52%;
+  overflow: hidden;
+  color: var(--text-dim);
+  font-size: 11.5px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+}
+.video-play.play-tier-10k { color: var(--play-10k); }
+.video-play.play-tier-100k { color: var(--play-100k); }
+.video-play.play-tier-1m { color: var(--play-1m); }
+.video-play.play-tier-10m { color: var(--play-10m); }
+.video-play.play-tier-dim { color: var(--text-dim); }
 .video-author {
   flex: 1;
   min-width: 0;
@@ -1691,15 +1795,15 @@ input[type='number'] { font-variant-numeric: tabular-nums; }
 }
 .video-progress {
   position: absolute;
-  left: 10px;
-  right: 10px;
-  bottom: 8px;
+  left: 0;
+  right: 0;
+  bottom: 0;
   height: 3px;
-  border-radius: 3px;
+  border-radius: 0;
   background: rgba(255, 255, 255, 0.28);
   overflow: hidden;
 }
-.video-progress span { display: block; height: 100%; border-radius: 3px; background: var(--accent); }
+.video-progress span { display: block; height: 100%; border-radius: 0; background: #ff2d2d; }
 .card-action { position: absolute; top: 8px; right: 8px; z-index: 3; }
 .card-remove {
   height: 23px;
@@ -2214,7 +2318,12 @@ input[type='number'] { font-variant-numeric: tabular-nums; }
   backdrop-filter: blur(8px);
 }
 .pgc-card .pgc-body { height: auto; padding: 8px 2px 0; }
-.pgc-card .video-title { font-size: 12.5px; min-height: 36px; }
+.pgc-card .video-title {
+  font-size: 12.5px;
+  min-height: 36px;
+  color: var(--text);
+  white-space: normal;
+}
 .pgc-card .video-meta { margin-top: 5px; font-size: 10px; }
 
 /* 每日放送 uses the video-feed card skeleton: landscape cover, the title
@@ -4692,7 +4801,6 @@ input[type='number'] { font-variant-numeric: tabular-nums; }
 
 /* The legacy sheet has a few [data-theme='dark'] .class rules with higher
    specificity than the 2.0 layer. Re-assert the new surfaces here. */
-[data-theme='dark'] .video-card,
 [data-theme='dark'] .pgc-card {
   background: transparent;
   border-color: transparent;
@@ -5296,7 +5404,7 @@ html, body, #root {
   padding: 10px 12px 12px;
 }
 .home-feed .video-card .video-meta {
-  margin-top: 6px;
+  margin-top: auto;
 }
 [data-theme='dark'] .home-feed .video-card {
   background: color-mix(in srgb, var(--card-solid) 90%, transparent);

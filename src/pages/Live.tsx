@@ -157,13 +157,15 @@ export default function Live() {
               <div className="cover">
                 <CoverImage src={item.cover} alt="" />
                 {item.live_status === 1 ? <div className="live-badge">直播中</div> : null}
-                <div className="cover-badge">{formatCount(item.online)} 人气</div>
+                <span className="cover-author">{item.uname}</span>
+                <span className="cover-duration">{formatCount(item.online)} 人气</span>
               </div>
               <div className="body">
                 <div className="video-title">{item.title}</div>
                 <div className="video-meta">
-                  <span className="video-author">{item.uname}</span>
-                  {item.area_name ? <span className="video-trail">{item.area_name}</span> : null}
+                  <span className="video-play">{item.area_name || '直播'}</span>
+                  <span className="video-meta-spacer" aria-hidden="true" />
+                  <span className="video-time">{item.live_status === 1 ? '直播中' : '未开播'}</span>
                 </div>
               </div>
             </div>

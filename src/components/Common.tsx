@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { call, formatCount, formatDuration } from '../api';
+import { call, formatCount, formatDuration, formatPlayCount } from '../api';
 import { CoverImage } from './CoverImage';
 import { useApp } from '../context';
 import { scheduleCardRightClick } from '../rightClickGuard';
@@ -118,6 +118,18 @@ export function freshnessColor(ts: number | undefined | null): string {
   if (age < day * 90) return '#5c84c6';
   if (age < day * 365) return '#8a78b8';
   return '#8a909b';
+}
+
+/// Bilibili's play-count colour ladder. The hues are theme variables so the
+/// same class works on paper and on the dark glass; the thresholds match the
+/// mobile card (`Theme.playCountColor`).
+export function playCountTone(count: number | string | undefined | null): string {
+  const value = Number(count || 0);
+  if (value >= 10_000_000) return 'play-tier-10m';
+  if (value >= 1_000_000) return 'play-tier-1m';
+  if (value >= 100_000) return 'play-tier-100k';
+  if (value >= 10_000) return 'play-tier-10k';
+  return 'play-tier-dim';
 }
 
 /// Exact publish time for the publish-time tooltip: local date plus a 24h
@@ -370,7 +382,9 @@ function VideoCardItem({ item, index, onPlay, onQueue, getProgress, renderAction
   const fresh = item.fresh || freshness(item.pub_ts);
   const trailing = item.trailing || fresh;
   const view = Number(item.view ?? item.play ?? 0);
-  const meta = item.meta || (view > 0 ? `${formatCount(view)} 播放` : '');
+  const playLabel = item.playText
+    || (view > 0 ? `${formatPlayCount(view)}播放` : (item.meta || ''));
+  const playTone = playCountTone(view);
   const seconds = durationSeconds(item.duration);
   const hideTime = item.hideTime === true;
   const badge = hideTime ? '' : (item.badge || (seconds > 0 ? formatDuration(seconds) : ''));
@@ -465,7 +479,30 @@ function VideoCardItem({ item, index, onPlay, onQueue, getProgress, renderAction
             }}
           />
         ) : null}
-        {badge ? <div className="cover-badge">{badge}</div> : null}
+        {author ? (
+          authorMid ? (
+            <span
+              className="cover-author link"
+              role="link"
+              tabIndex={0}
+              title={`进入 ${author} 的主页`}
+              onClick={(event) => {
+                event.stopPropagation();
+                setTip(null);
+                navigate(`user/${authorMid}`);
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter' && event.key !== ' ') return;
+                event.preventDefault();
+                event.stopPropagation();
+                navigate(`user/${authorMid}`);
+              }}
+            >{author}</span>
+          ) : (
+            <span className="cover-author">{author}</span>
+          )
+        ) : null}
+        {badge ? <div className="cover-duration">{badge}</div> : null}
         {progress > 0 ? <div className="video-progress"><span style={{ width: `${Math.min(100, progress * 100)}%` }} /></div> : null}
         {renderAction ? <div className="card-action" onClick={(event) => event.stopPropagation()}>{renderAction(item)}</div> : null}
       </div>
@@ -476,45 +513,17 @@ function VideoCardItem({ item, index, onPlay, onQueue, getProgress, renderAction
           onMouseLeave={hideTip}
         >{item.title}</div>
         <div className="video-meta">
-          {author ? (
-            authorMid ? (
-              <span
-                className="video-author link"
-                role="link"
-                tabIndex={0}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  setTip(null);
-                  navigate(`user/${authorMid}`);
-                }}
-                onKeyDown={(event) => {
-                  if (event.key !== 'Enter' && event.key !== ' ') return;
-                  event.preventDefault();
-                  event.stopPropagation();
-                  navigate(`user/${authorMid}`);
-                }}
-              >{author}</span>
-            ) : (
-              <span className="video-author">{author}</span>
-            )
-          ) : (
-            <span className="video-author">{meta}</span>
-          )}
+          <span className={`video-play ${playTone}`}>{playLabel}</span>
+          <span className="video-meta-spacer" aria-hidden="true" />
           {watch !== null ? (
-            <span className="video-watch" title={`已看 ${watchPercent}%`}>
-              <span className="video-watch-track">
-                <span className="video-watch-fill" style={{ width: `${watchPercent}%` }} />
-              </span>
-              <span className="video-watch-text">{watchPercent}%</span>
-            </span>
-          ) : author && trailing ? (
+            <span className="video-time" title={`已看 ${watchPercent}%`}>已看 {watchPercent}%</span>
+          ) : trailing ? (
             <span
-              className="video-trail"
-              style={{ ['--trail' as any]: item.pub_ts ? freshnessColor(item.pub_ts) : '#8a909b' }}
+              className="video-time"
+              style={{ color: item.pub_ts ? freshnessColor(item.pub_ts) : undefined }}
               onMouseEnter={showTip('trail')}
               onMouseLeave={hideTip}
             >
-              {!item.trailing && fresh ? <i /> : null}
               {trailing}
             </span>
           ) : null}

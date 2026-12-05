@@ -112,13 +112,15 @@ export default function Search() {
                       <div className="cover">
                         <CoverImage src={live.cover} alt="" />
                         <div className="live-badge">直播</div>
-                        <div className="cover-badge">{formatCount(live.online)} 人气</div>
+                        <span className="cover-author">{live.uname}</span>
+                        <span className="cover-duration">{formatCount(live.online)} 人气</span>
                       </div>
                       <div className="body">
                         <div className="video-title">{live.title}</div>
                         <div className="video-meta">
-                          <span className="video-author">{live.uname}</span>
-                          <span className="video-trail">{live.area_name || '直播'}</span>
+                          <span className="video-play">{live.area_name || '直播'}</span>
+                          <span className="video-meta-spacer" aria-hidden="true" />
+                          <span className="video-time">直播</span>
                         </div>
                       </div>
                     </div>
@@ -134,13 +136,15 @@ export default function Search() {
                     <div className="video-card" key={`${media.season_id}-${index}`} onClick={() => navigate(`pgc?season=${media.season_id}`)}>
                       <div className="cover">
                         <CoverImage src={media.cover} alt="" />
-                        {media.season_type_name ? <div className="cover-badge">{media.season_type_name}</div> : null}
+                        <span className="cover-author">{media.season_type_name || '番剧'}</span>
+                        {media.score_text ? <span className="cover-duration">{media.score_text}</span> : null}
                       </div>
                       <div className="body">
                         <div className="video-title">{media.title}</div>
                         <div className="video-meta">
-                          <span className="video-author">{media.season_type_name || '番剧'}</span>
-                          {media.score_text ? <span className="video-trail">{media.score_text}</span> : null}
+                          <span className="video-play">{media.index_show || media.season_type_name || '番剧'}</span>
+                          <span className="video-meta-spacer" aria-hidden="true" />
+                          <span className="video-time">{media.order || ''}</span>
                         </div>
                       </div>
                     </div>

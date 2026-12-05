@@ -30,6 +30,14 @@ export function formatCount(value: number | string | undefined | null): string {
   return String(number);
 }
 
+/// Video-card play count: Bilibili's mobile card never uses the `k` shorthand.
+export function formatPlayCount(value: number | string | undefined | null): string {
+  const number = Number(value || 0);
+  if (number >= 100_000_000) return `${(number / 100_000_000).toFixed(1)}亿`;
+  if (number >= 10_000) return `${(number / 10_000).toFixed(1)}万`;
+  return String(number);
+}
+
 export function formatDuration(seconds: number | undefined | null): string {
   const total = Math.max(0, Math.floor(Number(seconds || 0)));
   const h = Math.floor(total / 3600);
