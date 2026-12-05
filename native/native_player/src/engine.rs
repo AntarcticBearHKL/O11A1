@@ -903,6 +903,20 @@ struct QaAction {
     kind: QaKind,
 }
 
+/// A visibility failure will still fail on retry: the video was deleted,
+/// made private, or is otherwise not available to this account.
+fn error_is_permanent(text: &str) -> bool {
+    [
+        "视频不存在或已被删除",
+        "视频不可见或无访问权限",
+        "稿件不可见",
+        "稿件审核中",
+        "仅 UP 主自己可见",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
+}
+
 /// One video-only catch-up: a new decoder opened at the sound position while
 /// the sound clock is frozen.
 struct VideoResync {
@@ -7548,7 +7562,16 @@ impl Engine {
         }
         if self.error.is_some() {
             if layout.error_retry.contains(px, py) {
-                self.retry();
+                if self
+                    .error
+                    .as_deref()
+                    .map(error_is_permanent)
+                    .unwrap_or(false)
+                {
+                    self.quit = true;
+                } else {
+                    self.retry();
+                }
             }
             return;
         }
@@ -10708,6 +10731,11 @@ impl Engine {
             splash: self.loading || !self.had_first_frame,
             video_backdrop: self.composition.has_video_background(),
             error: self.error.clone(),
+            error_permanent: self
+                .error
+                .as_deref()
+                .map(error_is_permanent)
+                .unwrap_or(false),
             danmaku_opacity: self.danmaku_opacity,
             danmaku_font: self.danmaku_font,
             danmaku_speed: self.danmaku_speed,

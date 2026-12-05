@@ -1417,6 +1417,9 @@ pub struct UiModel {
     /// When set, the overlay leaves the letterbox/pillarbox area transparent.
     pub video_backdrop: bool,
     pub error: Option<String>,
+    /// The error is a permanent visibility failure (deleted/private), so the
+    /// card offers 关闭 instead of a useless retry.
+    pub error_permanent: bool,
     pub danmaku_opacity: u32,
     pub danmaku_font: u32,
     pub danmaku_speed: u32,
@@ -2441,7 +2444,12 @@ impl Overlay {
                         &self.accent_blue
                     },
                 );
-                self.text_centered("重试", retry, &self.body_format, &self.accent_fg);
+                self.text_centered(
+                    if model.error_permanent { "关闭" } else { "重试" },
+                    retry,
+                    &self.body_format,
+                    &self.accent_fg,
+                );
             } else if model.splash || model.buffering {
                 self.draw_loading_prompt(model, &layout);
             }

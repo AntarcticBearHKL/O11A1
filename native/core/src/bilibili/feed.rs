@@ -179,7 +179,7 @@ impl Session {
             resp = self.wbi_call(VIEW_URL, &params, true).await?.1;
         }
         if resp.code != 0 {
-            bail!("获取视频详情失败（code={}）", resp.code);
+            bail!("{}", video_view_error(resp.code));
         }
         let data = resp
             .data
@@ -192,6 +192,20 @@ impl Session {
             data.dimension.as_ref().map(|size| size.height).unwrap_or(0),
         );
         Ok(detail_from_view(data))
+    }
+}
+
+/// Turn the view endpoint's permanent visibility codes into wording a viewer
+/// can act on. A deleted or private video is not a transient network fault, so
+/// the player should not keep saying "code=-404" while offering a retry.
+fn video_view_error(code: i64) -> String {
+    match code {
+        -404 => "视频不存在或已被删除".to_string(),
+        -403 => "视频不可见或无访问权限".to_string(),
+        62002 => "稿件不可见，可能已被 UP 主删除或设为私密".to_string(),
+        62004 => "稿件审核中，暂不可见".to_string(),
+        62012 => "仅 UP 主自己可见".to_string(),
+        _ => format!("获取视频详情失败（B站 code={code}）"),
     }
 }
 
@@ -4782,7 +4796,15 @@ pub(crate) fn length_seconds(length: &str) -> u64 {
 
 #[cfg(test)]
 mod season_tests {
-    use super::{detail_from_view, VideoDetail, ViewData, SEASON_MAX_EPISODES};
+    use super::{detail_from_view, video_view_error, VideoDetail, ViewData, SEASON_MAX_EPISODES};
+
+    #[test]
+    fn visibility_codes_get_actionable_messages() {
+        assert_eq!(video_view_error(-404), "视频不存在或已被删除");
+        assert_eq!(video_view_error(-403), "视频不可见或无访问权限");
+        assert!(video_view_error(62002).contains("设为私密"));
+        assert!(video_view_error(-352).contains("code=-352"));
+    }
 
     /// Synthetic `x/web-interface/view` payloads only: placeholder ids, never a
     /// real BV号.

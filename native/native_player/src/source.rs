@@ -367,10 +367,22 @@ fn resolve_bilibili(bvid: &str, config: &PlayerConfig) -> Result<ResolvedSource>
         };
         let session_ms = session_started.elapsed().as_millis();
         let view_started = Instant::now();
-        let detail = session
-            .video_view(&bvid_owned)
-            .await
-            .with_context(|| format!("video_view {bvid_owned}"))?;
+        let detail = match session.video_view(&bvid_owned).await {
+            Ok(detail) => detail,
+            Err(error) => {
+                // Deleted/private videos already carry a viewer-facing message;
+                // do not wrap them in the technical `video_view BV...` prefix.
+                let text = format!("{error:#}");
+                if text.contains("视频不存在")
+                    || text.contains("视频不可见")
+                    || text.starts_with("稿件")
+                    || text.starts_with("仅 UP")
+                {
+                    return Err(error);
+                }
+                return Err(error).with_context(|| format!("video_view {bvid_owned}"));
+            }
+        };
         let view_ms = view_started.elapsed().as_millis();
         let cid = config.cid.unwrap_or(detail.cid as u64);
         // The resume lookup only needs `cid`; run it beside `playurl` instead
