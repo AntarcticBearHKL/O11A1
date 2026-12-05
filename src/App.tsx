@@ -41,7 +41,8 @@ const SHELL_GESTURE_TARGETS = [
   '.tabs', '.chips', '.settings-row .control', '.account-menu', '.playlist-popover',
   '.queue-foot', '.folder-actions', '.window-controls', '.login-window-controls',
   '.image-viewer', '.card-tip', '.agent-composer', '.agent-thread', '.agent-fold',
-  '.agent-card', '.agent-chat-msg', '.no-drag',
+  '.agent-card', '.agent-chat-msg', '.no-drag', '.agent-dev-thread', '.agent-dev-composer',
+  '.agent-dev-chats', '.agent-sheet',
 ].join(',');
 
 function parseRoute(): Route {
@@ -941,7 +942,7 @@ export default function App({ initial }: { initial?: AppInitial }) {
             </div>
           </header>
 
-          <main className={`page${route.name === 'history' ? ' page-history' : ''}${route.name === 'messages' ? ' page-messages' : ''}${route.name === 'dynamic' ? ' page-dynamic' : ''}`}>
+          <main className={`page${route.name === 'history' ? ' page-history' : ''}${route.name === 'messages' ? ' page-messages' : ''}${route.name === 'dynamic' ? ' page-dynamic' : ''}${route.name === 'fish' ? ' page-agent' : ''}`}>
             <div className="page-inner" key={`${route.name}-${route.id}`}>
               {notice ? (
                 <div className="banner">

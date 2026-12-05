@@ -1,22 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { call, formatCount } from '../api';
 import { AgentTrace } from '../components/AgentTrace';
-import { IconClose, IconList, IconMax, IconMin, IconRestore } from '../components/Icons';
-import { WindowResizeGrip } from '../components/WindowResizeGrip';
+import { IconList } from '../components/Icons';
+import { useApp } from '../context';
 import { useToast } from '../hooks';
-import { createDemoState } from './demo';
 import { WatchCompanion } from './WatchCompanion';
 import type { FishAgent, FishChatList, FishChatMeta, FishState } from '../types';
-
-function applyTheme(settings: any) {
-  const dark = settings?.theme === 2;
-  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  const alpha = Math.max(0.58, 0.62 + (1 - Number(settings?.glass_transparency || 0) / 100) * 0.36);
-  const rgb = dark ? '38, 40, 46' : '255, 252, 246';
-  document.documentElement.style.setProperty('--card', `rgba(${rgb}, ${alpha})`);
-  document.documentElement.style.setProperty('--glass-blur', `${Math.max(0, Number(settings?.glass_blur || 0)) * 0.18}px`);
-  document.documentElement.style.setProperty('--wallpaper-blur', `${Math.max(0, Number(settings?.backdrop_blur || 0))}px`);
-}
 
 function stateLabel(value: any): string {
   if (typeof value === 'string') return value;
@@ -296,80 +285,28 @@ function ActivePane({
   );
 }
 
-/// Shared chrome for the three inspector windows. Each is a frameless
-/// BrowserWindow; the titlebar drag is forwarded to the main process and the
-/// window remembers its own bounds in `agent-<panel>-window.json`.
-function usePanelWindow(title: string) {
-  const [maximized, setMaximized] = useState(false);
-  useEffect(() => {
-    document.title = `O11A1 · ${title}`;
-    call<any>('settings.get').then(applyTheme).catch(() => {});
-  }, [title]);
-  useEffect(() => {
-    let alive = true;
-    const sync = () => {
-      window.o11a1?.window
-        ?.isMaximized?.()
-        .then((value: boolean) => {
-          if (alive) setMaximized(!!value);
-        })
-        .catch(() => {});
-    };
-    sync();
-    window.addEventListener('resize', sync);
-    return () => {
-      alive = false;
-      window.removeEventListener('resize', sync);
-    };
-  }, []);
-  const toggleMaximize = async () => {
-    try {
-      setMaximized(await window.o11a1.window.maximize());
-    } catch {
-      /* bridge unavailable in a plain browser preview */
-    }
-  };
-  const titlebarPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
-    const target = event.target as Element | null;
-    if (target?.closest('button, a, input, textarea, select, option, [role="button"], [contenteditable="true"]')) return;
-    event.preventDefault();
-    window.o11a1?.window?.startDrag?.().catch?.(() => {});
-  };
-  return { maximized, toggleMaximize, titlebarPointerDown };
-}
-
-function PanelFrame({ title, children }: { title: string; children: React.ReactNode }) {
-  const { maximized, toggleMaximize, titlebarPointerDown } = usePanelWindow(title);
+/// Shared chrome for the in-page inspector sheets: title, live dot and a close
+/// action. No OS window, no remembered bounds.
+function PanelFrame({
+  title,
+  onClose,
+  children,
+}: {
+  title: string;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
   return (
-    <>
-      <div className={`app agent-dev-app agent-panel-app${maximized ? ' maximized' : ''}`}>
-        <div className="agent-dev-shell agent-panel-shell">
-          <header className="agent-dev-titlebar agent-panel-titlebar" onPointerDown={titlebarPointerDown}>
-            <span className="agent-dev-dot live" aria-hidden="true" />
-            <span className="agent-dev-brand">{title}</span>
-            <div className="agent-dev-controls">
-              <button type="button" className="agent-dev-icon" title="最小化" onClick={() => window.o11a1.window.minimize()}>
-                <IconMin />
-              </button>
-              <button
-                type="button"
-                className="agent-dev-icon"
-                title={maximized ? '还原' : '最大化'}
-                onClick={toggleMaximize}
-              >
-                {maximized ? <IconRestore /> : <IconMax />}
-              </button>
-              <button type="button" className="agent-dev-icon close" title="关闭" onClick={() => window.o11a1.window.close()}>
-                <IconClose />
-              </button>
-            </div>
-          </header>
-          {children}
-        </div>
-      </div>
-      <WindowResizeGrip hidden={maximized} />
-    </>
+    <section className="agent-sheet-card" role="dialog" aria-label={title}>
+      <header className="agent-sheet-head">
+        <span className="agent-dev-dot live" aria-hidden="true" />
+        <span className="agent-dev-brand">{title}</span>
+        <button type="button" className="agent-dev-icon" title="关闭" onClick={onClose}>
+          ×
+        </button>
+      </header>
+      <div className="agent-sheet-body">{children}</div>
+    </section>
   );
 }
 
@@ -379,7 +316,13 @@ function findingPrompt(finding: any) {
   return `深挖《${title}》（${bvid}）：先判断值不值得看，再用字幕和分段画面给出至少 3 个具体时间点，说明每个点新在哪、能用来做什么。`;
 }
 
-function InboxPanel() {
+function InboxPanel({
+  onClose,
+  onAsk,
+}: {
+  onClose: () => void;
+  onAsk: (prompt: string) => void;
+}) {
   const { toast, show } = useToast();
   const [findings, setFindings] = useState<any[]>([]);
   const [busy, setBusy] = useState(false);
@@ -418,11 +361,11 @@ function InboxPanel() {
   };
   const ask = (finding: any) => {
     if (!finding?.bvid) return;
-    window.o11a1?.window?.openAgentChat?.(findingPrompt(finding))?.catch?.(() => {});
+    onAsk(findingPrompt(finding));
   };
   const visible = findings.filter((finding) => finding?.status !== 'ignored');
   return (
-    <PanelFrame title="发现收件箱">
+    <PanelFrame title="发现收件箱" onClose={onClose}>
       <div className="agent-window-head">
         <span>全部发现</span>
         <span className="agent-window-count">{visible.length}</span>
@@ -453,7 +396,7 @@ function InboxPanel() {
   );
 }
 
-function MemoryPanel() {
+function MemoryPanel({ onClose }: { onClose: () => void }) {
   const { toast, show } = useToast();
   const [likes, setLikes] = useState('');
   const [dislikes, setDislikes] = useState('');
@@ -495,7 +438,7 @@ function MemoryPanel() {
     }
   };
   return (
-    <PanelFrame title="口味记忆">
+    <PanelFrame title="口味记忆" onClose={onClose}>
       <div className="agent-window-body agent-memory-window">
         <label className="agent-memory-field">
           <span>我喜欢</span>
@@ -519,7 +462,7 @@ function MemoryPanel() {
   );
 }
 
-function TracePanel() {
+function TracePanel({ onClose }: { onClose: () => void }) {
   const [snapshot, setSnapshot] = useState<any>(null);
   const load = useCallback(async () => {
     try {
@@ -545,7 +488,7 @@ function TracePanel() {
   const tokensCached = Number(snapshot?.active_tokens_cached || 0);
   const cost = Number(snapshot?.active_cost_cny || 0);
   return (
-    <PanelFrame title="本轮过程">
+    <PanelFrame title="本轮过程" onClose={onClose}>
       <div className="agent-trace-stats">
         <span>{activeAgent?.model || 'deepseek-v4.1-flash'}</span>
         <span>输入 {formatCount(tokensIn)}</span>
@@ -576,34 +519,21 @@ function TracePanel() {
   );
 }
 
-/// The standalone Agent entry. `?tools=1` opens the tool catalogue in its own
-/// window; `?panel=inbox|memory|trace` opens one remembered inspector window;
-/// everything else is the conversation column.
-export default function AgentDev() {
-  const params = new URLSearchParams(window.location.search);
-  if (params.has('tools')) return <AgentTools />;
-  const panel = params.get('panel');
-  if (panel === 'inbox') return <InboxPanel />;
-  if (panel === 'memory') return <MemoryPanel />;
-  if (panel === 'trace') return <TracePanel />;
+/// Main-app Agent page. This is the former standalone conversation column,
+/// now rendered inside the shell: one header, one transcript, one composer,
+/// with tools and inspector panels opening as sheets over the page.
+export default function AgentPage() {
   return <AgentChat />;
 }
 
-/// Standalone Agent view used by `agent.html` and the `O11A1 Agent` shortcut.
-///
-/// The window is intentionally a single flat conversation column: no page
-/// chrome, no helper copy, no empty-state instructions. The titlebar drag is
-/// forwarded to the main process instead of using a native app region, which
-/// is what previously swallowed the window buttons.
+/// The Agent conversation column now runs inside the main shell. It is still
+/// a single flat column: no page chrome, no helper copy, no empty-state
+/// instructions. Window chrome lives on the shell, not here.
 function AgentChat() {
   const { toast, show } = useToast();
-  const demoMode = new URLSearchParams(window.location.search).has('demo');
-  const demoRef = useRef<FishState | null>(null);
-  if (demoMode && !demoRef.current) demoRef.current = createDemoState();
   const [state, setState] = useState<FishState | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [maximized, setMaximized] = useState(false);
   const [chatText, setChatText] = useState('');
   const [sending, setSending] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -613,6 +543,7 @@ function AgentChat() {
   const [chatsOpen, setChatsOpen] = useState(false);
   const [switchingChat, setSwitchingChat] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState('');
+  const [panel, setPanel] = useState<'tools' | 'inbox' | 'memory' | 'trace' | null>(null);
   const [mode, setMode] = useState<'active' | 'chat' | 'watch'>(() => {
     const saved = localStorage.getItem('o11a1:agent-mode');
     return saved === 'active' || saved === 'watch' ? saved : 'chat';
@@ -622,27 +553,13 @@ function AgentChat() {
   const [findings, setFindings] = useState<any[]>([]);
   const [findingsBusy, setFindingsBusy] = useState(false);
   const autoSelected = useRef(false);
-  const themeApplied = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   const load = useCallback(async (quiet = false) => {
-    if (demoMode) {
-      setState(demoRef.current);
-      setLoading(false);
-      setError('');
-      applyTheme(null);
-      return;
-    }
     if (!quiet) setLoading(true);
     try {
       setState(await call<FishState>('fish.state'));
       setError('');
-      if (!themeApplied.current) {
-        themeApplied.current = true;
-        call<any>('settings.get')
-          .then(applyTheme)
-          .catch(() => { themeApplied.current = false; });
-      }
     } catch (reason: any) {
       if (!quiet) setError(reason?.message || String(reason));
     } finally {
@@ -651,16 +568,14 @@ function AgentChat() {
   }, []);
 
   const loadInfo = useCallback(async () => {
-    if (demoMode) return;
     try {
       setInfo(await call('fish.agent.info'));
     } catch {
       /* engine may still be booting; the next load retries */
     }
-  }, [demoMode]);
+  }, []);
 
   const loadChats = useCallback(async () => {
-    if (demoMode) return;
     try {
       const data = await call<FishChatList>('fish.agent.chats');
       const items = Array.isArray(data?.items) ? data.items : [];
@@ -675,10 +590,9 @@ function AgentChat() {
     } catch {
       /* engine may still be booting; the next load retries */
     }
-  }, [demoMode, load]);
+  }, [load]);
 
   const loadFindings = useCallback(async () => {
-    if (demoMode) return;
     setFindingsBusy(true);
     try {
       const data = await call<any[]>('fish.agent.active.findings', { limit: 50 });
@@ -688,34 +602,11 @@ function AgentChat() {
     } finally {
       setFindingsBusy(false);
     }
-  }, [demoMode]);
-
-  useEffect(() => {
-    let alive = true;
-    const sync = () => {
-      window.o11a1?.window
-        ?.isMaximized?.()
-        .then((value: boolean) => {
-          if (alive) setMaximized(!!value);
-        })
-        .catch(() => {});
-    };
-    sync();
-    window.addEventListener('resize', sync);
-    return () => {
-      alive = false;
-      window.removeEventListener('resize', sync);
-    };
   }, []);
 
-  // The Agent shortcut can be the first thing that starts the app. The engine
-  // is spawned in parallel, so wait for its socket instead of flashing the
-  // connection error for the first second.
+  // The engine is spawned in parallel, so wait for its socket instead of
+  // flashing the connection error for the first second.
   useEffect(() => {
-    if (demoMode) {
-      load();
-      return;
-    }
     let alive = true;
     let timer = 0;
     const boot = async () => {
@@ -741,7 +632,7 @@ function AgentChat() {
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [demoMode, load, loadChats, loadInfo]);
+  }, [load, loadChats, loadInfo]);
 
   useEffect(() => {
     const running =
@@ -890,25 +781,6 @@ function AgentChat() {
     }
     setChatsOpen(false);
   };
-
-  useEffect(() => {
-    const off = window.o11a1?.on?.('agent:prefill', (prompt: string) => {
-      const text = String(prompt || '').trim();
-      if (!text) return;
-      setMode('chat');
-      try {
-        localStorage.setItem('o11a1:agent-mode', 'chat');
-      } catch {
-        /* mode still applies for this window */
-      }
-      setChatsOpen(false);
-      setChatText(text);
-      window.setTimeout(() => inputRef.current?.focus(), 60);
-    });
-    return () => {
-      if (typeof off === 'function') off();
-    };
-  }, []);
 
   const startActive = async () => {
     if (findingsBusy) return;
@@ -1065,29 +937,9 @@ function AgentChat() {
 
 
 
-  const shellPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
-    const target = event.target as Element | null;
-    if (!target) return;
-    if (target.closest('button, a, input, textarea, select, option, [role="button"], [contenteditable="true"], .agent-dev-thread, .agent-dev-composer, .agent-dev-chats')) return;
-    event.preventDefault();
-    window.o11a1?.window?.startDrag?.().catch?.(() => {});
-  };
-
-  const toggleMaximize = async () => {
-    try {
-      setMaximized(await window.o11a1.window.maximize());
-    } catch {
-      /* window bridge unavailable in a plain browser preview */
-    }
-  };
-
   return (
     <>
-      <div
-        className={`app agent-dev-app${maximized ? ' maximized' : ''}`}
-        onPointerDown={shellPointerDown}
-      >
+      <div className="agent-dev-app agent-dev-embedded">
         <div className="agent-dev-shell">
           <header className="agent-dev-titlebar">
             <span className={`agent-dev-dot ${status}`} aria-hidden="true" />
@@ -1133,7 +985,7 @@ function AgentChat() {
                     type="button"
                     className="agent-dev-icon"
                     title="本轮过程"
-                    onClick={() => window.o11a1?.window?.openAgentPanel?.('trace')?.catch?.(() => {})}
+                    onClick={() => setPanel('trace')}
                   >
                     <TraceIcon />
                   </button>
@@ -1141,7 +993,7 @@ function AgentChat() {
                     type="button"
                     className="agent-dev-icon"
                     title="发现收件箱"
-                    onClick={() => window.o11a1?.window?.openAgentPanel?.('inbox')?.catch?.(() => {})}
+                    onClick={() => setPanel('inbox')}
                   >
                     <HistoryIcon />
                   </button>
@@ -1149,7 +1001,7 @@ function AgentChat() {
                     type="button"
                     className="agent-dev-icon"
                     title="口味记忆"
-                    onClick={() => window.o11a1?.window?.openAgentPanel?.('memory')?.catch?.(() => {})}
+                    onClick={() => setPanel('memory')}
                   >
                     <MemoryIcon />
                   </button>
@@ -1178,7 +1030,7 @@ function AgentChat() {
                 title="工具"
                 onClick={() => {
                   setChatsOpen(false);
-                  window.o11a1?.window?.openAgentTools?.()?.catch?.(() => {});
+                  setPanel('tools');
                 }}
               >
                 <IconList />
@@ -1194,20 +1046,6 @@ function AgentChat() {
                   <PlusIcon />
                 </button>
               ) : null}
-              <button type="button" className="agent-dev-icon" title="最小化" onClick={() => window.o11a1.window.minimize()}>
-                <IconMin />
-              </button>
-              <button
-                type="button"
-                className="agent-dev-icon"
-                title={maximized ? '还原' : '最大化'}
-                onClick={toggleMaximize}
-              >
-                {maximized ? <IconRestore /> : <IconMax />}
-              </button>
-              <button type="button" className="agent-dev-icon close" title="关闭" onClick={() => window.o11a1.window.close()}>
-                <IconClose />
-              </button>
             </div>
           </header>
 
@@ -1282,7 +1120,7 @@ function AgentChat() {
                 </div>
               ) : state ? (
                 <>
-                  <AgentTrace key={`agent-${demoMode ? 'demo' : currentChatId || 'live'}`} agent={agent} full parked={agentWaiting} systemPrompt={systemPrompt} promptsOpen rawTools />
+                  <AgentTrace key={`agent-${currentChatId || 'live'}`} agent={agent} full parked={agentWaiting} systemPrompt={systemPrompt} promptsOpen rawTools />
                   {errorText ? (
                     <div className="agent-dev-error">
                       <span>{errorText}</span>
@@ -1385,23 +1223,47 @@ function AgentChat() {
 
         </div>
 
+        {panel ? (
+          <div
+            className="agent-sheet-backdrop"
+            onPointerDown={(event) => {
+              if (event.target === event.currentTarget) setPanel(null);
+            }}
+          >
+            {panel === 'inbox' ? (
+              <InboxPanel
+                onClose={() => setPanel(null)}
+                onAsk={(prompt) => {
+                  setPanel(null);
+                  switchMode('chat');
+                  setChatText(prompt);
+                  window.setTimeout(() => inputRef.current?.focus(), 0);
+                }}
+              />
+            ) : panel === 'memory' ? (
+              <MemoryPanel onClose={() => setPanel(null)} />
+            ) : panel === 'trace' ? (
+              <TracePanel onClose={() => setPanel(null)} />
+            ) : (
+              <ToolsPanel onClose={() => setPanel(null)} />
+            )}
+          </div>
+        ) : null}
+
         {toast ? <div className={`toast ${toast.error ? 'toast-error' : ''}`}>{toast.text}</div> : null}
       </div>
-      <WindowResizeGrip hidden={maximized} />
     </>
   );
 }
 
-/// The tool catalogue in its own window (`agent.html?tools=1`). It has no
-/// chat state and no composer: just the current API tools and their schemas.
-function AgentTools() {
+/// In-page tool catalogue and the only remaining Agent settings surface.
+/// The old standalone tools window and Settings tab are gone; the API key,
+/// model, and tool schemas now live in the same sheet opened from the header.
+function ToolsPanel({ onClose }: { onClose: () => void }) {
   const [info, setInfo] = useState<any>(null);
   const [error, setError] = useState('');
-  const [maximized, setMaximized] = useState(false);
 
   useEffect(() => {
-    document.title = 'O11A1 · 工具';
-    call<any>('settings.get').then(applyTheme).catch(() => {});
     let alive = true;
     let timer = 0;
     const load = async () => {
@@ -1423,95 +1285,112 @@ function AgentTools() {
     };
   }, []);
 
-  useEffect(() => {
-    let alive = true;
-    const sync = () => {
-      window.o11a1?.window
-        ?.isMaximized?.()
-        .then((value: boolean) => {
-          if (alive) setMaximized(!!value);
-        })
-        .catch(() => {});
-    };
-    sync();
-    window.addEventListener('resize', sync);
-    return () => {
-      alive = false;
-      window.removeEventListener('resize', sync);
-    };
-  }, []);
-
   const tools: any[] = Array.isArray(info?.tools) ? info.tools : [];
   const schema: any[] = Array.isArray(info?.schema) ? info.schema : [];
   const schemaFor = (name: string) => schema.find((item) => item?.function?.name === name)?.function;
 
-  const titlebarPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
-    const target = event.target as Element | null;
-    if (target?.closest('button, a, input, textarea, select, option, [role="button"]')) return;
-    event.preventDefault();
-    window.o11a1?.window?.startDrag?.().catch?.(() => {});
-  };
+  return (
+    <PanelFrame title="工具与设置" onClose={onClose}>
+      <div className="agent-tools-body">
+        <AgentSettings />
+        <div className="agent-tools-section">
+          <div className="agent-tools-section-head">
+            <span>工具</span>
+            <span>{tools.length ? `${tools.length} 个` : error || '读取中…'}</span>
+          </div>
+          {tools.length ? (
+            <div className="agent-dev-tool-list">
+              {tools.map((tool) => {
+                const functionSchema = schemaFor(tool.name);
+                return (
+                  <div className="agent-tool-row" key={tool.name}>
+                    <details className="agent-dev-tool">
+                      <summary>
+                        <span className="agent-dev-tool-label">{tool.label || tool.name}</span>
+                        <code>{tool.name}</code>
+                      </summary>
+                      <p>{tool.description}</p>
+                      {functionSchema ? (
+                        <pre>{JSON.stringify(functionSchema.parameters || {}, null, 2)}</pre>
+                      ) : null}
+                    </details>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </PanelFrame>
+  );
+}
 
-  const toggleMaximize = async () => {
+function AgentSettings() {
+  const { settings, saveSettings, toast } = useApp();
+  const [key, setKey] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [keySet, setKeySet] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    call<any>('fish.state')
+      .then((data) => {
+        if (!alive) return;
+        setKeySet(Boolean(data?.settings?.deepseek_key_set));
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const saveKey = async () => {
+    const value = key.trim();
+    if (!value || saving) return;
+    setSaving(true);
     try {
-      setMaximized(await window.o11a1.window.maximize());
-    } catch {
-      /* window bridge unavailable in a plain browser preview */
+      await saveSettings({ deepseek_key: value });
+      setKey('');
+      setKeySet(true);
+      toast('Key 已保存');
+    } catch (reason: any) {
+      toast(reason?.message || String(reason), true);
+    } finally {
+      setSaving(false);
     }
   };
 
   return (
-    <>
-      <div className={`app agent-tools-app${maximized ? ' maximized' : ''}`}>
-        <div className="agent-tools-shell">
-          <header className="agent-tools-titlebar" onPointerDown={titlebarPointerDown}>
-            <span className="agent-tools-brand">工具</span>
-            <div className="agent-tools-controls">
-              <button type="button" className="agent-dev-icon" title="最小化" onClick={() => window.o11a1.window.minimize()}>
-                <IconMin />
-              </button>
-              <button
-                type="button"
-                className="agent-dev-icon"
-                title={maximized ? '还原' : '最大化'}
-                onClick={toggleMaximize}
-              >
-                {maximized ? <IconRestore /> : <IconMax />}
-              </button>
-              <button type="button" className="agent-dev-icon close" title="关闭" onClick={() => window.o11a1.window.close()}>
-                <IconClose />
-              </button>
-            </div>
-          </header>
-          <main className="agent-tools-body">
-            {tools.length ? (
-              <div className="agent-dev-tool-list">
-                {tools.map((tool) => {
-                  const functionSchema = schemaFor(tool.name);
-                  return (
-                    <div className="agent-tool-row" key={tool.name}>
-                      <details className="agent-dev-tool">
-                        <summary>
-                          <span className="agent-dev-tool-label">{tool.label || tool.name}</span>
-                          <code>{tool.name}</code>
-                        </summary>
-                        <p>{tool.description}</p>
-                        {functionSchema ? (
-                          <pre>{JSON.stringify(functionSchema.parameters || {}, null, 2)}</pre>
-                        ) : null}
-                      </details>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="agent-tools-status">{error || '正在读取工具…'}</div>
-            )}
-          </main>
+    <div className="agent-settings">
+      <div className="agent-tools-section-head"><span>Agent 设置</span><span>只保存在本机</span></div>
+      <label className="agent-settings-row">
+        <span>OpenCode Go API Key</span>
+        <div className="agent-settings-line">
+          <input
+            type="password"
+            className="input"
+            value={key}
+            placeholder={keySet ? '已设置（留空保持）' : 'oc_s…'}
+            onChange={(event) => setKey(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') void saveKey();
+            }}
+          />
+          <button type="button" className="btn sm primary" disabled={!key.trim() || saving} onClick={() => void saveKey()}>
+            {saving ? '保存中…' : '保存'}
+          </button>
         </div>
-      </div>
-      <WindowResizeGrip hidden={maximized} />
-    </>
+      </label>
+      <label className="agent-settings-row">
+        <span>模型</span>
+        <select
+          className="select"
+          value={settings.fish_model || 'deepseek-v4.1-flash'}
+          onChange={(event) => void saveSettings({ fish_model: event.target.value })}
+        >
+          <option value="deepseek-v4.1-flash">deepseek-v4.1-flash</option>
+        </select>
+      </label>
+    </div>
   );
 }

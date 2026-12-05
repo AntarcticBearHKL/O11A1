@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import Startup from './startup';
 import './styles.css';
 import './redesign.css';
+import './agent/agent.css';
 
 // No native selection box and no Chromium context menu anywhere in the app.
 // Text selection is still available inside real text fields via CSS.

@@ -23,8 +23,8 @@ const WINDOW_BLOCKS = 3;
 const PREFETCH_PX = 900;
 const SCROLL_IDLE_MS = 140;
 
-/// `agent.html`-style remounts of Home should open a fresh stream. The first
-/// entry in a session still consumes the fast startup batch.
+/// Remounts of Home should open a fresh stream. The first entry in a session
+/// still consumes the fast startup batch.
 let homeVisited = false;
 
 type FeedBlock = { id: number; items: FeedVideo[] };
