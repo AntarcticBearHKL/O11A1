@@ -903,7 +903,16 @@
   background: color-mix(in srgb, var(--card) 76%, transparent);
   scrollbar-width: none;
 }
-.agent-watch-page::-webkit-scrollbar { display: none; }
+.agent-watch-page {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+.agent-watch-page::-webkit-scrollbar { display: block; width: 6px; }
+.agent-watch-page::-webkit-scrollbar-thumb {
+  border-radius: 99px;
+  background: var(--line-strong);
+}
+.agent-watch-page::-webkit-scrollbar-track { background: transparent; }
 .agent-watch-page-head {
   display: flex;
   align-items: flex-start;
@@ -1120,12 +1129,8 @@
   letter-spacing: 0;
 }
 .agent-watch-trace-body {
-  max-height: 460px;
-  overflow-y: auto;
   padding: 8px 2px 4px;
-  scrollbar-width: none;
 }
-.agent-watch-trace-body::-webkit-scrollbar { display: none; }
 .agent-watch-trace-body .agent-chat.full {
   height: auto;
   min-height: 0;

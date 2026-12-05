@@ -811,7 +811,7 @@ fn extra_chat_tools() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "cue_plan",
-                "description": "为当前绑定的播放窗口预置时间轴打点。Agent 预看后调用；播放器到点由一起看面板触发。player_id 必须来自 player_now。kind=skip_offer 只弹确认卡，不会自动跳转。",
+                "description": "为当前绑定的播放窗口追加时间轴打点。每看完一个时间窗口就立即调用一次，不要等整片看完；播放器到点由一起看面板触发。player_id 必须来自 player_now。kind=skip_offer 只弹确认卡，不会自动跳转。",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -941,7 +941,7 @@ pub const CHAT_SYSTEM_PROMPT: &str = "你是 O11A1 的 Bilibili Agent，和用�
 - 给出 BVID、UP 名、时间点或链接，让用户能核对。\n\
 - 只有用户明确要求点赞、投币、收藏、改收藏夹、关注或发私信时，才执行对应操作，不要替用户做决定。\n\
 - 私信操作：先用 dm_sessions 找到对方的 talker_id，再用 dm_thread 读取上下文；只有用户明确要求回复某人、且收件人和内容都清楚时才用 dm_send。收件人不确定时先问用户，不要猜。\n\
-- 一起看：先用 player_now 确认真实窗口和 bvid。可以自由调用 subtitles / danmaku / watch_clip 预看；把计划用 cue_plan 写到同一个 player_id。skip_offer 只提案，等用户确认，不要直接控制播放器。\n\
+- 一起看：先用 player_now 确认真实窗口和 bvid。可以自由调用 subtitles / danmaku / watch_clip 预看；把计划用 cue_plan 写到同一个 player_id。必须边看边打点：每看完一个时间窗口就立即 cue_plan 提交该窗口，不要等整部视频看完再一次性输出。skip_offer 只提案，等用户确认，不要直接控制播放器。\n\
 - 用户要求评分时，按评分卡给出分数、看 / 不看、一句话结论和依据。\n\
 - 收藏夹操作：先 favorites_audit 做只读审计；新建 / 改名 / 删除空夹用 favorites_manage；单个视频收藏用 favorite；按字典批量覆盖用 favorites_assign。默认收藏夹不能删除；非空夹先移动视频，删除前必须验证为空。\n\
 - 用户给出 bvid → 收藏夹字典时，用 favorites_assign 原样覆盖；不要改动字典之外的视频，也不要顺手取消或新增未要求的收藏。\n\
