@@ -922,6 +922,8 @@ fn error_is_permanent(text: &str) -> bool {
         "稿件不可见",
         "稿件审核中",
         "仅 UP 主自己可见",
+        "版权限制",
+        "IP 地区",
     ]
     .iter()
     .any(|needle| text.contains(needle))

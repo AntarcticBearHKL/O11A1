@@ -179,7 +179,15 @@ impl Session {
             resp = self.wbi_call(VIEW_URL, &params, true).await?.1;
         }
         if resp.code != 0 {
-            bail!("{}", video_view_error(resp.code));
+            let zone = if matches!(resp.code, -403 | -404 | -10403) {
+                self.current_zone().await
+            } else {
+                None
+            };
+            bail!(
+                "{}",
+                video_view_error(resp.code, &resp.message, zone.as_deref())
+            );
         }
         let data = resp
             .data
@@ -198,14 +206,125 @@ impl Session {
 /// Turn the view endpoint's permanent visibility codes into wording a viewer
 /// can act on. A deleted or private video is not a transient network fault, so
 /// the player should not keep saying "code=-404" while offering a retry.
-fn video_view_error(code: i64) -> String {
-    match code {
+///
+/// Bilibili deliberately answers `-404` both for removed uploads and for
+/// videos its licensing rules hide from this IP. When the egress IP is outside
+/// mainland China the app says so instead of falsely claiming the upload was
+/// deleted; `-10403` is always a region refusal.
+const ZONE_URL: &str = "https://api.bilibili.com/x/web-interface/zone";
+
+#[derive(Deserialize)]
+struct ZoneResp {
+    #[serde(default)]
+    code: i64,
+    #[serde(default)]
+    data: Option<ZoneData>,
+}
+
+#[derive(Deserialize)]
+struct ZoneData {
+    #[serde(default)]
+    country: String,
+    #[serde(default)]
+    province: String,
+}
+
+static IP_ZONE_CACHE: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+const IP_ZONE_TTL: Duration = Duration::from_secs(30 * 60);
+
+impl Session {
+    /// The current egress region exactly as Bilibili sees it. Cached for a
+    /// short while because it is only needed on a failed video open.
+    async fn current_zone(&self) -> Option<String> {
+        if let Ok(cache) = IP_ZONE_CACHE.lock() {
+            if let Some((zone, at)) = cache.as_ref() {
+                if at.elapsed() < IP_ZONE_TTL {
+                    return Some(zone.clone());
+                }
+            }
+        }
+        let resp: ZoneResp = self
+            .client
+            .get(ZONE_URL)
+            .timeout(Duration::from_secs(4))
+            .send()
+            .await
+            .ok()?
+            .json()
+            .await
+            .ok()?;
+        if resp.code != 0 {
+            return None;
+        }
+        let data = resp.data?;
+        let country = data.country.trim();
+        if country.is_empty() {
+            return None;
+        }
+        let province = data.province.trim();
+        let zone = if province.is_empty() || province == country {
+            country.to_string()
+        } else {
+            format!("{country}·{province}")
+        };
+        if let Ok(mut cache) = IP_ZONE_CACHE.lock() {
+            *cache = Some((zone.clone(), Instant::now()));
+        }
+        crate::debug_log(&format!("ip zone={zone}"));
+        Some(zone)
+    }
+
+    fn is_mainland_zone(zone: &str) -> bool {
+        zone.starts_with("中国")
+            && !zone.contains("香港")
+            && !zone.contains("澳门")
+            && !zone.contains("台湾")
+    }
+}
+
+fn video_view_error(code: i64, message: &str, zone: Option<&str>) -> String {
+    let raw = message.trim();
+    let region_message = raw.contains("地区")
+        || raw.contains("地域")
+        || raw.contains("版权")
+        || raw.contains("区域");
+    let outside = zone
+        .map(|zone| !Session::is_mainland_zone(zone))
+        .unwrap_or(false);
+    if code == -10403 || region_message {
+        let at = zone
+            .map(|zone| format!("（当前 IP 地区：{zone}）"))
+            .unwrap_or_default();
+        return if region_message && !raw.is_empty() {
+            format!("该视频在当前地区受版权限制，无法播放{at}：{raw}")
+        } else {
+            format!("该视频在当前地区受版权限制，无法播放{at}")
+        };
+    }
+    if code == -404 && outside {
+        return format!(
+            "该视频在当前 IP 地区（{}）受版权限制，无法播放",
+            zone.unwrap_or("")
+        );
+    }
+    let base = match code {
         -404 => "视频不存在或已被删除".to_string(),
         -403 => "视频不可见或无访问权限".to_string(),
         62002 => "稿件不可见，可能已被 UP 主删除或设为私密".to_string(),
         62004 => "稿件审核中，暂不可见".to_string(),
         62012 => "仅 UP 主自己可见".to_string(),
-        _ => format!("获取视频详情失败（B站 code={code}）"),
+        _ => {
+            if raw.is_empty() {
+                format!("获取视频详情失败（B站 code={code}）")
+            } else {
+                format!("获取视频详情失败（B站 code={code}）：{raw}")
+            }
+        }
+    };
+    if raw.is_empty() || raw == "啥都木有" || raw == "请求错误" {
+        base
+    } else {
+        format!("{base}（B站：{raw}）")
     }
 }
 
@@ -301,6 +420,16 @@ impl Session {
         crate::debug_log(&format!("playurl code={} http={status}", body.code));
 
         if body.code != 0 {
+            // A region refusal is the one failure where naming the viewer's
+            // egress region is more useful than the raw Bilibili code.
+            if body.code == -10403 {
+                let zone = self.current_zone().await;
+                if let Some(zone) = zone {
+                    bail!(
+                        "该视频在当前 IP 地区（{zone}）受版权限制，无法播放（code=-10403）"
+                    );
+                }
+            }
             // Name the site's refusal in Chinese when the code has a known
             // meaning (-404 内容不存在, -10403 地区限制, 87007 大会员). The
             // player's toast shows this text verbatim.
@@ -4626,6 +4755,8 @@ pub(super) struct ViewResp {
     #[serde(default)]
     pub(super) code: i64,
     #[serde(default)]
+    pub(super) message: String,
+    #[serde(default)]
     pub(super) data: Option<ViewData>,
 }
 
@@ -4800,10 +4931,21 @@ mod season_tests {
 
     #[test]
     fn visibility_codes_get_actionable_messages() {
-        assert_eq!(video_view_error(-404), "视频不存在或已被删除");
-        assert_eq!(video_view_error(-403), "视频不可见或无访问权限");
-        assert!(video_view_error(62002).contains("设为私密"));
-        assert!(video_view_error(-352).contains("code=-352"));
+        assert_eq!(
+            video_view_error(-404, "", Some("中国·上海")),
+            "视频不存在或已被删除"
+        );
+        assert!(video_view_error(-404, "", Some("澳大利亚·维多利亚州"))
+            .contains("版权限制"));
+        assert!(video_view_error(-404, "该视频仅限中国大陆地区观看", None)
+            .contains("版权限制"));
+        assert!(video_view_error(-10403, "", None).contains("版权限制"));
+        assert_eq!(
+            video_view_error(-403, "", None),
+            "视频不可见或无访问权限"
+        );
+        assert!(video_view_error(62002, "", None).contains("设为私密"));
+        assert!(video_view_error(-352, "请求错误", None).contains("code=-352"));
     }
 
     /// Synthetic `x/web-interface/view` payloads only: placeholder ids, never a

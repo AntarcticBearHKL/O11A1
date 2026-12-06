@@ -3,7 +3,7 @@
 更新：2026-12-06
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
-> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.76\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
+> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.77\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
 
 ## 已实现
 
@@ -506,6 +506,12 @@
   - 0.9.75 把 `focus` 提到队列写入之前，和 Electron 主窗口的激活顺序发生竞争，导致新播放器有时落在主界面后面，且首次点击无法激活。
   - 恢复为队列写完后再 focus，并在原生侧 `focus_player` 里先 `ShowWindow` + `SetWindowPos(HWND_TOP)` 再 `force_foreground`；主进程在 150 ms 后补一次 focus，覆盖 Windows 首次激活被拒绝的情况。
   - 主界面已有的播放器替换路径同样使用两次 focus；关闭后的延迟 focus 由 `player.command` 失败静默忽略。
+- **0.9.77 地区版权提示**：
+  - B 站对「已删除」和「IP 地区版权限制」都可能返回 `view code=-404`，旧逻辑一律显示「视频不存在或已被删除」。
+  - 现在 `video_view` 会保留 B 站原始 `message`，并在 `-403/-404/-10403` 时请求 `x/web-interface/zone`（30 分钟缓存，4 秒超时）；出口 IP 不在中国大陆时，错误改为「该视频在当前 IP 地区（地区）受版权限制，无法播放」。
+  - 大陆 IP 的 `-404` 仍显示「视频不存在或已被删除」；`playurl code=-10403` 同样带上当前 IP 地区。
+  - 地区版权错误归为永久错误，错误卡按钮为「关闭」而不是「重试」。
+  - 实测 `BV1GkNT6xEFF` 在当前出口 IP（澳大利亚·维多利亚州）下返回「该视频在当前 IP 地区（澳大利亚·维多利亚州）受版权限制，无法播放」，不再误报为删除。
 
 ### Rust 引擎
 
@@ -525,8 +531,8 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
-- 产物：`release/O11A1 Setup 0.9.76.exe`（266,349,233 字节，SHA-256 `5182c3af54c9df6e4efae6f153719d91eac7379162e5b92f8059bb5d398e7386`；含 FFmpeg 与 Chill Round Gothic 三个字重）。
-- `release-0.9.76/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，独立 Agent 快捷方式已删除。
+- 产物：`release/O11A1 Setup 0.9.77.exe`（266,399,916 字节，SHA-256 `862cdc0eaa512c18d415d49af42eb05d4bd14005728bbfafef9c2a696d8972e8`；含 FFmpeg 与 Chill Round Gothic 三个字重）。
+- `release-0.9.77/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，独立 Agent 快捷方式已删除。
 - 0.9.71 失效视频实测：`BV1Sg411w7T9` 与 `BV1uAa66LEaP` 在 B 站网页和接口均为 `-404`（视频已删除 / 下架），播放器现在显示「视频不存在或已被删除」，按钮为「关闭」；最近 13 个实际打开的 BV 中 11 个正常，只有这两个已下架。
 - 0.9.70 视频卡实测（1280×800，浅色 / 深色）：首页和收藏页均为封面左下作者、右下时长，标题两行，底部播放量在左、发布时间在右；两行标题与 meta 底部对齐；播放量 1.5万绿 / 19.4万蓝 / 376.2万橙，发布时间按天 / 周 / 月 / 季度取色，和移动端 Bilibili 模式一致。
 - 0.9.69 侧栏实测（1046×588 主窗 + 360×588 侧栏）：信息页标题与 BVID 行收紧，四格操作完整；收藏抽屉默认夹 5→6→5、已选 0→1→0，新建收藏夹弹窗可输入并取消；分享复制官方短链；点赞 1262→1263→1262。深色主题下抽屉 / 新建弹窗同样可读。
