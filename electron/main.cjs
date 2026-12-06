@@ -271,16 +271,20 @@ async function launchNativePlayer(options) {
     await engineCall('player.open', { ...record.options, playerId }, 120000);
     record.opened = true;
     record.lastFocused = Date.now();
-    // Raise the player before the local queue write: the window is already
-    // visible, and making the user wait for the settings/queue disk write
-    // before it takes foreground reads as a click delay.
-    await engineCall('player.command', {
-      playerId,
-      cmd: 'focus',
-    }, 15000).catch(() => {});
     await queueEnqueue(record.options).catch((error) => {
       console.error('native queue enqueue failed', error);
     });
+    // The Electron window that owned the click can otherwise keep the
+    // foreground and cover the freshly shown player. Raise the player after the
+    // queue write so the first click never opens a hidden video; retry once
+    // shortly after, because Windows sometimes denies the first activation
+    // while the new window is still settling.
+    const focusPlayer = () => engineCall('player.command', {
+      playerId,
+      cmd: 'focus',
+    }, 15000).catch(() => {});
+    await focusPlayer();
+    setTimeout(() => { void focusPlayer(); }, 150);
     return playerId;
   } catch (error) {
     nativePlayers.delete(playerId);
@@ -315,10 +319,12 @@ async function replaceNativePlayback(record, options) {
     await queueReplace(oldBvid, record.options).catch((error) => {
       console.error('native queue replace failed', error);
     });
-    await engineCall('player.command', {
+    const focusPlayer = () => engineCall('player.command', {
       playerId: record.playerId,
       cmd: 'focus',
     }, 15000).catch(() => {});
+    await focusPlayer();
+    setTimeout(() => { void focusPlayer(); }, 150);
   } catch (error) {
     // The native window can disappear between the map update and the replace
     // (closed by its own titlebar, by the OS, or by a player.closeAll). Drop

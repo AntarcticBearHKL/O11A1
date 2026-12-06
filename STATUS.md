@@ -3,7 +3,7 @@
 更新：2026-12-06
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
-> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.75\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
+> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.76\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
 
 ## 已实现
 
@@ -500,8 +500,12 @@
   - 首页卡片已经带 `cid`，打开播放器时 `video_view` 和 `playurl` 改为并行（以前先等 `video_view` 约 0.5 s 再请求流）；实测 source resolve 从约 0.8 s 降到 0.22–0.38 s。
   - 媒体缓存准备锁从进程级一把改成按媒体 id 分片（16 个锁）；音频和视频、不同视频之间不再排队探测 CDN，实测 `sessions open ready` 从 0.96–1.69 s 降到约 0.66–1.11 s。
   - 播放器初始 UI / 弹幕 surface 按真实窗口尺寸创建，不再一上来分配整块显示器 + 侧栏；全屏 / 最大化时再按需增长。侧边栏预创建 surface 也从“显示器宽 + 侧栏”改为“窗口宽 + 侧栏”。
-  - 点击卡片后先把原生播放器窗口提到前台，再写本地稍后再看队列，避免窗口已经出现但还压在应用后面。
+  - 点击卡片后先写本地稍后再看队列，再把原生播放器窗口提升到前台；`focus` 命令现在先 `SetWindowPos(HWND_TOP)` 再 `SetForegroundWindow`，并在 150 ms 后重试一次，避免播放器落在主界面后面。
   - 实测（同一台机器、首页卡片点击）：播放器窗口约 0.3 s 内出现，首帧约 1.3–1.6 s（此前约 1.9–2.3 s）；全屏切换后 UI / 弹幕 surface 正常增长，无 ResizeBuffers 错误。原生播放器 106 项测试通过。
+- **0.9.76 播放器前台修复**：
+  - 0.9.75 把 `focus` 提到队列写入之前，和 Electron 主窗口的激活顺序发生竞争，导致新播放器有时落在主界面后面，且首次点击无法激活。
+  - 恢复为队列写完后再 focus，并在原生侧 `focus_player` 里先 `ShowWindow` + `SetWindowPos(HWND_TOP)` 再 `force_foreground`；主进程在 150 ms 后补一次 focus，覆盖 Windows 首次激活被拒绝的情况。
+  - 主界面已有的播放器替换路径同样使用两次 focus；关闭后的延迟 focus 由 `player.command` 失败静默忽略。
 
 ### Rust 引擎
 
@@ -521,8 +525,8 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
-- 产物：`release/O11A1 Setup 0.9.75.exe`（266,353,069 字节，SHA-256 `21e26bbae37acbcfbb7b9fb92056cbea33697c95b5daf1d6176bc1396cbafeb9`；含 FFmpeg 与 Chill Round Gothic 三个字重）。
-- `release-0.9.75/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，独立 Agent 快捷方式已删除。
+- 产物：`release/O11A1 Setup 0.9.76.exe`（266,349,233 字节，SHA-256 `5182c3af54c9df6e4efae6f153719d91eac7379162e5b92f8059bb5d398e7386`；含 FFmpeg 与 Chill Round Gothic 三个字重）。
+- `release-0.9.76/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，独立 Agent 快捷方式已删除。
 - 0.9.71 失效视频实测：`BV1Sg411w7T9` 与 `BV1uAa66LEaP` 在 B 站网页和接口均为 `-404`（视频已删除 / 下架），播放器现在显示「视频不存在或已被删除」，按钮为「关闭」；最近 13 个实际打开的 BV 中 11 个正常，只有这两个已下架。
 - 0.9.70 视频卡实测（1280×800，浅色 / 深色）：首页和收藏页均为封面左下作者、右下时长，标题两行，底部播放量在左、发布时间在右；两行标题与 meta 底部对齐；播放量 1.5万绿 / 19.4万蓝 / 376.2万橙，发布时间按天 / 周 / 月 / 季度取色，和移动端 Bilibili 模式一致。
 - 0.9.69 侧栏实测（1046×588 主窗 + 360×588 侧栏）：信息页标题与 BVID 行收紧，四格操作完整；收藏抽屉默认夹 5→6→5、已选 0→1→0，新建收藏夹弹窗可输入并取消；分享复制官方短链；点赞 1262→1263→1262。深色主题下抽屉 / 新建弹窗同样可读。

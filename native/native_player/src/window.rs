@@ -1453,6 +1453,22 @@ fn update_shadow(owner: HWND) {
 /// card replacement: an inactive player swallows the first press as an
 /// activation click, which made the loading card feel undraggable.
 pub fn focus_player(hwnd: HWND) {
+    unsafe {
+        // A player opened from the Electron shell can lose the z-order race
+        // with the main window even when SetForegroundWindow succeeds. Raise it
+        // to the top of the normal windows first; the activation call then
+        // gives it keyboard focus without making it permanently topmost.
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOP),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
     force_foreground(hwnd);
 }
 
