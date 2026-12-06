@@ -33,6 +33,7 @@ function UpPageSkeleton() {
         <div className="skeleton up-skeleton-follow" />
       </section>
       <div className="user-video-tabs up-skeleton-tabs" aria-hidden="true">
+        <div className="skeleton up-skeleton-back" />
         <div className="skeleton up-skeleton-tab" />
         <div className="skeleton up-skeleton-tab" />
       </div>
@@ -60,7 +61,7 @@ function UpVideoSkeleton({ count = 10 }: { count?: number }) {
 }
 
 export default function User({ mid }: { mid: number }) {
-  const { launch, toast } = useApp();
+  const { launch, navigate, toast } = useApp();
   const [info, setInfo] = useState<UpInfo | null>(null);
   const [relation, setRelation] = useState<{ following: number; follower: number } | null>(null);
   const [videos, setVideos] = useState<FeedVideo[]>([]);
@@ -166,6 +167,13 @@ export default function User({ mid }: { mid: number }) {
     }
   };
 
+  const goBack = () => {
+    // The hash router keeps one entry per page, so browser back returns to
+    // wherever this UP page was opened from (home, search, favourites, ...).
+    if (window.history.length > 1) window.history.back();
+    else navigate('home');
+  };
+
   if (loading && !info) return <UpPageSkeleton />;
   if (!info) return <ErrorBox error={error || '没有找到 UP 主'} onRetry={load} />;
 
@@ -198,6 +206,7 @@ export default function User({ mid }: { mid: number }) {
       </section>
 
       <div className="user-video-tabs">
+        <button type="button" className="user-back" onClick={goBack}>返回</button>
         <Tabs
           tabs={ORDER_TABS.map((tab) => tab.label)}
           active={order === 'newest' ? 0 : 1}

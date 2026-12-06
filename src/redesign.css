@@ -2143,7 +2143,25 @@ input[type='number'] { font-variant-numeric: tabular-nums; }
 .user-video-tabs {
   display: flex;
   align-items: center;
+  gap: 16px;
   margin: 0 0 16px;
+}
+.user-back {
+  flex: none;
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card-solid);
+  color: var(--text-dim);
+  font-size: 12px;
+  font-weight: 500;
+  transition: color 0.16s, border-color 0.16s, background 0.16s;
+}
+.user-back:hover {
+  color: var(--text);
+  border-color: var(--line-strong);
+  background: var(--surface-2);
 }
 .user-load-sentinel { height: 1px; }
 
@@ -2199,7 +2217,13 @@ input[type='number'] { font-variant-numeric: tabular-nums; }
   flex: 0 0 auto;
   border-radius: 999px;
 }
-.up-skeleton-tabs { gap: 6px; }
+.up-skeleton-tabs { gap: 16px; }
+.up-skeleton-back {
+  width: 56px;
+  height: 32px;
+  flex: none;
+  border-radius: 999px;
+}
 .up-skeleton-tab {
   width: 72px;
   height: 32px;
