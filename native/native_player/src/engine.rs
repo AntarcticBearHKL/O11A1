@@ -1182,11 +1182,11 @@ impl Engine {
         let initial_aspect = AspectMode::Fit;
         let client = window::client_size(hwnd);
         let scale = window::dpi_scale(hwnd);
-        // Allocate the composition layers to the whole monitor. The sidebar
-        // lane is then already inside a live swapchain, so opening it only
-        // changes the layout and the window rectangle, never the buffers.
-        let monitor = window::monitor_size(hwnd);
-        let surface = (monitor.0.max(client.0), monitor.1.max(client.1));
+        // Start the UI surfaces at the window's real client size. The old
+        // monitor-sized allocation made every click allocate ~2.3M extra UI
+        // pixels before the first frame; fullscreen and maximize grow the
+        // surfaces through `resize` when they actually happen.
+        let surface = (client.0.max(1), client.1.max(1));
         let gpu = Gpu::new().context("create D3D11 device")?;
         log::line("player init gpu ready");
         let video = VideoSurface::new(&gpu, source.width, source.height)
@@ -1197,7 +1197,7 @@ impl Engine {
             &gpu,
             client.0,
             client.1,
-            surface.0.saturating_add(sidebar_lane),
+            surface.0,
             surface.1,
             scale,
         )
@@ -7986,14 +7986,13 @@ impl Engine {
         let lane = self.sidebar_lane_width();
         let width = self.client.0.max(1);
         let height = self.client.1.max(1);
-        let monitor = window::monitor_size(self.hwnd);
         let hwnd = window::create_sidebar(self.hwnd, &self.events)?;
         let mut overlay = match Overlay::new(
             &self.gpu,
             width,
             height,
-            monitor.0.saturating_add(lane),
-            monitor.1,
+            width.saturating_add(lane),
+            height,
             self.scale,
         ) {
             Ok(overlay) => overlay,

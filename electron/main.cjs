@@ -271,16 +271,16 @@ async function launchNativePlayer(options) {
     await engineCall('player.open', { ...record.options, playerId }, 120000);
     record.opened = true;
     record.lastFocused = Date.now();
-    await queueEnqueue(record.options).catch((error) => {
-      console.error('native queue enqueue failed', error);
-    });
-    // The Electron window that owned the click can otherwise keep the
-    // foreground and cover the freshly shown player. Raise the player after
-    // the queue write so the first click never opens a hidden video.
+    // Raise the player before the local queue write: the window is already
+    // visible, and making the user wait for the settings/queue disk write
+    // before it takes foreground reads as a click delay.
     await engineCall('player.command', {
       playerId,
       cmd: 'focus',
     }, 15000).catch(() => {});
+    await queueEnqueue(record.options).catch((error) => {
+      console.error('native queue enqueue failed', error);
+    });
     return playerId;
   } catch (error) {
     nativePlayers.delete(playerId);

@@ -366,8 +366,33 @@ fn resolve_bilibili(bvid: &str, config: &PlayerConfig) -> Result<ResolvedSource>
             }
         };
         let session_ms = session_started.elapsed().as_millis();
-        let view_started = Instant::now();
-        let detail = match session.video_view(&bvid_owned).await {
+        let parallel_started = Instant::now();
+        // A feed card already knows the cid. Start video metadata and playurl
+        // together in that case: the old path waited for video_view before even
+        // asking for the stream, which added half a second to every click.
+        let known_cid = config.cid.filter(|cid| *cid > 0);
+        let view_fut = session.video_view(&bvid_owned);
+        let play_fut = async {
+            match known_cid {
+                Some(cid) => Some(session.playurl(&bvid_owned, cid).await),
+                None => None,
+            }
+        };
+        let resume_fut = async {
+            match known_cid {
+                Some(cid) if config.start_ms == 0 && !config.is_live => {
+                    // The final duration is re-checked after playurl, exactly
+                    // like the sequential path; passing `0` here only means the
+                    // hint is not known yet.
+                    resume_position(&session, &bvid_owned, cid, 0, logged_in).await
+                }
+                _ => None,
+            }
+        };
+        let (view_result, play_result, mut remote_resume_ms) =
+            tokio::join!(view_fut, play_fut, resume_fut);
+        let parallel_ms = parallel_started.elapsed().as_millis();
+        let detail = match view_result {
             Ok(detail) => detail,
             Err(error) => {
                 // Deleted/private videos already carry a viewer-facing message;
@@ -383,34 +408,32 @@ fn resolve_bilibili(bvid: &str, config: &PlayerConfig) -> Result<ResolvedSource>
                 return Err(error).with_context(|| format!("video_view {bvid_owned}"));
             }
         };
-        let view_ms = view_started.elapsed().as_millis();
-        let cid = config.cid.unwrap_or(detail.cid as u64);
-        // The resume lookup only needs `cid`; run it beside `playurl` instead
-        // of adding a third round-trip after it. A fresh video has no history
-        // row, so waiting the full timeout on the critical path was pure
-        // startup latency.
-        let history_duration_ms = detail.duration.saturating_mul(1000);
-        let resume_fut = async {
-            if config.start_ms == 0 && !config.is_live {
-                resume_position(
-                    &session,
-                    &bvid_owned,
-                    cid,
-                    history_duration_ms,
-                    logged_in,
-                )
-                .await
-            } else {
-                None
+        let cid = known_cid.unwrap_or(detail.cid as u64);
+        let mut fallback_play_ms = 0;
+        let info = match play_result {
+            Some(result) => result.with_context(|| format!("playurl {bvid_owned} cid={cid}"))?,
+            None => {
+                let play_started = Instant::now();
+                let result = session
+                    .playurl(&bvid_owned, cid)
+                    .await
+                    .with_context(|| format!("playurl {bvid_owned} cid={cid}"))?;
+                fallback_play_ms = play_started.elapsed().as_millis();
+                result
             }
         };
-        let play_started = Instant::now();
-        let (play_result, remote_resume_ms) =
-            tokio::join!(session.playurl(&bvid_owned, cid), resume_fut);
-        let play_ms = play_started.elapsed().as_millis();
-        let info = play_result.with_context(|| format!("playurl {bvid_owned} cid={cid}"))?;
+        if known_cid.is_none() && config.start_ms == 0 && !config.is_live {
+            remote_resume_ms = resume_position(
+                &session,
+                &bvid_owned,
+                cid,
+                detail.duration.saturating_mul(1000),
+                logged_in,
+            )
+            .await;
+        }
         log::line(&format!(
-            "source timing bvid={bvid_owned} session_ms={session_ms} video_view_ms={view_ms} playurl_resume_ms={play_ms} history_resume_ms={remote_resume_ms:?}"
+            "source timing bvid={bvid_owned} session_ms={session_ms} parallel_ms={parallel_ms} fallback_play_ms={fallback_play_ms} history_resume_ms={remote_resume_ms:?}"
         ));
         // GPU-only: keep exactly the representations NVDEC accepted in this
         // process. The quality menu and the selection both read this list, so

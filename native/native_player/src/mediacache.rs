@@ -129,7 +129,20 @@ pub struct CachedMedia {
 static REGISTRY: OnceLock<Mutex<HashMap<String, Arc<CachedMedia>>>> = OnceLock::new();
 static PORT: OnceLock<u16> = OnceLock::new();
 static PORT_LOCK: Mutex<()> = Mutex::new(());
-static PREPARE_LOCK: Mutex<()> = Mutex::new(());
+/// Cache preparation is serialised per media id, not process-wide. Audio and
+/// video of the same player (and two players' sources) used to queue behind a
+/// single global lock while one representation probed the CDN, which delayed
+/// the decoder open by most of a second. Same-id preparation still takes one
+/// shard, so the sparse file cannot be created twice.
+const PREPARE_SHARDS: usize = 16;
+static PREPARE_LOCKS: [Mutex<()>; PREPARE_SHARDS] = [const { Mutex::new(()) }; PREPARE_SHARDS];
+
+fn prepare_lock(id: &str) -> &'static Mutex<()> {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    id.hash(&mut hasher);
+    &PREPARE_LOCKS[(hasher.finish() as usize) % PREPARE_SHARDS]
+}
 /// Bytes pulled from the CDN by every cache worker in this process. The
 /// player HUD samples this instead of the decoder process's loopback reads.
 static NETWORK_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -687,8 +700,9 @@ fn prepare_workers(
         }
     }
     // Two players (or the playlist prefetcher and a player) can ask for the
-    // same key at once. Only one must create/truncate the sparse file.
-    let _prepare_guard = PREPARE_LOCK.lock().ok()?;
+    // same key at once. Only one must create/truncate the sparse file. The
+    // shard is chosen by media id, so audio and video prepare independently.
+    let _prepare_guard = prepare_lock(&id).lock().ok()?;
     if let Ok(map) = registry().lock() {
         if let Some(existing) = map.get(&id) {
             if !existing.failed() {
