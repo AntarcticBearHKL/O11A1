@@ -28,8 +28,15 @@ $ffmpegSdkBin = Join-Path $env:FFMPEG_DIR 'bin'
 
 Push-Location $engine
 try {
+  # PowerShell 5.1 turns anything cargo writes to stderr (a warning, or the
+  # "Compiling" progress lines) into a terminating error while
+  # ErrorActionPreference is Stop. Let the native exit code decide instead.
+  $previous = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
   & $cargo build --release
-  if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
+  $code = $LASTEXITCODE
+  $ErrorActionPreference = $previous
+  if ($code -ne 0) { throw "cargo build failed ($code)" }
 } finally {
   Pop-Location
 }
