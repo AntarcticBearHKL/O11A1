@@ -1637,6 +1637,7 @@ impl Engine {
             started_at: Instant::now(),
         };
         engine.sync_shared();
+        engine.prewarm_sidebar_window();
         log::line(&format!(
             "player state applied path={} volume={} muted={} speed={:.2} aspect={} brightness={:.2} audio_only={} ontop={} danmaku={} qn={:?} codecid={:?} audio_index={:?}",
             crate::state::state_path().display(),
@@ -5629,8 +5630,30 @@ impl Engine {
             // 4K frame upload needs.
             let now = Instant::now();
             let fast_ui = self.ui_fast();
+            let pill_animating = if self.sidebar_external {
+                self.sidebar_window
+                    .as_ref()
+                    .map(|window| window.overlay.sidebar_pill_animating())
+                    .unwrap_or(false)
+            } else {
+                self.overlay.sidebar_pill_animating()
+            };
             let hz = if fast_ui {
-                self.monitor_hz.clamp(60, 120) as f32
+                let native = self.monitor_hz.clamp(60, 120) as f32;
+                if self.sidebar_open || self.danmaku_popup {
+                    // The open lane/popup repaints a large, mostly static
+                    // surface. Keep 60 Hz only while its tab pill glides;
+                    // otherwise idle at 10 Hz and let interactions/typing set
+                    // `ui_dirty` for an immediate frame. This leaves the
+                    // 120 Hz presentation loop enough room for the picture.
+                    if pill_animating {
+                        native.min(60.0)
+                    } else {
+                        10.0
+                    }
+                } else {
+                    native
+                }
             } else {
                 10.0
             };
@@ -7994,11 +8017,32 @@ impl Engine {
             width,
             height,
         });
-        window::show_sidebar(self.hwnd, &self.events, true);
         log::line(&format!(
             "sidebar window created client={width}x{height} lane={lane}"
         ));
         Ok(())
+    }
+
+    /// Build the external lane window and its D2D/composition resources while
+    /// the player is still opening. Creating the extra swapchain on the first
+    /// sidebar click used to block the presentation loop long enough to show
+    /// up as a video stutter; doing it behind the loading splash keeps the
+    /// first open immediate.
+    fn prewarm_sidebar_window(&mut self) {
+        if self.external || self.mini || self.fullscreen || self.sidebar_window.is_some() {
+            return;
+        }
+        let started = Instant::now();
+        match self.ensure_sidebar_window() {
+            Ok(()) => {
+                window::show_sidebar(self.hwnd, &self.events, false);
+                log::line(&format!(
+                    "sidebar window prewarmed in {:.1}ms",
+                    started.elapsed().as_secs_f32() * 1000.0
+                ));
+            }
+            Err(error) => log::line(&format!("sidebar window prewarm failed: {error:#}")),
+        }
     }
 
     fn sync_sidebar_window(&mut self) {
@@ -8048,6 +8092,8 @@ impl Engine {
     }
 
     fn set_sidebar(&mut self, open: bool, tab: SidebarTab) {
+        let sidebar_started = Instant::now();
+        let was_open = self.sidebar_open;
         self.restore_live_danmaku();
         self.close_dm_menu();
         if self.fav_picker.take().is_some() {
@@ -8068,6 +8114,7 @@ impl Engine {
         // Fullscreen: there is no outside space, so it is drawn over the
         // picture inside the player. Neither mode grows the player window.
         let target = window::client_size(self.hwnd);
+        let size_changed = target.0 != self.client.0 || target.1 != self.client.1;
         self.client = target;
         self.sidebar_external = self.sidebar_should_external();
         if let Err(error) = self.overlay.resize(target.0, target.1, self.scale) {
@@ -8082,19 +8129,33 @@ impl Engine {
             self.center_sidebar_episode();
         }
         if self.sidebar_external {
-            self.sync_sidebar_window();
+            // A tab switch keeps the same visible lane window; only size
+            // changes and the first open need to sync/position/show it.
+            if !was_open || self.sidebar_window.is_none() {
+                self.sync_sidebar_window();
+            }
         } else {
             self.hide_sidebar_window();
         }
 
         // The video never moves for the lane; only the overlay/sidebar window
-        // visibility changes.
-        self.update_video_rect_at(target.0, target.1);
-        self.draw_ui_now();
-
+        // visibility changes. Recomputing the video transforms and relaying
+        // out every active danmaku is both unnecessary and the main reason a
+        // sidebar tab switch used to hitch the picture.
+        if size_changed {
+            self.update_video_rect_at(target.0, target.1);
+        }
+        // Do not paint synchronously inside the click handler: a full sidebar
+        // draw here delays the video present that immediately follows. Mark
+        // the UI dirty and let the loop paint on this same iteration.
+        self.next_ui_draw = Instant::now();
         self.ui_dirty = true;
         if open {
-            log::line(&format!("sidebar=1 tab={}", tab.label()));
+            log::line(&format!(
+                "sidebar=1 tab={} took_ms={:.1}",
+                tab.label(),
+                sidebar_started.elapsed().as_secs_f32() * 1000.0
+            ));
             self.on_sidebar_tab(tab);
         } else {
             log::line("sidebar=0");
@@ -8126,7 +8187,14 @@ impl Engine {
 
     fn on_sidebar_tab(&mut self, tab: SidebarTab) {
         match tab {
-            SidebarTab::Comments => self.request_comments(true),
+            SidebarTab::Comments => {
+                // Switching back to an already loaded list should not refetch
+                // and remeasure it; the sort buttons and near-bottom autoload
+                // still refresh it explicitly.
+                if self.comments.is_empty() && !self.comments_loading {
+                    self.request_comments(true);
+                }
+            }
             SidebarTab::History => {
                 if self.history_dates.is_empty() && !self.history_dates_loading {
                     self.request_history_dates();

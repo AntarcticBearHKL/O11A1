@@ -2062,6 +2062,14 @@ impl Overlay {
     pub fn resize(&mut self, width: u32, height: u32, scale: f32) -> Result<()> {
         let width = width.max(1);
         let height = height.max(1);
+        // Tab switches and repeated sidebar opens ask for the same client size;
+        // rebuilding the layout and waking the swapchain is pure overhead there.
+        if width == self.width
+            && height == self.height
+            && (self.layout.scale - scale.max(0.75)).abs() < 1e-4
+        {
+            return Ok(());
+        }
         // Grow the allocation only when the client really exceeds it. The
         // normal sidebar open/close changes the layout but keeps the surface,
         // so no ResizeBuffers (and no blank composition frame) happens there.
@@ -4271,6 +4279,16 @@ impl Overlay {
 
         let enter = model.comments_enter.clamp(0.0, 1.0);
         let offset = (1.0 - enter) * 10.0 * s;
+        // Rows may start above the list top while scrolling, but they must
+        // never paint into the pinned composer strip at the bottom.
+        let list_clip = windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
+            left: content.left,
+            top: content.top,
+            right: content.right,
+            bottom: list_bottom,
+        };
+        self.d2d
+            .PushAxisAlignedClip(&list_clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         let layer = if enter < 0.995 {
             unsafe { self.d2d.CreateLayer(None).ok() }
         } else {
@@ -4600,6 +4618,7 @@ impl Overlay {
         if layer.is_some() {
             unsafe { self.d2d.PopLayer() };
         }
+        self.d2d.PopAxisAlignedClip();
         self.draw_comments_compose(model, layout);
     }
 
@@ -4664,6 +4683,23 @@ impl Overlay {
             },
             0,
         );
+        if model.comment_input_focus && caret_visible() {
+            let width = if model.comment_input.is_empty() {
+                0.0
+            } else {
+                self.text_width(model.comment_input.as_str(), &self.comment_meta_format)
+            };
+            let x = (input.left + 10.0 * s + width).min(input.right - 6.0 * s);
+            self.fill(
+                Rect {
+                    left: x,
+                    top: input.top + 7.0 * s,
+                    right: x + 1.5 * s,
+                    bottom: input.bottom - 7.0 * s,
+                },
+                &self.accent_blue,
+            );
+        }
 
         let send = layout.comments_send;
         let can_send = !model.comment_input.trim().is_empty() && !model.comment_sending;
@@ -6949,14 +6985,10 @@ impl Overlay {
     unsafe fn draw_danmaku_popup(&mut self, model: &UiModel, layout: &Layout) {
         let s = layout.scale;
         let popup = layout.popup;
-        let rounded = D2D1_ROUNDED_RECT {
-            rect: to_d2d(popup),
-            radiusX: 10.0 * s,
-            radiusY: 10.0 * s,
-        };
-        self.d2d.FillRoundedRectangle(&rounded, &self.toast_bg);
-        self.d2d
-            .DrawRoundedRectangle(&rounded, &self.panel_border, 1.0 * s, None);
+        // Same opaque warm-paper material as the toolbar: the popup used to
+        // be a translucent dark toast, which let the video read through the
+        // controls and made the settings text noisy.
+        self.draw_home_panel(popup, 10.0 * s, popup, model.light_sidebar);
         self.text(
             "弹幕设置",
             popup.left + 16.0 * s,
@@ -7123,6 +7155,23 @@ impl Overlay {
             },
             0,
         );
+        if focused && caret_visible() {
+            let width = if placeholder {
+                0.0
+            } else {
+                self.text_width(text, &self.comment_body_format)
+            };
+            let x = (rect.left + 9.0 * s + width).min(rect.right - 5.0 * s);
+            self.fill(
+                Rect {
+                    left: x,
+                    top: rect.top + 7.0 * s,
+                    right: x + 1.5 * s,
+                    bottom: rect.bottom - 7.0 * s,
+                },
+                &self.accent_blue,
+            );
+        }
     }
 
     /// One popup boolean row: left label plus a right-aligned hollow pill.
@@ -9124,6 +9173,17 @@ fn format_date(unix: i64) -> String {
     let days = unix / 86_400;
     let (year, month, day) = o11a1::civil_from_days(days);
     format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// Blink phase for focused text fields. The UI redraws at monitor rate while
+/// a lane or popup is open, so a time-based value is enough; no timer state is
+/// needed in the overlay.
+fn caret_visible() -> bool {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    (millis / 500) % 2 == 0
 }
 
 /// Relative comment time for the row's second header line.
