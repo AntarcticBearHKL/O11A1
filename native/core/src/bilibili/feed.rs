@@ -4609,6 +4609,9 @@ pub struct VideoDetail {
     pub owner_mid: i64,
     /// UP主 avatar from the `owner.face` block; empty when omitted.
     pub owner_face: String,
+    /// Co-authors of a joint submission (`staff`), primary owner included when
+    /// the payload repeats them. Empty for ordinary single-uploader videos.
+    pub staff: Vec<VideoStaff>,
     pub stat_view: u64,
     pub stat_danmaku: u64,
     pub stat_like: u64,
@@ -4623,6 +4626,16 @@ pub struct VideoDetail {
     /// to derive which tiers a video can possibly offer.
     pub width: u32,
     pub height: u32,
+}
+
+/// One co-author listed in a joint submission's `staff` array.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct VideoStaff {
+    pub mid: i64,
+    pub name: String,
+    pub face: String,
+    /// Role label, e.g. `UP主`, `参演`, `策划`; may be empty.
+    pub title: String,
 }
 
 /// One 分P of a video.
@@ -4693,6 +4706,23 @@ fn detail_from_view(data: ViewData) -> VideoDetail {
         Some(owner) => (owner.name, owner.mid, normalize_url(&owner.face)),
         None => (String::new(), 0, String::new()),
     };
+    let staff: Vec<VideoStaff> = data
+        .staff
+        .into_iter()
+        .filter_map(|member| {
+            let mid = member.mid;
+            let name = member.name.trim().to_string();
+            if mid <= 0 || name.is_empty() {
+                return None;
+            }
+            Some(VideoStaff {
+                mid,
+                name,
+                face: normalize_url(&member.face),
+                title: member.title.trim().to_string(),
+            })
+        })
+        .collect();
     let stat = data.stat.unwrap_or_default();
     // 分P: every page keeps the payload's own numbering; the title falls back to
     // `P{n}` only when the upload left `part` empty.
@@ -4736,6 +4766,7 @@ fn detail_from_view(data: ViewData) -> VideoDetail {
         owner_name,
         owner_mid,
         owner_face,
+        staff,
         stat_view: stat.view,
         stat_danmaku: stat.danmaku,
         stat_like: stat.like,
@@ -4782,6 +4813,9 @@ pub(super) struct ViewData {
     pub(super) tname: String,
     #[serde(default)]
     pub(super) owner: Option<ViewOwner>,
+    /// Joint-submission co-authors. Same shape as the mobile detail payload.
+    #[serde(default)]
+    pub(super) staff: Vec<ViewStaff>,
     #[serde(default)]
     pub(super) stat: Option<ViewStat>,
     #[serde(default)]
@@ -4811,6 +4845,18 @@ pub(super) struct ViewOwner {
     pub(super) name: String,
     #[serde(default, deserialize_with = "de_string_lenient")]
     pub(super) face: String,
+}
+
+#[derive(Deserialize, Default)]
+pub(super) struct ViewStaff {
+    #[serde(default)]
+    mid: i64,
+    #[serde(default)]
+    name: String,
+    #[serde(default, deserialize_with = "de_string_lenient")]
+    face: String,
+    #[serde(default)]
+    title: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -5018,6 +5064,29 @@ mod season_tests {
         assert_eq!(detail.stat_favorite, 15);
         assert_eq!(detail.stat_reply, 16);
         assert_eq!(detail.stat_share, 17);
+    }
+
+    #[test]
+    fn joint_submission_staff_is_exposed() {
+        let detail = detail(
+            r#"{
+                "bvid": "BV0000000010",
+                "aid": 1010,
+                "cid": 5010,
+                "title": "联合投稿示例",
+                "owner": { "mid": 77, "name": "主投", "face": "//i0.hdslb.com/a.jpg" },
+                "staff": [
+                    { "mid": 77, "name": "主投", "face": "//i0.hdslb.com/a.jpg", "title": "UP主" },
+                    { "mid": 88, "name": "参演", "face": "//i0.hdslb.com/b.jpg", "title": "参演" },
+                    { "mid": 0, "name": "无效", "face": "", "title": "参演" }
+                ]
+            }"#,
+        );
+        assert_eq!(detail.staff.len(), 2);
+        assert_eq!(detail.staff[0].mid, 77);
+        assert_eq!(detail.staff[1].mid, 88);
+        assert_eq!(detail.staff[1].face, "https://i0.hdslb.com/b.jpg");
+        assert_eq!(detail.staff[1].title, "参演");
     }
 
     #[test]

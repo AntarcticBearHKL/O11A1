@@ -24,11 +24,23 @@ pub struct PageData {
 }
 
 #[derive(Clone, Default)]
+pub struct OwnerData {
+    pub mid: i64,
+    pub name: String,
+    pub face: Option<ImageData>,
+    /// Joint-submission role label, e.g. `UP主` / `参演` / `策划`.
+    pub role: String,
+}
+
+#[derive(Clone, Default)]
 pub struct InfoData {
     pub aid: i64,
     pub owner: String,
     pub owner_mid: i64,
     pub owner_face: Option<ImageData>,
+    /// Every collaborator on a joint submission, primary owner first. Empty
+    /// for local/direct sources; the primary fields above remain the fallback.
+    pub owners: Vec<OwnerData>,
     pub title: String,
     pub views: u64,
     pub pubdate: i64,
@@ -509,17 +521,76 @@ fn load_info(session: &o11a1::bilibili::Session, bvid: &str, cid: u64) -> Result
             let id = IMAGE_ID.fetch_add(1, Ordering::Relaxed);
             image(id, data)
         });
-    let owner_face = if detail.owner_face.trim().is_empty() {
-        None
-    } else {
-        runtime
-            .block_on(session.fetch_thumb(&detail.owner_face))
-            .ok()
-            .map(|data| {
+    // Joint submissions list every collaborator in `staff`. Build one ordered
+    // owner list (primary first), merge repeated staff rows, then fetch all
+    // avatars concurrently so the info tab does not pay one round trip each.
+    let mut owner_specs: Vec<(i64, String, String, String)> = Vec::new();
+    let primary_role = detail
+        .staff
+        .iter()
+        .find(|member| member.mid == detail.owner_mid)
+        .map(|member| member.title.clone())
+        .unwrap_or_default();
+    if detail.owner_mid > 0 || !detail.owner_name.trim().is_empty() {
+        owner_specs.push((
+            detail.owner_mid,
+            detail.owner_name.clone(),
+            detail.owner_face.clone(),
+            primary_role,
+        ));
+    }
+    for member in &detail.staff {
+        if member.mid <= 0 || member.name.trim().is_empty() {
+            continue;
+        }
+        if let Some(existing) = owner_specs.iter_mut().find(|spec| spec.0 == member.mid) {
+            if existing.1.trim().is_empty() {
+                existing.1 = member.name.clone();
+            }
+            if existing.2.trim().is_empty() {
+                existing.2 = member.face.clone();
+            }
+            if existing.3.trim().is_empty() {
+                existing.3 = member.title.clone();
+            }
+        } else {
+            owner_specs.push((
+                member.mid,
+                member.name.clone(),
+                member.face.clone(),
+                member.title.clone(),
+            ));
+        }
+    }
+    let face_urls: Vec<String> = owner_specs
+        .iter()
+        .map(|spec| spec.2.clone())
+        .collect();
+    let fetched_faces = runtime.block_on(async {
+        futures::future::join_all(face_urls.iter().map(|url| async {
+            let url = url.trim();
+            if url.is_empty() {
+                None
+            } else {
+                session.fetch_thumb(url).await.ok()
+            }
+        }))
+        .await
+    });
+    let owners: Vec<OwnerData> = owner_specs
+        .into_iter()
+        .zip(fetched_faces)
+        .map(|((mid, name, _, role), face)| OwnerData {
+            mid,
+            name,
+            face: face.map(|data| {
                 let id = IMAGE_ID.fetch_add(1, Ordering::Relaxed);
                 image(id, data)
-            })
-    };
+            }),
+            role,
+        })
+        .collect();
+    let owner_face = owners.first().and_then(|owner| owner.face.clone());
     let pages: Vec<PageData> = detail
         .pages
         .iter()
@@ -531,9 +602,10 @@ fn load_info(session: &o11a1::bilibili::Session, bvid: &str, cid: u64) -> Result
         .collect();
     let current_page = pages.iter().position(|page| page.cid == cid).unwrap_or(0);
     log::line(&format!(
-        "detail info bvid={bvid} aid={} owner={:?} pages={} cover={}",
+        "detail info bvid={bvid} aid={} owner={:?} owners={} pages={} cover={}",
         detail.aid,
         detail.owner_name,
+        owners.len(),
         pages.len(),
         u8::from(cover.is_some())
     ));
@@ -542,6 +614,7 @@ fn load_info(session: &o11a1::bilibili::Session, bvid: &str, cid: u64) -> Result
         owner: detail.owner_name,
         owner_mid: detail.owner_mid,
         owner_face,
+        owners,
         title: detail.title,
         views: detail.stat_view,
         pubdate: detail.pubdate,

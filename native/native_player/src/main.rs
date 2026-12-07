@@ -13,6 +13,7 @@
 //!   BILI_PLAYER_QA    comma list: seek,pause,resume,interp,enhance,anime,shot,
 //!                     stats,mute,fullscreen,mini,aspect,ontop,bright,
 //!                     audioonly,speedup,speeddown,sidebar,info,episodes,
+//!                     owner_next,
 //!                     comments,performance,settings,dmpopup,chrome,
 //!                     comments_time,like,coin,fav,page2,quality,
 //!                     quality_low,quality_next,quality_locked,audio_menu,

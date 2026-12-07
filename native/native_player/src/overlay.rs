@@ -348,6 +348,15 @@ struct CommentRowLayout {
 }
 
 #[derive(Clone, Default)]
+pub struct OwnerUi {
+    pub mid: i64,
+    pub name: String,
+    pub face: Option<ImageData>,
+    /// `UP主` / `参演` / `策划` from a joint submission; empty for a normal video.
+    pub role: String,
+}
+
+#[derive(Clone, Default)]
 pub struct InfoUi {
     pub title: String,
     /// BV id for regular videos, or `av<aid>` when only the numeric id is
@@ -356,6 +365,10 @@ pub struct InfoUi {
     pub owner: String,
     pub owner_mid: i64,
     pub owner_face: Option<ImageData>,
+    /// All collaborators, primary owner first. Empty for local/direct sources.
+    pub owners: Vec<OwnerUi>,
+    /// Index of the owner currently shown in the uploader card.
+    pub owner_index: usize,
     pub views: u64,
     pub pubdate: i64,
     pub likes: u64,
@@ -365,6 +378,32 @@ pub struct InfoUi {
     pub description: String,
     pub pages: Vec<PageUi>,
     pub current_page: usize,
+}
+
+/// Hit and visual slots for the owner pager dots at the bottom of the uploader
+/// card. The count comes from the detail payload, so this cannot live in
+/// `Layout`; the overlay and the engine's hit test both call it.
+pub fn owner_dot_rects(rect: Rect, s: f32, count: usize) -> Vec<Rect> {
+    if count < 2 {
+        return Vec::new();
+    }
+    let inner = (rect.width() - 24.0 * s).max(1.0);
+    let hit = (14.0 * s).min((inner / count as f32).max(8.0 * s));
+    let gap = ((inner - hit * count as f32) / (count as f32 - 1.0)).clamp(0.0, 6.0 * s);
+    let total = hit * count as f32 + gap * (count as f32 - 1.0);
+    let start = rect.left + (rect.width() - total) * 0.5;
+    let center_y = rect.bottom - 13.0 * s;
+    (0..count)
+        .map(|index| {
+            let left = start + index as f32 * (hit + gap);
+            Rect {
+                left,
+                top: center_y - hit * 0.5,
+                right: left + hit,
+                bottom: center_y + hit * 0.5,
+            }
+        })
+        .collect()
 }
 
 #[derive(Clone, Default)]
@@ -3047,8 +3086,9 @@ impl Overlay {
             },
         );
 
-        // Uploader card: 54px avatar inside a soft ring, 18px name, UID line
-        // and the UP主 tag. The whole card is the main-window profile target.
+        // Uploader card: the mobile owner deck flattened for mouse input. A
+        // joint submission shows the selected collaborator with pager dots;
+        // dots switch owners, clicking the card opens the selected profile.
         let owner_rect = shifted(layout.info_owner);
         let owner_round = D2D1_ROUNDED_RECT {
             rect: to_d2d(owner_rect),
@@ -3057,10 +3097,35 @@ impl Overlay {
         };
         self.d2d
             .FillRoundedRectangle(&owner_round, &self.sidebar_chip);
-        let owner = if info.owner.trim().is_empty() {
-            "未知 UP 主"
+        let owners = &info.owners;
+        let owner_count = owners.len();
+        let owner_index = if owner_count > 0 {
+            info.owner_index.min(owner_count - 1)
         } else {
-            info.owner.as_str()
+            0
+        };
+        let selected_owner = owners.get(owner_index);
+        let owner_missing = owner_count == 0 && info.owner.trim().is_empty();
+        let owner = selected_owner
+            .map(|entry| entry.name.trim())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| {
+                if info.owner.trim().is_empty() {
+                    "未知 UP 主"
+                } else {
+                    info.owner.as_str()
+                }
+            });
+        let owner_mid = selected_owner
+            .map(|entry| entry.mid)
+            .unwrap_or(info.owner_mid);
+        let owner_role = selected_owner
+            .map(|entry| entry.role.trim())
+            .unwrap_or("");
+        let owner_face = if owner_count > 0 {
+            selected_owner.and_then(|entry| entry.face.as_ref())
+        } else {
+            info.owner_face.as_ref()
         };
         let ring_size = 60.0 * s;
         let avatar_size = 54.0 * s;
@@ -3088,9 +3153,7 @@ impl Overlay {
             },
             &self.sidebar_avatar_bg,
         );
-        let face_drawn = info
-            .owner_face
-            .as_ref()
+        let face_drawn = owner_face
             .map(|image| self.draw_image_circular(image, avatar))
             .unwrap_or(false);
         if !face_drawn {
@@ -3126,18 +3189,22 @@ impl Overlay {
                 bottom: owner_rect.top + 56.0 * s,
             },
             &self.title_format,
-            if info.owner.trim().is_empty() {
+            if owner_missing {
                 &self.sidebar_text_faint
             } else {
                 &self.sidebar_text
             },
             0,
         );
-        let owner_meta = if info.owner_mid > 0 {
-            format!("UID {}", info.owner_mid)
+        let mut owner_meta = if owner_mid > 0 {
+            format!("UID {owner_mid}")
         } else {
             "UP主".to_string()
         };
+        if owner_count > 1 && !owner_role.is_empty() && owner_role != "UP主" {
+            owner_meta.push_str(" · ");
+            owner_meta.push_str(owner_role);
+        }
         self.text_box(
             &owner_meta,
             Rect {
@@ -3150,8 +3217,13 @@ impl Overlay {
             &self.sidebar_text_dim,
             0,
         );
+        let owner_tag = if owner_count > 1 {
+            format!("{} / {}", owner_index + 1, owner_count)
+        } else {
+            "UP主".to_string()
+        };
         self.text_box(
-            "UP主",
+            &owner_tag,
             Rect {
                 left: owner_rect.right - 56.0 * s,
                 top: owner_rect.top + 44.0 * s,
@@ -3162,6 +3234,43 @@ impl Overlay {
             &self.sidebar_text_faint,
             2,
         );
+        if owner_count > 1 {
+            for (index, dot) in owner_dot_rects(owner_rect, s, owner_count)
+                .iter()
+                .enumerate()
+            {
+                let active = index == owner_index;
+                let hot = model
+                    .pointer
+                    .map(|(x, y)| dot.contains(x, y))
+                    .unwrap_or(false);
+                let radius = if active {
+                    2.9 * s
+                } else if hot {
+                    2.5 * s
+                } else {
+                    2.1 * s
+                };
+                let brush = if active {
+                    &self.accent_blue
+                } else if hot {
+                    &self.sidebar_text
+                } else {
+                    &self.sidebar_text_faint
+                };
+                self.d2d.FillEllipse(
+                    &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                        point: Vector2::new(
+                            (dot.left + dot.right) * 0.5,
+                            (dot.top + dot.bottom) * 0.5,
+                        ),
+                        radiusX: radius,
+                        radiusY: radius,
+                    },
+                    brush,
+                );
+            }
+        }
 
         // Meta row: BVID + copy on the left, play count and date on the right.
         let stats = shifted(layout.info_stats);
@@ -9403,6 +9512,27 @@ mod tests {
             600_000
         );
         assert!(!episode_watch(&part(0, 5_000), false, 0, 0).finished);
+    }
+
+    #[test]
+    fn owner_dots_fit_the_uploader_card() {
+        let card = Rect {
+            left: 10.0,
+            top: 20.0,
+            right: 346.0,
+            bottom: 128.0,
+        };
+        assert!(owner_dot_rects(card, 1.0, 1).is_empty());
+        let dots = owner_dot_rects(card, 1.0, 3);
+        assert_eq!(dots.len(), 3);
+        for dot in &dots {
+            assert!(dot.left >= card.left && dot.right <= card.right);
+            assert!(dot.top >= card.top && dot.bottom <= card.bottom);
+        }
+        assert!(dots.windows(2).all(|pair| pair[0].right <= pair[1].left));
+        let many = owner_dot_rects(card, 1.0, 12);
+        assert_eq!(many.len(), 12);
+        assert!(many.last().unwrap().right <= card.right);
     }
 
     #[test]

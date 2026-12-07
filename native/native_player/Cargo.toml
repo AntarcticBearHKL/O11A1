@@ -9,6 +9,7 @@ description = "O11A1 native video player — Win32 + DirectComposition + D3D11 +
 # player window itself never touches Slint (see README).
 o11a1 = { package = "o11a1-core", path = "../core" }
 anyhow = "1"
+futures = "0.3"
 # The QA screenshot hook writes a PNG; the external verification uses
 # CopyFromScreen, but `BILI_PLAYER_QA=shot` needs its own save.
 image = { version = "0.25", default-features = false, features = ["png"] }

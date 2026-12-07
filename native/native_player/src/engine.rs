@@ -40,7 +40,7 @@ use crate::overlay::{
     cue_card_layout, dm_menu_rect, dm_menu_row, dm_report_rect, dm_report_row, settings_menu_height,
     AudioRowUi, ChoiceRowUi, CommentUi, CueLayout, CueUi, DanmakuMenuUi, FavFolderUi,
     FavPickerUi, ImageData, InfoUi,
-    Overlay, PageUi, QualityRowUi, Rect, ReplyUi, SettingsMenu, SidebarTab, StoryboardCellUi,
+    Overlay, OwnerUi, PageUi, QualityRowUi, Rect, ReplyUi, SettingsMenu, SidebarTab, StoryboardCellUi,
     ToastUi, UiModel, UndoToastUi, DM_MENU_BLOCK, DM_MENU_COPY, DM_MENU_LABELS, DM_MENU_LIKE,
     DM_MENU_REPORT, DM_REPORT_LABELS, HEAT_BUCKETS, PERFORMANCE_CONTENT_H, SETTINGS_ROWS,
     TB_COMMENTS, TB_DANMAKU, TB_INFO, TB_MUTE, TB_PERF, TB_PRECISION, TB_SERIES, TB_SETTINGS,
@@ -1072,6 +1072,7 @@ enum QaKind {
     Sidebar,
     SidebarInfo,
     InfoCopy,
+    OwnerNext,
     SidebarEpisodes,
     SidebarComments,
     SidebarPerformance,
@@ -1543,6 +1544,8 @@ impl Engine {
                 owner: String::new(),
                 owner_mid: 0,
                 owner_face: None,
+                owners: Vec::new(),
+                owner_index: 0,
                 views: 0,
                 pubdate: 0,
                 likes: 0,
@@ -4581,6 +4584,16 @@ impl Engine {
                         self.source.bvid.as_deref().unwrap_or("-")
                     ));
                 }
+                let owners: Vec<OwnerUi> = info
+                    .owners
+                    .iter()
+                    .map(|owner| OwnerUi {
+                        mid: owner.mid,
+                        name: owner.name.clone(),
+                        face: owner.face.clone(),
+                        role: owner.role.clone(),
+                    })
+                    .collect();
                 self.info = Some(InfoUi {
                     title: info.title,
                     video_id: self
@@ -4598,6 +4611,8 @@ impl Engine {
                     owner: info.owner,
                     owner_mid: info.owner_mid,
                     owner_face: info.owner_face,
+                    owners,
+                    owner_index: 0,
                     views: info.views,
                     pubdate: info.pubdate,
                     likes: info.likes,
@@ -8229,8 +8244,31 @@ impl Engine {
                     return self.handle_fav_picker_click(x, y, layout);
                 }
                 let y = y + self.sidebar_scroll;
+                if let Some(info) = self.info.as_ref() {
+                    if info.owners.len() > 1 {
+                        let dots = crate::overlay::owner_dot_rects(
+                            layout.info_owner,
+                            self.scale,
+                            info.owners.len(),
+                        );
+                        if let Some(index) = dots.iter().position(|dot| dot.contains(x, y)) {
+                            if let Some(info) = self.info.as_mut() {
+                                info.owner_index = index;
+                            }
+                            self.ui_dirty = true;
+                            return true;
+                        }
+                    }
+                }
                 if layout.info_owner.contains(x, y) {
-                    if let Some(mid) = self.info.as_ref().map(|info| info.owner_mid).filter(|mid| *mid > 0) {
+                    let mid = self.info.as_ref().and_then(|info| {
+                        info.owners
+                            .get(info.owner_index)
+                            .map(|owner| owner.mid)
+                            .filter(|mid| *mid > 0)
+                            .or_else(|| (info.owner_mid > 0).then_some(info.owner_mid))
+                    });
+                    if let Some(mid) = mid {
                         self.shared.owner_mid.store(mid, Ordering::SeqCst);
                         self.shared.owner_click_seq.fetch_add(1, Ordering::SeqCst);
                         self.show_toast("正在打开 UP 主主页…", false);
@@ -11287,6 +11325,15 @@ impl Engine {
                     log::line("qa info copy");
                     self.copy_video_id();
                 }
+                QaKind::OwnerNext => {
+                    log::line("qa owner next");
+                    if let Some(info) = self.info.as_mut() {
+                        if info.owners.len() > 1 {
+                            info.owner_index = (info.owner_index + 1) % info.owners.len();
+                            self.ui_dirty = true;
+                        }
+                    }
+                }
                 QaKind::SidebarEpisodes => {
                     log::line("qa sidebar episodes");
                     self.open_sidebar_tab(SidebarTab::Episodes);
@@ -11873,6 +11920,7 @@ fn parse_qa(_duration_ms: u64) -> Vec<QaAction> {
             "sidebar" => QaKind::Sidebar,
             "info" => QaKind::SidebarInfo,
             "info_copy" | "infocopy" | "id_copy" | "idcopy" => QaKind::InfoCopy,
+            "owner_next" | "ownernext" | "next_owner" => QaKind::OwnerNext,
             "episodes" | "parts" => QaKind::SidebarEpisodes,
             "comments" | "comment" => QaKind::SidebarComments,
             "performance" | "perf" => QaKind::SidebarPerformance,
