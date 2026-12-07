@@ -157,6 +157,40 @@
   color: var(--text-faint);
   font-size: 11.5px;
 }
+.agent-active-tick {
+  flex: none;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--text-dim);
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.agent-active-heartbeat {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 30px;
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.agent-active-heartbeat i {
+  flex: 1;
+  height: 5px;
+  border-radius: 2px;
+  background: var(--line);
+  transition: height 0.22s var(--ease), background 0.22s var(--ease);
+}
+.agent-active-heartbeat i.near {
+  height: 13px;
+  background: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+.agent-active-heartbeat i.on {
+  height: 25px;
+  background: var(--accent);
+}
 .agent-active-start,
 .agent-active-stop {
   height: 28px;

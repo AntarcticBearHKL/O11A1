@@ -174,137 +174,55 @@ function FindingCard({
   );
 }
 
-function ActivePane({
-  snapshot,
-  findings,
-  busy,
-  onStart,
-  onStop,
-  onRefresh,
-  onClear,
-  clearing,
-  onOpen,
-  onAsk,
-  onFeedback,
-}: {
-  snapshot: any;
-  findings: any[];
-  busy: boolean;
-  onStart: () => void;
-  onStop: () => void;
-  onRefresh: () => void;
-  onClear: () => void;
-  clearing: boolean;
-  onOpen: (bvid: string) => void;
-  onAsk: (finding: any) => void;
-  onFeedback: (id: number, status: 'saved' | 'ignored') => void;
-}) {
-  const [confirmClear, setConfirmClear] = useState(false);
-  const running = Boolean(snapshot?.active_running);
-  const note = String(snapshot?.active_note || '');
-  const current = snapshot?.active_current;
-  const found = Number(snapshot?.active_found || 0);
-  const skipped = Number(snapshot?.active_skipped || 0);
-  const tokensUsed =
-    Number(snapshot?.active_tokens_in || 0) + Number(snapshot?.active_tokens_out || 0);
-  const costCny = Number(snapshot?.active_cost_cny || 0);
-  const stage = note.includes('找候选')
-    ? 0
-    : note.includes('正在看')
-      ? 2
-      : note.includes('提炼')
-        ? 3
-        : note.includes('发现')
-          ? 4
-          : running
-            ? 1
-            : -1;
-  const stages = ['找候选', '粗筛', '精看', '挖重点', '判断'];
-  const visible = findings.filter((finding) => finding?.status !== 'ignored');
-  const clearCache = () => {
-    if (confirmClear) {
-      setConfirmClear(false);
-      onClear();
-      return;
-    }
-    setConfirmClear(true);
-    window.setTimeout(() => setConfirmClear(false), 3000);
-  };
+/// The 主动 tab is a loop scaffold now. The old patrol start/stop UI is gone;
+/// this component owns the one-second heartbeat that future proactive work
+/// will hang off. Nothing is called from the tick yet.
+function ActiveLoopPane() {
+  const [tick, setTick] = useState(0);
+  const [lastTick, setLastTick] = useState('');
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setTick((value) => value + 1);
+      setLastTick(new Date().toLocaleTimeString('zh-CN', { hour12: false }));
+      // Loop calls go here. Intentionally empty for now: heartbeat only.
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const pulse = tick % 24;
   return (
     <main className="agent-active">
       <section className="agent-active-control">
         <div className="agent-active-head">
-          <span className={`agent-active-dot${running ? ' on' : ''}`} />
-          <span className="agent-active-state">{running ? '巡逻中' : '未开启'}</span>
-          <span className="agent-active-note">{note || (running ? '准备中…' : '开启后会持续找视频')}</span>
-          <button type="button" className={running ? 'agent-active-stop' : 'agent-active-start'} onClick={running ? onStop : onStart} disabled={busy}>
-            {running ? '停止' : '开始巡逻'}
-          </button>
-        </div>
-        <div className="agent-active-meta">
-          <span>巡游 · 首页推荐</span>
-          <span>低频持续</span>
-          <span>自动学口味</span>
-          <span className="agent-active-count">
-            发现 {found} · 跳过 {skipped}
-            {tokensUsed > 0 ? ` · ${formatCount(tokensUsed)} tok · ¥${costCny.toFixed(4)}` : ''}
+          <span className="agent-active-dot on" />
+          <span className="agent-active-state">循环中</span>
+          <span className="agent-active-note">空循环 · 每秒 tick 一次</span>
+          <span className="agent-active-tick" aria-label={`已运行 ${tick} 次`}>
+            TICK {tick.toString().padStart(4, '0')}
           </span>
         </div>
-        <div className="agent-active-stages" aria-hidden="true">
-          {stages.map((label, index) => (
-            <span key={label} className={index === stage ? 'on' : index < stage ? 'done' : ''}>
-              {label}
-            </span>
-          ))}
+        <div className="agent-active-meta">
+          <span>主动循环</span>
+          <span>1000 ms</span>
+          <span>未接入调用</span>
+          <span className="agent-active-count">上次 {lastTick || '等待第一次 tick'}</span>
         </div>
-        {current ? (
-          <div className="agent-active-current">
-            <span>正在看</span>
-            <strong>{current[1]}</strong>
-            <code>{current[0]}</code>
-          </div>
-        ) : null}
+        <div className="agent-active-heartbeat" aria-hidden="true">
+          {Array.from({ length: 24 }).map((_, index) => {
+            const distance = pulse - index;
+            return (
+              <i
+                key={index}
+                className={distance === 0 ? 'on' : distance > 0 && distance <= 3 ? 'near' : ''}
+              />
+            );
+          })}
+        </div>
       </section>
       <section className="agent-active-findings">
-        <div className="agent-active-findings-head">
-          <span>今日发现</span>
-          <span>{visible.length}</span>
-          <div className="agent-active-findings-actions">
-            <button
-              type="button"
-              className={`agent-active-clear${confirmClear ? ' confirm' : ''}`}
-              onClick={clearCache}
-              disabled={busy || running || clearing}
-              title={running ? '先停止巡逻，再清空缓存' : '清除已看过的视频、今日发现和本轮过程'}
-            >
-              {clearing ? '清空中…' : confirmClear ? '确认清空' : '清空缓存'}
-            </button>
-            <button type="button" onClick={onRefresh} disabled={busy}>
-              {busy ? '读取中…' : '刷新'}
-            </button>
-          </div>
+        <div className="agent-active-empty">
+          <p>循环已经在跑。</p>
+          <p>每次 tick 只推进心跳，不调用任何接口。后续要加的巡逻 / 预取 / 条件检查直接接到 tick 里。</p>
         </div>
-        {visible.length ? (
-          visible.map((finding) => (
-            <FindingCard
-              key={finding.id || finding.bvid}
-              finding={finding}
-              onOpen={onOpen}
-              onAsk={onAsk}
-              onFeedback={onFeedback}
-            />
-          ))
-        ) : (
-          <div className="agent-active-empty">
-            <p>{running ? '正在找第一个值得看的视频。' : '主动模式还没开启。'}</p>
-            <p>它会自己找候选、看内容、提炼重点，然后把值得花时间的东西放进这里。</p>
-            {!running ? (
-              <button type="button" className="agent-active-start" onClick={onStart} disabled={busy}>
-                开始巡逻
-              </button>
-            ) : null}
-          </div>
-        )}
       </section>
     </main>
   );
@@ -575,9 +493,6 @@ function AgentChat() {
   });
   const [watchStarting, setWatchStarting] = useState(false);
   const [watchError, setWatchError] = useState('');
-  const [findings, setFindings] = useState<any[]>([]);
-  const [findingsBusy, setFindingsBusy] = useState(false);
-  const [clearingCache, setClearingCache] = useState(false);
   const autoSelected = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -618,18 +533,6 @@ function AgentChat() {
     }
   }, [load]);
 
-  const loadFindings = useCallback(async () => {
-    setFindingsBusy(true);
-    try {
-      const data = await call<any[]>('fish.agent.active.findings', { limit: 50 });
-      setFindings(Array.isArray(data) ? data : []);
-    } catch {
-      /* the patrol loop may not have written anything yet */
-    } finally {
-      setFindingsBusy(false);
-    }
-  }, []);
-
   // The engine is spawned in parallel, so wait for its socket instead of
   // flashing the connection error for the first second.
   useEffect(() => {
@@ -662,35 +565,17 @@ function AgentChat() {
 
   useEffect(() => {
     const running =
-      state?.snapshot?.state === 'Running' ||
-      state?.snapshot?.state === 'Waiting' ||
-      Boolean(state?.snapshot?.active_running);
+      state?.snapshot?.state === 'Running' || state?.snapshot?.state === 'Waiting';
     const timer = setInterval(() => load(true), running ? 1000 : 3000);
     return () => clearInterval(timer);
-  }, [load, state?.snapshot?.state, state?.snapshot?.active_running]);
+  }, [load, state?.snapshot?.state]);
 
+  // The old 主动巡逻 is retired. Make sure a patrol left running by an earlier
+  // build is stopped when the Agent page opens; the heartbeat below is now the
+  // only driver on the 主动 tab.
   useEffect(() => {
-    if (mode !== 'active') return;
-    void loadFindings();
-  }, [mode, loadFindings]);
-
-  // 主动循环占位：停在「主动」页时每秒 tick 一次。当前什么都不调用，
-  // 只保留一个稳定的时钟入口，后续巡逻触发 / 预取 / 条件检查接在这里。
-  const activeLoopTicks = useRef(0);
-  const activeLoopTick = useCallback(() => {
-    activeLoopTicks.current += 1;
+    void call('fish.agent.active.stop').catch(() => {});
   }, []);
-  useEffect(() => {
-    if (mode !== 'active') return;
-    const timer = window.setInterval(activeLoopTick, 1000);
-    return () => window.clearInterval(timer);
-  }, [activeLoopTick, mode]);
-
-  useEffect(() => {
-    if (mode !== 'active' || !state?.snapshot?.active_running) return;
-    const timer = setInterval(() => void loadFindings(), 5000);
-    return () => clearInterval(timer);
-  }, [mode, state?.snapshot?.active_running, loadFindings]);
 
   useEffect(() => {
     const node = inputRef.current;
@@ -729,9 +614,8 @@ function AgentChat() {
   const agentWaiting = Boolean(snapshot?.agent_waiting);
   const agentBusy = Boolean(snapshot?.chat_busy || agent?.state === 'running');
   const errorText = stateError(snapshot?.state) || (agent?.state === 'error' ? agent?.note || '' : '');
-  const activeRunning = Boolean(snapshot?.active_running);
   const status = mode === 'active'
-    ? (activeRunning ? 'running' : 'idle')
+    ? 'live'
     : agentBusy ? 'running' : agentWaiting ? 'waiting' : isLive ? 'live' : 'idle';
   const systemPrompt = String(agent?.system_prompt || info?.system_prompt || '');
 
@@ -818,65 +702,6 @@ function AgentChat() {
       /* mode still applies for this window */
     }
     setChatsOpen(false);
-  };
-
-  const startActive = async () => {
-    if (findingsBusy) return;
-    try {
-      await call('fish.agent.active.start');
-      await load(true);
-      await loadFindings();
-    } catch (reason: any) {
-      show(reason?.message || String(reason), true);
-    }
-  };
-
-  const stopActive = async () => {
-    try {
-      await call('fish.agent.active.stop');
-      await load(true);
-    } catch (reason: any) {
-      show(reason?.message || String(reason), true);
-    }
-  };
-
-  const clearActiveCache = async () => {
-    setClearingCache(true);
-    try {
-      await call('fish.agent.active.clear');
-      await load(true);
-      await loadFindings();
-      show('主动缓存已清空');
-    } catch (reason: any) {
-      show(reason?.message || String(reason), true);
-    } finally {
-      setClearingCache(false);
-    }
-  };
-
-  const feedbackFinding = async (id: number, status: 'saved' | 'ignored' | 'new') => {
-    try {
-      await call('fish.agent.active.feedback', { id, status });
-      setFindings((current) => current.map((finding) => (finding.id === id ? { ...finding, status } : finding)));
-    } catch (reason: any) {
-      show(reason?.message || String(reason), true);
-    }
-  };
-
-  const openBvid = (bvid: string) => {
-    if (!bvid) return;
-    window.o11a1?.shell?.open?.(`https://www.bilibili.com/video/${bvid}`)?.catch?.(() => {});
-  };
-
-  const askAboutFinding = (finding: any) => {
-    const title = String(finding?.title || finding?.bvid || '');
-    const bvid = String(finding?.bvid || '');
-    if (!bvid) return;
-    switchMode('chat');
-    setChatText(
-      `深挖《${title}》（${bvid}）：先判断值不值得看，再用字幕和分段画面给出至少 3 个具体时间点，说明每个点新在哪、能用来做什么。`,
-    );
-    window.setTimeout(() => inputRef.current?.focus(), 0);
   };
 
   const cancelChat = async () => {
@@ -1260,19 +1085,7 @@ function AgentChat() {
               onOpenChat={() => switchMode('chat')}
             />
           ) : (
-            <ActivePane
-              snapshot={state?.snapshot}
-              findings={findings}
-              busy={findingsBusy}
-              onStart={() => void startActive()}
-              onStop={() => void stopActive()}
-              onRefresh={() => void loadFindings()}
-              onClear={() => void clearActiveCache()}
-              clearing={clearingCache}
-              onOpen={openBvid}
-              onAsk={askAboutFinding}
-              onFeedback={(id, status) => void feedbackFinding(id, status)}
-            />
+            <ActiveLoopPane />
           )}
 
         </div>
