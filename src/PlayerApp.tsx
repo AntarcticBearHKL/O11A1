@@ -395,6 +395,10 @@ export default function PlayerApp() {
         ]);
         if (cancelled) return;
         setOwnerInfo(space.info || null);
+        // The owner card starts in the unfollowed state; adopt Bilibili's
+        // relation attribute (1 legacy silent, 2 following, 6 mutual).
+        const relationState = Number(space.relation_state) || 0;
+        setFollowed(relationState === 1 || relationState === 2 || relationState === 6);
         setOwnerLatest(Array.isArray(space.videos?.items) ? space.videos.items : []);
         setOwnerPopular(Array.isArray(popular.items) ? popular.items : []);
       } catch {

@@ -1840,10 +1840,12 @@ impl Session {
     /// The active account's relation to `fid`: `0` unfollowed, `2` following,
     /// `6` mutual, `128` blocked.
     pub async fn relation_state(&self, fid: i64) -> Result<i64> {
+        let referer = format!("https://space.bilibili.com/{fid}");
         let resp: RelationStateResp = self
             .client
             .get(RELATION_STATE_URL)
             .query(&[("fid", fid)])
+            .header(REFERER, &referer)
             .send()
             .await?
             .json()

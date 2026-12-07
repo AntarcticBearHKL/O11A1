@@ -2120,6 +2120,27 @@ input[type='number'] { font-variant-numeric: tabular-nums; }
 .profile-stats b { color: var(--text); font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .member-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .profile-follow { flex: 0 0 auto; height: 38px; padding: 0 20px; border-radius: 999px; }
+.profile-follow.following {
+  background: var(--surface-2);
+  border-color: var(--line);
+  color: var(--text-dim);
+  box-shadow: none;
+}
+.profile-follow.following:hover {
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface));
+  border-color: color-mix(in srgb, var(--danger) 24%, transparent);
+  color: var(--danger);
+  filter: none;
+}
+.profile-follow .follow-hover { display: none; }
+.profile-follow.following:hover .follow-label { display: none; }
+.profile-follow.following:hover .follow-hover { display: inline; }
+.profile-follow.blocked {
+  background: var(--surface-2);
+  border-color: var(--line);
+  color: var(--text-faint);
+  box-shadow: none;
+}
 .section-head, .section-tools {
   display: flex;
   align-items: flex-end;

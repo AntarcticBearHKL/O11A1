@@ -27,7 +27,6 @@ function UpPageSkeleton() {
           <div className="up-skeleton-stats">
             <div className="skeleton up-skeleton-stat" />
             <div className="skeleton up-skeleton-stat" />
-            <div className="skeleton up-skeleton-stat" />
           </div>
         </div>
         <div className="skeleton up-skeleton-follow" />
@@ -64,6 +63,9 @@ export default function User({ mid }: { mid: number }) {
   const { launch, navigate, toast } = useApp();
   const [info, setInfo] = useState<UpInfo | null>(null);
   const [relation, setRelation] = useState<{ following: number; follower: number } | null>(null);
+  const [relationState, setRelationState] = useState(0);
+  const [followBusy, setFollowBusy] = useState(false);
+  const mutualRef = useRef(false);
   const [videos, setVideos] = useState<FeedVideo[]>([]);
   const [order, setOrder] = useState<VideoOrder>('newest');
   const [hasMore, setHasMore] = useState(false);
@@ -96,6 +98,9 @@ export default function User({ mid }: { mid: number }) {
       if (token !== requestRef.current) return;
       setInfo(data.info);
       setRelation(data.relation);
+      const state = Number(data.relation_state) || 0;
+      setRelationState(state);
+      mutualRef.current = state === 6;
       setVideos(data.videos?.items || []);
       hasMoreRef.current = !!data.videos?.has_more;
       setHasMore(hasMoreRef.current);
@@ -158,12 +163,36 @@ export default function User({ mid }: { mid: number }) {
     return () => observer.disconnect();
   }, [more, hasMore]);
 
-  const follow = async () => {
+  // Bilibili relation attribute: 0 unfollowed, 1 silent (legacy), 2 followed,
+  // 6 mutual, 128 blocked. The top bar must reflect it, not assume unfollowed.
+  const followed = relationState === 1 || relationState === 2 || relationState === 6;
+  const mutual = relationState === 6;
+  const blocked = relationState === 128;
+
+  const toggleFollow = async () => {
+    if (!info || followBusy || blocked) return;
+    const next = !followed;
+    setFollowBusy(true);
     try {
-      await call('user.follow', { mid, follow: true });
-      toast('已关注');
+      await call('user.follow', { mid, follow: next });
+      if (next) {
+        // If the UP already follows us, re-following returns to mutual.
+        setRelationState(mutualRef.current ? 6 : 2);
+      } else {
+        setRelationState(0);
+      }
+      const delta = next ? 1 : -1;
+      setRelation((current) => current
+        ? { ...current, follower: Math.max(0, current.follower + delta) }
+        : current);
+      setInfo((current) => current
+        ? { ...current, fans: Math.max(0, current.fans + delta) }
+        : current);
+      toast(next ? '已关注' : '已取消关注');
     } catch (reason: any) {
       toast(reason?.message || String(reason), true);
+    } finally {
+      setFollowBusy(false);
     }
   };
 
@@ -197,12 +226,30 @@ export default function User({ mid }: { mid: number }) {
           </div>
           <p className="profile-sign">{info.sign || '这个人很神秘，什么都没有写'}</p>
           <div className="profile-stats">
-            <span><b>{formatCount(info.fans)}</b>粉丝</span>
-            <span><b>{formatCount(info.friend)}</b>关注</span>
-            {relation ? <span><b>{formatCount(relation.follower)}</b>关注者</span> : null}
+            <span><b>{formatCount(relation?.follower ?? info.fans)}</b>粉丝</span>
+            <span><b>{formatCount(relation?.following ?? info.friend)}</b>关注</span>
           </div>
         </div>
-        <button className="btn primary profile-follow" onClick={follow}>+ 关注</button>
+        <button
+          type="button"
+          className={`btn profile-follow${blocked ? ' blocked' : followed ? ' following' : ' primary'}`}
+          onClick={toggleFollow}
+          disabled={followBusy || blocked}
+          title={blocked ? '已拉黑，请到 B 站解除' : followed ? '点击取消关注' : `关注 ${info.name}`}
+        >
+          {followBusy ? (
+            '处理中…'
+          ) : blocked ? (
+            '已拉黑'
+          ) : followed ? (
+            <>
+              <span className="follow-label">{mutual ? '互相关注' : '已关注'}</span>
+              <span className="follow-hover">取消关注</span>
+            </>
+          ) : (
+            '+ 关注'
+          )}
+        </button>
       </section>
 
       <div className="user-video-tabs">

@@ -1053,20 +1053,34 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             let session = app.session().await?;
             let mid = num(&params, "mid");
             let order = up_order(&params);
-            let (info, videos, relation) = tokio::join!(
+            let (info, videos, relation, relation_state) = tokio::join!(
                 session.space_info(mid),
                 session.up_videos(mid, order, 1),
-                session.relation(mid)
+                session.relation(mid),
+                session.relation_state(mid)
             );
             let (items, has_more) = videos.map_err(e)?;
+            let relation = relation.map_err(e)?;
+            let mut info = info.map_err(e)?;
+            // `x/space/wbi/acc/info` can return 0 for fans/friend even on a
+            // normal account; `x/relation/stat` is the authoritative pair and
+            // already drives the profile stats. Keep one source for every
+            // consumer (UP page, PlayerApp owner card, ...).
+            info.fans = relation.follower;
+            info.friend = relation.following;
             Ok(json!({
-                "info": info.map_err(e)?,
+                "info": info,
                 "videos": {
                     "page": 1,
                     "has_more": has_more,
                     "items": items,
                 },
-                "relation": relation.map_err(e)?,
+                "relation": relation,
+                // 0 = not following, 2 = following, 6 = mutual, 128 = blocked.
+                // A failed state query must not take the whole UP page down; the
+                // button then falls back to the unfollowed state and the follow
+                // call itself reports any account problem.
+                "relation_state": relation_state.unwrap_or(0),
             }))
         }
         "user.videos" => {
