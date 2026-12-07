@@ -674,6 +674,18 @@ function AgentChat() {
     void loadFindings();
   }, [mode, loadFindings]);
 
+  // 主动循环占位：停在「主动」页时每秒 tick 一次。当前什么都不调用，
+  // 只保留一个稳定的时钟入口，后续巡逻触发 / 预取 / 条件检查接在这里。
+  const activeLoopTicks = useRef(0);
+  const activeLoopTick = useCallback(() => {
+    activeLoopTicks.current += 1;
+  }, []);
+  useEffect(() => {
+    if (mode !== 'active') return;
+    const timer = window.setInterval(activeLoopTick, 1000);
+    return () => window.clearInterval(timer);
+  }, [activeLoopTick, mode]);
+
   useEffect(() => {
     if (mode !== 'active' || !state?.snapshot?.active_running) return;
     const timer = setInterval(() => void loadFindings(), 5000);
