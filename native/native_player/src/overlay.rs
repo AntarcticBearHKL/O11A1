@@ -219,6 +219,50 @@ pub struct PageUi {
     pub cid: u64,
     pub title: String,
     pub duration: u64,
+    /// Last stored position for this part (0 = never watched). The active row
+    /// uses the live playback clock instead so its bar moves while playing.
+    pub progress_ms: u64,
+}
+
+/// One row's progress after merging the stored ledger with the live clock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct EpisodeWatch {
+    position_ms: u64,
+    duration_ms: u64,
+    finished: bool,
+}
+
+fn episode_watch(
+    page: &PageUi,
+    active: bool,
+    live_position_ms: u64,
+    live_duration_ms: u64,
+) -> EpisodeWatch {
+    let duration_ms = if active && live_duration_ms > 0 {
+        live_duration_ms
+    } else {
+        page.duration.saturating_mul(1000)
+    };
+    let clamp = |value: u64| {
+        if duration_ms > 0 {
+            value.min(duration_ms)
+        } else {
+            value
+        }
+    };
+    // The active part follows the player. Before its first frame (or after a
+    // fresh open at zero) fall back to the stored position so the row does not
+    // briefly drop its progress bar.
+    let position_ms = if active && live_position_ms > 0 {
+        clamp(live_position_ms)
+    } else {
+        clamp(page.progress_ms)
+    };
+    EpisodeWatch {
+        position_ms,
+        duration_ms,
+        finished: crate::watch::finished(position_ms, duration_ms),
+    }
 }
 
 /// One reply in a comment's 楼中楼 thread. The list endpoint inlines a few
@@ -3808,6 +3852,41 @@ impl Overlay {
                     &self.accent_blue,
                 );
             }
+            let watch = episode_watch(page, active, model.position_ms, model.duration_ms);
+            if watch.position_ms > 0 {
+                let track = Rect {
+                    left: rect.left + 12.0 * s,
+                    top: rect.bottom - 3.0 * s,
+                    right: rect.right - 10.0 * s,
+                    bottom: rect.bottom - 1.0 * s,
+                };
+                let radius = 1.0 * s;
+                let track_round = D2D1_ROUNDED_RECT {
+                    rect: to_d2d(track),
+                    radiusX: radius,
+                    radiusY: radius,
+                };
+                self.d2d
+                    .FillRoundedRectangle(&track_round, &self.sidebar_panel_line);
+                let fraction = if watch.duration_ms > 0 {
+                    (watch.position_ms as f64 / watch.duration_ms as f64).clamp(0.0, 1.0) as f32
+                } else {
+                    1.0
+                };
+                let width = (track.width() * fraction)
+                    .max(2.0 * s)
+                    .min(track.width());
+                let fill = Rect {
+                    right: track.left + width,
+                    ..track
+                };
+                let fill_round = D2D1_ROUNDED_RECT {
+                    rect: to_d2d(fill),
+                    radiusX: radius,
+                    radiusY: radius,
+                };
+                self.d2d.FillRoundedRectangle(&fill_round, &self.accent_blue);
+            }
             self.text_box(
                 &format!("P{}", index + 1),
                 Rect {
@@ -3838,15 +3917,24 @@ impl Overlay {
                 },
                 0,
             );
+            let duration_text = if watch.finished {
+                "已看完".to_string()
+            } else {
+                format_time(page.duration.saturating_mul(1000))
+            };
             self.text_box(
-                &format_time(page.duration.saturating_mul(1000)),
+                &duration_text,
                 Rect {
                     left: rect.right - 68.0 * s,
                     right: rect.right - 10.0 * s,
                     ..rect
                 },
                 &self.comment_meta_format,
-                &self.sidebar_text_faint,
+                if watch.finished {
+                    &self.sidebar_text_dim
+                } else {
+                    &self.sidebar_text_faint
+                },
                 2,
             );
         }
@@ -9270,6 +9358,45 @@ mod tests {
         assert_eq!(SidebarTab::from_index(3), SidebarTab::Performance);
         assert_eq!(SidebarTab::from_index(4), SidebarTab::Settings);
         assert_eq!(SidebarTab::Settings.label(), "设置");
+    }
+
+    fn part(duration: u64, progress_ms: u64) -> PageUi {
+        PageUi {
+            cid: 7,
+            title: String::new(),
+            duration,
+            progress_ms,
+        }
+    }
+
+    #[test]
+    fn episode_progress_uses_the_live_clock_on_the_active_row() {
+        let stored = part(600, 120_000);
+        let idle = episode_watch(&stored, false, 300_000, 600_000);
+        assert_eq!(idle.position_ms, 120_000);
+        assert_eq!(idle.duration_ms, 600_000);
+        assert!(!idle.finished);
+
+        let playing = episode_watch(&stored, true, 300_000, 600_000);
+        assert_eq!(playing.position_ms, 300_000);
+        assert_eq!(playing.duration_ms, 600_000);
+
+        // Before the first frame the live clock is zero; keep the stored bar.
+        let starting = episode_watch(&stored, true, 0, 0);
+        assert_eq!(starting.position_ms, 120_000);
+        assert_eq!(starting.duration_ms, 600_000);
+    }
+
+    #[test]
+    fn episode_progress_marks_only_near_end_rows_finished() {
+        assert!(!episode_watch(&part(600, 594_000), false, 0, 0).finished);
+        assert!(episode_watch(&part(600, 595_000), false, 0, 0).finished);
+        assert!(episode_watch(&part(600, 900_000), false, 0, 0).finished);
+        assert_eq!(
+            episode_watch(&part(600, 900_000), false, 0, 0).position_ms,
+            600_000
+        );
+        assert!(!episode_watch(&part(0, 5_000), false, 0, 0).finished);
     }
 
     #[test]

@@ -3586,6 +3586,13 @@ impl Engine {
             return;
         };
         let position = self.position_now().min(self.duration_ms);
+        if position > 0 {
+            if let Some(page) = self.pages.get_mut(self.current_page) {
+                if page.cid == cid {
+                    page.progress_ms = position;
+                }
+            }
+        }
         crate::watch::record(bvid, cid, position, self.duration_ms);
     }
 
@@ -4542,6 +4549,12 @@ impl Engine {
     fn handle_detail(&mut self, event: DetailEvent) {
         match event {
             DetailEvent::Info(Ok(info)) => {
+                let watched = self
+                    .source
+                    .bvid
+                    .as_deref()
+                    .map(crate::watch::parts)
+                    .unwrap_or_default();
                 let pages: Vec<PageUi> = info
                     .pages
                     .iter()
@@ -4549,6 +4562,10 @@ impl Engine {
                         cid: page.cid,
                         title: page.title.clone(),
                         duration: page.duration,
+                        progress_ms: watched
+                            .get(&page.cid)
+                            .map(|entry| entry.position_ms)
+                            .unwrap_or(0),
                     })
                     .collect();
                 self.pages = pages;

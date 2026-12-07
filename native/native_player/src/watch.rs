@@ -75,12 +75,19 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// True when a stored position is close enough to the end to count as
+/// finished. Both the resume rule and the 选集 progress bars use this so a row
+/// never says "已看完" while the player would still resume it.
+pub fn finished(position_ms: u64, duration_ms: u64) -> bool {
+    duration_ms > 0 && position_ms.saturating_add(END_GUARD_MS) >= duration_ms
+}
+
 /// True when a stored position is worth resuming from.
 pub fn usable_resume(position_ms: u64, duration_ms: u64) -> Option<u64> {
     if position_ms < MIN_RESUME_MS {
         return None;
     }
-    if duration_ms > 0 && position_ms.saturating_add(END_GUARD_MS) >= duration_ms {
+    if finished(position_ms, duration_ms) {
         return None;
     }
     Some(position_ms)
@@ -127,6 +134,34 @@ fn lookup_from(path: &Path, bvid: &str, cid: u64, duration_ms: u64) -> Option<u6
         entry.duration_ms
     };
     usable_resume(entry.position_ms, duration)
+}
+
+/// Every stored part of one video, keyed by cid. The player's 选集 list uses
+/// this snapshot to paint one progress bar per row without reopening the file
+/// for each page.
+pub fn parts(bvid: &str) -> BTreeMap<u64, WatchEntry> {
+    if bvid.trim().is_empty() {
+        return BTreeMap::new();
+    }
+    let path = progress_path();
+    let Ok(_guard) = LOCK.lock() else {
+        return BTreeMap::new();
+    };
+    parts_from(&path, bvid)
+}
+
+fn parts_from(path: &Path, bvid: &str) -> BTreeMap<u64, WatchEntry> {
+    let file = WatchFile::load(path);
+    file.entries
+        .iter()
+        .filter_map(|(key, entry)| {
+            let (stored_bvid, stored_cid) = key.split_once(':')?;
+            if stored_bvid != bvid {
+                return None;
+            }
+            Some((stored_cid.parse().ok()?, entry.clone()))
+        })
+        .collect()
 }
 
 /// Store the current playback position for one part.
@@ -228,6 +263,23 @@ mod tests {
         let path = temp_path();
         record_into(&path, "BV1done", 7, 598_000, 600_000).unwrap();
         assert_eq!(lookup_from(&path, "BV1done", 7, 600_000), None);
+        assert!(finished(598_000, 600_000));
+        assert!(!finished(594_000, 600_000));
+        assert!(!finished(0, 0));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn part_snapshot_is_scoped_to_one_video() {
+        let path = temp_path();
+        record_into(&path, "BV1parts", 11, 42_500, 600_000).unwrap();
+        record_into(&path, "BV1parts", 22, 90_000, 700_000).unwrap();
+        record_into(&path, "BV1other", 33, 10_000, 300_000).unwrap();
+        let parts = parts_from(&path, "BV1parts");
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts.get(&11).map(|entry| entry.position_ms), Some(42_500));
+        assert_eq!(parts.get(&22).map(|entry| entry.position_ms), Some(90_000));
+        assert!(parts_from(&path, "BV1missing").is_empty());
         let _ = std::fs::remove_file(path);
     }
 
