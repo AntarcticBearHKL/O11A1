@@ -900,11 +900,16 @@ impl Layout {
             right: sidebar_content.left + 112.0 * s,
             bottom: info_stats.bottom,
         };
+        // The copy affordance is a square sitting inside the 22px meta row, so
+        // the whole line shares one vertical centre instead of the icon using
+        // a taller hit box than the text.
+        let copy_side = 18.0 * s;
+        let copy_top = info_stats.top + (info_stats.height() - copy_side) * 0.5;
         let info_id_copy = Rect {
-            left: info_id.right - 18.0 * s,
-            top: info_id.top - 1.0 * s,
+            left: info_id.right - copy_side,
+            top: copy_top,
             right: info_id.right,
-            bottom: info_id.bottom + 1.0 * s,
+            bottom: copy_top + copy_side,
         };
         // A four-cell action card, matching the mobile detail page: like,
         // coin, favourite and share share one equal row.
@@ -1590,8 +1595,6 @@ pub struct Overlay {
     speed_value_format: IDWriteTextFormat,
     /// Info tab's small section and field label.
     info_label_format: IDWriteTextFormat,
-    /// Info tab's video id value (monospaced, semibold).
-    info_id_format: IDWriteTextFormat,
     /// Info tab's description body, with a more generous line box.
     info_body_format: IDWriteTextFormat,
     hint_format: IDWriteTextFormat,
@@ -1817,8 +1820,6 @@ impl Overlay {
                 mono_format_weight(&dwrite, 17.5 * s, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
             let info_label_format =
                 text_format(&dwrite, 10.5 * s, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
-            let info_id_format =
-                mono_format_weight(&dwrite, 11.5 * s, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
             let info_body_format = text_format(&dwrite, 13.5 * s, DWRITE_FONT_WEIGHT_NORMAL)?;
             info_body_format.SetWordWrapping(
                 windows::Win32::Graphics::DirectWrite::DWRITE_WORD_WRAPPING_WRAP,
@@ -1944,7 +1945,6 @@ impl Overlay {
                 (&speed_scale_format, 9.5 * s, 400),
                 (&speed_value_format, 17.5 * s, 600),
                 (&info_label_format, 10.5 * s, 600),
-                (&info_id_format, 11.5 * s, 600),
                 (&info_body_format, 13.5 * s, 400),
                 (&hint_format, 11.0 * s, 400),
                 (&tab_format, 12.5 * s, 400),
@@ -2008,7 +2008,6 @@ impl Overlay {
                 speed_scale_format,
                 speed_value_format,
                 info_label_format,
-                info_id_format,
                 info_body_format,
                 hint_format,
                 tab_format,
@@ -3169,20 +3168,18 @@ impl Overlay {
         let id_rect = shifted(layout.info_id);
         let id_copy = shifted(layout.info_id_copy);
         let has_id = !info.video_id.trim().is_empty();
+        // One shared line box and one text style for BVID, play count and
+        // date, so their baselines, colour and spacing match.
         self.text_box(
             if has_id { info.video_id.as_str() } else { "—" },
             Rect {
                 left: id_rect.left,
-                top: id_rect.top,
-                right: id_copy.left - 4.0 * s,
-                bottom: id_rect.bottom,
+                top: stats.top,
+                right: id_copy.left - 2.0 * s,
+                bottom: stats.bottom,
             },
-            &self.info_id_format,
-            if has_id {
-                &self.sidebar_text
-            } else {
-                &self.sidebar_text_faint
-            },
+            &self.info_label_format,
+            &self.sidebar_text_dim,
             0,
         );
         let copy_hot = model
@@ -3199,23 +3196,31 @@ impl Overlay {
             },
         );
         let play = format!("{} 播放", compact_number(info.views));
-        self.text_right(
+        self.text_box(
             &play,
-            content.right - 94.0 * s,
-            stats.top + 1.0 * s,
-            92.0 * s,
+            Rect {
+                left: content.right - 186.0 * s,
+                top: stats.top,
+                right: content.right - 94.0 * s,
+                bottom: stats.bottom,
+            },
             &self.info_label_format,
             &self.sidebar_text_dim,
+            2,
         );
         let date = format_date(info.pubdate);
         if !date.is_empty() {
-            self.text_right(
+            self.text_box(
                 &date,
-                content.right,
-                stats.top + 1.0 * s,
-                88.0 * s,
+                Rect {
+                    left: content.right - 88.0 * s,
+                    top: stats.top,
+                    right: content.right,
+                    bottom: stats.bottom,
+                },
                 &self.info_label_format,
-                &self.sidebar_text_faint,
+                &self.sidebar_text_dim,
+                2,
             );
         }
 
@@ -8098,8 +8103,8 @@ impl Overlay {
         s: f32,
         brush: &ID2D1SolidColorBrush,
     ) {
-        let w = 10.0 * s;
-        let h = 11.5 * s;
+        let w = 7.0 * s;
+        let h = 8.5 * s;
         let centre_x = (rect.left + rect.right) * 0.5;
         let centre_y = (rect.top + rect.bottom) * 0.5;
         let back = Rect {
@@ -8117,11 +8122,11 @@ impl Overlay {
         for shape in [back, front] {
             let rounded = D2D1_ROUNDED_RECT {
                 rect: to_d2d(shape),
-                radiusX: 2.0 * s,
-                radiusY: 2.0 * s,
+                radiusX: 1.7 * s,
+                radiusY: 1.7 * s,
             };
             self.d2d
-                .DrawRoundedRectangle(&rounded, brush, 1.2 * s, None);
+                .DrawRoundedRectangle(&rounded, brush, 1.1 * s, None);
         }
     }
 
@@ -9634,6 +9639,13 @@ mod tests {
         assert!((layout.info_id.bottom - layout.info_stats.bottom).abs() < 0.01);
         assert!(layout.info_id_copy.left > layout.info_id.left + 40.0);
         assert!(layout.info_id_copy.right <= layout.info_id.right);
+        assert!(layout.info_id_copy.top >= layout.info_stats.top);
+        assert!(layout.info_id_copy.bottom <= layout.info_stats.bottom);
+        assert!(layout.info_id_copy.height() < layout.info_stats.height());
+        assert!(
+            (layout.info_id_copy.width() - layout.info_id_copy.height()).abs() < 0.01,
+            "the copy affordance is a square inside the meta row"
+        );
         assert!(
             layout.info_id_copy.left - layout.info_id.left <= 112.0 * layout.scale + 0.01,
             "the copy affordance stays in the compact BVID span"
