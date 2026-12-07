@@ -7741,10 +7741,10 @@ impl Overlay {
                     if anim >= 0.5 {
                         &self.info_coin_on
                     } else {
-                        &self.sidebar_text_faint
+                        &self.sidebar_text_dim
                     }
                 } else {
-                    &self.sidebar_text_faint
+                    &self.sidebar_text_dim
                 }
             } else {
                 &self.info_coin_on
@@ -7815,11 +7815,12 @@ impl Overlay {
             0.0,
             true,
         );
-        // Bitcoin B: a solid silhouette with two counters filled back in with
-        // the coin colour. At 18px this reads better than a single stroked
-        // glyph that the 24-unit path format cannot close reliably.
+        // Clean flat "B" badge: a vertical stem with two rounded bowls, no
+        // Bitcoin tick marks or protruding top/bottom bars. The silhouette is
+        // painted in the panel colour so it reads as a cut-out; the two
+        // counters are painted back in with the coin colour.
         self.icon_path(
-            "M 8.9 5.6 L 11.1 5.6 L 11.1 7.2 L 12.8 7.2 C 15.0 7.2 16.4 8.2 16.4 9.8 C 16.4 10.8 15.9 11.6 14.9 12.0 C 16.2 12.4 16.8 13.3 16.8 14.5 C 16.8 16.3 15.4 17.4 12.9 17.4 L 11.1 17.4 L 11.1 19.0 L 8.9 19.0 L 8.9 17.4 L 8.3 17.4 L 8.3 7.2 L 8.9 7.2 Z",
+            "M 8.0 6.1 L 13.0 6.1 C 15.6 6.1 17.1 7.3 17.1 9.2 C 17.1 10.4 16.3 11.3 15.1 11.8 C 16.7 12.2 17.5 13.3 17.5 14.7 C 17.5 16.9 15.9 18.1 13.0 18.1 L 8.0 18.1 Z",
             coin_side,
             coin_side,
             cx,
@@ -7830,8 +7831,8 @@ impl Overlay {
             true,
         );
         for hole in [
-            "M 11.1 8.8 L 12.3 8.8 C 13.4 8.8 14.0 9.2 14.0 9.9 C 14.0 10.7 13.4 11.1 12.3 11.1 L 11.1 11.1 Z",
-            "M 11.1 12.9 L 12.5 12.9 C 13.7 12.9 14.3 13.3 14.3 14.1 C 14.3 14.9 13.7 15.3 12.5 15.3 L 11.1 15.3 Z",
+            "M 10.3 8.1 L 12.5 8.1 C 13.8 8.1 14.5 8.6 14.5 9.4 C 14.5 10.2 13.8 10.7 12.5 10.7 L 10.3 10.7 Z",
+            "M 10.3 12.7 L 12.8 12.7 C 14.3 12.7 15.0 13.3 15.0 14.3 C 15.0 15.3 14.3 15.8 12.8 15.8 L 10.3 15.8 Z",
         ] {
             self.icon_path(hole, coin_side, coin_side, cx, cy, scale, brush, 0.0, true);
         }
