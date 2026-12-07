@@ -115,11 +115,52 @@ float4 nv12_main(float4 frag : SV_Position) : SV_Target
 // array slice directly. `Load(int4(x, y, array, mip))`; the SRV has
 // ArraySize=1 and FirstArraySlice=<decoded slice>, so array index 0 is the
 // picture.
+//
+// The decoder always returns the stream's native picture, while the BGRA pool
+// can be capped smaller (4K portrait is 2160x3840, the pool 1214x2160; 8K is
+// capped to 4K). `extra.xy` carries that native size, so when it differs from
+// `dims.zw` the pass maps each destination pixel back into source space and
+// scales the whole frame into the pool. Loading by destination index would
+// read only the source's top-left corner - a portrait video would show its
+// upper half with the rest cropped away.
+float hw_luma(float2 src)
+{
+    float2 f = src - 0.5;
+    int2 max_xy = int2((int)extra.x - 1, (int)extra.y - 1);
+    int2 lo = clamp(int2(floor(f)), int2(0, 0), max_xy);
+    int2 hi = min(lo + int2(1, 1), max_xy);
+    float2 w = frac(f);
+    float a = tex_y_hw.Load(int4(lo.x, lo.y, 0, 0)).x;
+    float b = tex_y_hw.Load(int4(hi.x, lo.y, 0, 0)).x;
+    float c = tex_y_hw.Load(int4(hi.x, hi.y, 0, 0)).x;
+    float d = tex_y_hw.Load(int4(lo.x, hi.y, 0, 0)).x;
+    return lerp(lerp(a, b, w.x), lerp(d, c, w.x), w.y);
+}
+
+float2 hw_chroma(float2 src)
+{
+    int2 max_uv = int2(max((int)extra.x / 2 - 1, 0), max((int)extra.y / 2 - 1, 0));
+    int2 p = clamp(int2(floor(src * 0.5)), int2(0, 0), max_uv);
+    return tex_uv_hw.Load(int4(p, 0, 0)).rg;
+}
+
 float4 nv12_hw_main(float4 frag : SV_Position) : SV_Target
 {
-    int2 p = int2(frag.xy);
-    float yy = tex_y_hw.Load(int4(p, 0, 0)).x * 255.0;
-    float2 uv = tex_uv_hw.Load(int4(p / 2, 0, 0)).rg * 255.0;
+    float yy;
+    float2 uv;
+    if (extra.x == dims.z && extra.y == dims.w)
+    {
+        // 1:1 pool: exact texel loads, the historical path.
+        int2 p = int2(frag.xy);
+        yy = tex_y_hw.Load(int4(p, 0, 0)).x * 255.0;
+        uv = tex_uv_hw.Load(int4(p / 2, 0, 0)).rg * 255.0;
+    }
+    else
+    {
+        float2 src = frag.xy * float2(extra.x, extra.y) / dims.zw;
+        yy = hw_luma(src) * 255.0;
+        uv = hw_chroma(src) * 255.0;
+    }
     float luma = (yy - 16.0) * (298.0 / 256.0);
     float cb = uv.x - 128.0;
     float cr = uv.y - 128.0;
@@ -135,9 +176,20 @@ float4 nv12_hw_main(float4 frag : SV_Position) : SV_Target
 // the same coefficients as the NV12 path.
 float4 p010_hw_main(float4 frag : SV_Position) : SV_Target
 {
-    int2 p = int2(frag.xy);
-    float yy = tex_y_hw.Load(int4(p, 0, 0)).x * (65535.0 / 64.0);
-    float2 uv = tex_uv_hw.Load(int4(p / 2, 0, 0)).rg * (65535.0 / 64.0);
+    float yy;
+    float2 uv;
+    if (extra.x == dims.z && extra.y == dims.w)
+    {
+        int2 p = int2(frag.xy);
+        yy = tex_y_hw.Load(int4(p, 0, 0)).x * (65535.0 / 64.0);
+        uv = tex_uv_hw.Load(int4(p / 2, 0, 0)).rg * (65535.0 / 64.0);
+    }
+    else
+    {
+        float2 src = frag.xy * float2(extra.x, extra.y) / dims.zw;
+        yy = hw_luma(src) * (65535.0 / 64.0);
+        uv = hw_chroma(src) * (65535.0 / 64.0);
+    }
     float luma = (yy - 64.0) * (298.0 / 1024.0);
     float cb = (uv.x - 512.0) * 0.25;
     float cr = (uv.y - 512.0) * 0.25;

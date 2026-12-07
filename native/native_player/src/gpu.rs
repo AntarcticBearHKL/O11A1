@@ -470,6 +470,8 @@ impl FramePool {
             &hw.y_srv,
             &hw.uv_srv,
             hw.p010,
+            hw.width,
+            hw.height,
             &self.pictures[slot].rtv,
         );
         let signature = self
@@ -1468,6 +1470,117 @@ mod tests {
             gpu.context.Unmap(&staging, 0);
             pixels
         }
+    }
+
+    /// A texture plus a Texture2DArray SRV, mirroring the plane views the
+    /// zero-copy decoder hands the hardware conversion shader.
+    fn plane_srv(
+        gpu: &Gpu,
+        width: u32,
+        height: u32,
+        format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
+        pitch: u32,
+        bytes: &[u8],
+    ) -> ID3D11ShaderResourceView {
+        use windows::Win32::Graphics::Direct3D::D3D_SRV_DIMENSION_TEXTURE2DARRAY;
+        use windows::Win32::Graphics::Direct3D11::{
+            D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_SHADER_RESOURCE_VIEW_DESC_0,
+            D3D11_TEX2D_ARRAY_SRV,
+        };
+        unsafe {
+            let description = D3D11_TEXTURE2D_DESC {
+                Width: width,
+                Height: height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: format,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let data = D3D11_SUBRESOURCE_DATA {
+                pSysMem: bytes.as_ptr() as *const c_void,
+                SysMemPitch: pitch,
+                SysMemSlicePitch: 0,
+            };
+            let mut texture: Option<ID3D11Texture2D> = None;
+            gpu.device
+                .CreateTexture2D(&description, Some(&data), Some(&mut texture))
+                .expect("source plane texture");
+            let texture = texture.expect("source plane texture");
+            let view = D3D11_SHADER_RESOURCE_VIEW_DESC {
+                Format: format,
+                ViewDimension: D3D_SRV_DIMENSION_TEXTURE2DARRAY,
+                Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 {
+                    Texture2DArray: D3D11_TEX2D_ARRAY_SRV {
+                        MostDetailedMip: 0,
+                        MipLevels: 1,
+                        FirstArraySlice: 0,
+                        ArraySize: 1,
+                    },
+                },
+            };
+            let mut srv: Option<ID3D11ShaderResourceView> = None;
+            gpu.device
+                .CreateShaderResourceView(&texture, Some(&view), Some(&mut srv))
+                .expect("source plane srv");
+            srv.expect("source plane srv")
+        }
+    }
+
+    /// Regression: a portrait 4K source (2160x3840) is capped to a 1214x2160
+    /// pool. The hardware conversion must scale the whole picture into the
+    /// pool; loading by destination index showed only the top-left crop.
+    #[test]
+    fn hardware_conversion_scales_a_capped_source_instead_of_cropping_it() {
+        let gpu = match Gpu::new() {
+            Ok(gpu) => gpu,
+            Err(error) => {
+                eprintln!("skipping GPU test: {error:#}");
+                return;
+            }
+        };
+        // Same 2:1 reduction ratio as 2160x3840 -> 1214x2160, in miniature.
+        let (dest_w, dest_h) = (16u32, 24u32);
+        let (src_w, src_h) = (dest_w * 2, dest_h * 2);
+        let passes =
+            VideoPasses::new(&gpu.device, &gpu.context, dest_w, dest_h).expect("video passes");
+
+        // Top half limited black, bottom half limited white.
+        let mut luma = vec![16u8; (src_w * src_h) as usize];
+        for row in (src_h / 2)..src_h {
+            let start = (row * src_w) as usize;
+            luma[start..start + src_w as usize].fill(235);
+        }
+        let chroma = vec![128u8; (src_w / 2 * src_h / 2 * 2) as usize];
+        let y_srv = plane_srv(&gpu, src_w, src_h, DXGI_FORMAT_R8_UNORM, src_w, &luma);
+        let uv_srv = plane_srv(
+            &gpu,
+            src_w / 2,
+            src_h / 2,
+            DXGI_FORMAT_R8G8_UNORM,
+            src_w,
+            &chroma,
+        );
+
+        let picture = Picture::new(&gpu.device, dest_w, dest_h).expect("picture");
+        passes.convert_hw(&y_srv, &uv_srv, false, src_w, src_h, &picture.rtv);
+        let pixels = read_picture(&gpu, &picture, dest_w, dest_h);
+        let top = pixels[0];
+        let bottom = pixels[((dest_h - 1) * dest_w + dest_w / 2) as usize];
+        assert!(
+            top[0] <= 2 && top[1] <= 2 && top[2] <= 2,
+            "top row should be the source's black half: {top:?}"
+        );
+        assert!(
+            bottom[0] >= 250 && bottom[1] >= 250 && bottom[2] >= 250,
+            "bottom row should be the source's white half, not the top-left crop: {bottom:?}"
+        );
     }
 
     #[test]

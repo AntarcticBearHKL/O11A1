@@ -769,14 +769,29 @@ impl VideoPasses {
     }
 
     /// Hardware NV12/P010 array slices -> BGRA, with no system-memory copy.
+    /// `source_width`/`source_height` are the decoder's native picture size,
+    /// which can be larger than this pass's capped pool (4K portrait, 8K); the
+    /// shader then scales the whole frame instead of reading its top-left
+    /// corner.
     pub fn convert_hw(
         &self,
         y: &ID3D11ShaderResourceView,
         uv: &ID3D11ShaderResourceView,
         p010: bool,
+        source_width: u32,
+        source_height: u32,
         target: &ID3D11RenderTargetView,
     ) {
-        self.set_extra(0.0);
+        self.write_dims(&[
+            self.width.saturating_sub(1) as f32,
+            self.height.saturating_sub(1) as f32,
+            self.width as f32,
+            self.height as f32,
+            source_width.max(1) as f32,
+            source_height.max(1) as f32,
+            0.0,
+            0.0,
+        ]);
         let shader = if p010 { &self.p010_hw } else { &self.nv12_hw };
         self.pass(shader, &[y, uv], target);
     }
