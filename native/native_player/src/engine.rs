@@ -5931,6 +5931,64 @@ impl Engine {
         String::new()
     }
 
+    /// The current loading stage shown by the native loading overlay, plus
+    /// whether that stage is pulling media over the network.
+    fn load_stage(&self, buffering: bool) -> (String, bool) {
+        if self.error.is_some() {
+            return (String::new(), false);
+        }
+        let page = self
+            .page_loading
+            .map(|page| format!(" · 第 {} P", page + 1))
+            .unwrap_or_default();
+        if self.seek_in_flight {
+            return (format!("跳转到目标时间{page}"), false);
+        }
+        if self.loading
+            || self.source_pending
+            || self.switch_rx.is_some()
+            || self.track_rx.is_some()
+        {
+            return (format!("解析播放地址{page}"), false);
+        }
+        if self.sessions_rx.is_some() {
+            let network = self.source.remote && !self.media_cache_complete();
+            return (format!("连接视频服务器{page}"), network);
+        }
+        if !self.had_first_frame {
+            let network = self.source.remote && !self.media_cache_complete();
+            return (format!("准备首帧{page}"), network);
+        }
+        if self.stalled || buffering {
+            if !self.source.remote {
+                return (format!("读取本地文件{page}"), false);
+            }
+            if self.media_cache_complete() {
+                return (format!("读取本地缓存{page}"), false);
+            }
+            return (format!("等待网络数据{page}"), true);
+        }
+        (String::new(), false)
+    }
+
+    /// Live parallel range workers for the current source. Direct/live sources
+    /// have no cache workers, so fall back to the decoder/audio stream count.
+    fn download_threads(&self) -> usize {
+        let mut threads = 0;
+        for audio in [false, true] {
+            if let Some(key) = crate::source::media_cache_key(&self.source, audio) {
+                threads += crate::mediacache::worker_count(&key);
+            }
+        }
+        if threads > 0 {
+            threads
+        } else {
+            usize::from(self.decoder.is_some())
+                + usize::from(self.audio.is_some())
+                + usize::from(self.loop_prefetch.is_some())
+        }
+    }
+
     /// Replay a cached A–B pass. No decoder/network work happens here: the
     /// first pass captured these pictures, and every loop reuses them.
     fn poll_ab_cache(&mut self) {
@@ -6017,6 +6075,27 @@ impl Engine {
         crate::mediacache::progress(&key)
             .map(|(done, total)| total > 0 && done >= total)
             .unwrap_or(false)
+    }
+
+    /// Both current representations are fully on disk. Unlike
+    /// `current_cache_complete` (video only, for the HUD), this checks the
+    /// audio stream too so the loading overlay does not call a source that is
+    /// still downloading "local".
+    fn media_cache_complete(&self) -> bool {
+        let mut found = false;
+        for audio in [false, true] {
+            let Some(key) = crate::source::media_cache_key(&self.source, audio) else {
+                continue;
+            };
+            found = true;
+            let complete = crate::mediacache::progress(&key)
+                .map(|(done, total)| total > 0 && done >= total)
+                .unwrap_or(false);
+            if !complete {
+                return false;
+            }
+        }
+        found
     }
 
     /// How many seconds of the next part are already in its cache. `None`
@@ -10936,6 +11015,8 @@ impl Engine {
                 || self.stalled
                 || (self.starting && self.cur.is_some())
                 || self.wanted_status() == "正在缓冲…");
+        let (load_stage, load_network) = self.load_stage(buffering);
+        let download_threads = self.download_threads();
         let storyboard_cell = match (
             self.preview_time(),
             &self.storyboard_meta,
@@ -11126,9 +11207,9 @@ impl Engine {
                 .unwrap_or(self.net_lead_s),
             next_preload_s: self.next_page_preload_s(),
             cache_complete: self.current_cache_complete(),
-            download_streams: usize::from(self.decoder.is_some())
-                + usize::from(self.audio.is_some())
-                + usize::from(self.loop_prefetch.is_some()),
+            load_stage,
+            load_network,
+            download_threads,
         };
         self.overlay.set_chrome_state(
             self.sidebar_open,

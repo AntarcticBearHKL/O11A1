@@ -504,6 +504,20 @@ pub fn network_bytes() -> u64 {
     NETWORK_BYTES.load(Ordering::Relaxed)
 }
 
+/// Live parallel range workers attached to one cache key. The loading overlay
+/// reports this as the download thread count; a completed key drops to zero
+/// after its workers retire.
+pub fn worker_count(key: &str) -> usize {
+    let id = media_id(key);
+    let media = registry()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&id).cloned());
+    media
+        .map(|media| media.workers.load(Ordering::Relaxed))
+        .unwrap_or(0)
+}
+
 /// Completed/total bytes for a cache key in this process, if it exists.
 pub fn progress(key: &str) -> Option<(u64, u64)> {
     let id = media_id(key);

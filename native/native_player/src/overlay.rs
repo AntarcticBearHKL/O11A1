@@ -1597,8 +1597,13 @@ pub struct UiModel {
     /// The current video cache is fully on disk: the HUD's live transfer
     /// number is no longer meaningful and shows a dash.
     pub cache_complete: bool,
-    /// Active video/audio/prefetch stream processes.
-    pub download_streams: usize,
+    /// Loading overlay: the stage the picture is currently in.
+    pub load_stage: String,
+    /// True while the current loading stage is pulling media over the network.
+    /// The overlay then shows demand, live speed and the worker-thread count.
+    pub load_network: bool,
+    /// Live parallel range-worker threads for the current video/audio cache.
+    pub download_threads: usize,
 }
 
 // ------------------------------------------------------------------ renderer
@@ -5410,7 +5415,7 @@ impl Overlay {
         row("视频码率", &format_bitrate(model.video_bitrate), &mut y);
         row("音频码率", &format_bitrate(model.audio_bitrate), &mut y);
         row("总数据量", &format_bytes(total_bytes as f64), &mut y);
-        row("下载线程", &model.download_streams.to_string(), &mut y);
+        row("下载线程", &model.download_threads.to_string(), &mut y);
         row(
             "下载速度",
             &format!("{}/s", format_bytes(model.net_bps.max(0.0))),
@@ -6308,80 +6313,185 @@ impl Overlay {
             .DrawGeometry(&geometry, &brush, thickness, Some(&self.icon_stroke));
     }
 
-    /// Large centered prompt while the picture is loading or buffering.
+    /// Centered prompt while the picture is loading or buffering. It is
+    /// deliberately background-free: the ring, stage and live transfer rows
+    /// float on the splash paper or the frozen frame instead of a card.
     unsafe fn draw_loading_prompt(&self, model: &UiModel, layout: &Layout) {
         let s = layout.scale;
         let stage = layout.stage;
         let right = layout.uncovered_right(model.sidebar_open);
-        let card_w = (300.0 * s).min(((right - stage.left) - 40.0 * s).max(220.0 * s));
-        let card_h = 148.0 * s;
+        let content_w = (320.0 * s).min(((right - stage.left) - 48.0 * s).max(240.0 * s));
+        let content_h = if model.load_network {
+            184.0 * s
+        } else {
+            104.0 * s
+        };
         let cx = (stage.left + right) * 0.5;
         let cy = (stage.top + stage.bottom) * 0.5;
-        let card = Rect {
-            left: cx - card_w * 0.5,
-            top: cy - card_h * 0.5,
-            right: cx + card_w * 0.5,
-            bottom: cy + card_h * 0.5,
+        let content = Rect {
+            left: cx - content_w * 0.5,
+            top: cy - content_h * 0.5,
+            right: cx + content_w * 0.5,
+            bottom: cy + content_h * 0.5,
         };
-        self.draw_home_panel(card, 16.0 * s, card, model.light_sidebar);
         let phase = (self.frames as f32 * 0.085) % std::f32::consts::TAU;
-        // 正在缓冲 keeps only the ring and the title, centered as one group in
-        // the card. Loading / seeking still explain themselves underneath.
-        if model.buffering {
-            self.draw_loading_ring(
-                Vector2::new(cx, card.top + 62.0 * s),
-                16.0 * s,
-                2.4 * s,
-                phase,
-            );
-            self.text_centered(
-                "正在缓冲",
-                Rect {
-                    left: card.left + 18.0 * s,
-                    top: card.top + 82.0 * s,
-                    right: card.right - 18.0 * s,
-                    bottom: card.top + 106.0 * s,
-                },
-                &self.tab_active_format,
-                &self.sidebar_text,
-            );
-            return;
-        }
         self.draw_loading_ring(
-            Vector2::new(cx, card.top + 40.0 * s),
+            Vector2::new(cx, content.top + 18.0 * s),
             16.0 * s,
             2.4 * s,
             phase,
         );
-        let (title, subtitle) = if model.status.contains("定位") {
-            ("正在定位", "正在跳转到目标时间…")
-        } else if model.status.is_empty() {
-            ("正在加载视频", "正在准备播放…")
+        // Splash means the first picture has not arrived; a buffering frame
+        // that is already visible keeps the 正在缓冲 wording.
+        let title = if model.status.contains("定位") {
+            "正在定位"
+        } else if model.buffering && !model.splash {
+            "正在缓冲"
         } else {
-            ("正在加载视频", model.status.as_str())
+            "正在加载视频"
         };
-        self.text_centered(
+        self.loading_text_centered(
             title,
             Rect {
-                left: card.left + 18.0 * s,
-                top: card.top + 66.0 * s,
-                right: card.right - 18.0 * s,
-                bottom: card.top + 90.0 * s,
+                left: content.left + 12.0 * s,
+                top: content.top + 42.0 * s,
+                right: content.right - 12.0 * s,
+                bottom: content.top + 66.0 * s,
             },
             &self.tab_active_format,
             &self.sidebar_text,
+            model.light_sidebar,
         );
-        self.text_centered(
-            subtitle,
+        let stage_text = if model.load_stage.is_empty() {
+            if model.status.is_empty() {
+                "正在准备播放…"
+            } else {
+                model.status.as_str()
+            }
+        } else {
+            model.load_stage.as_str()
+        };
+        self.loading_text_centered(
+            &format!("阶段  {stage_text}"),
             Rect {
-                left: card.left + 18.0 * s,
-                top: card.top + 92.0 * s,
-                right: card.right - 18.0 * s,
-                bottom: card.top + 116.0 * s,
+                left: content.left + 12.0 * s,
+                top: content.top + 68.0 * s,
+                right: content.right - 12.0 * s,
+                bottom: content.top + 90.0 * s,
             },
             &self.hint_format,
             &self.sidebar_text_dim,
+            model.light_sidebar,
         );
+        if !model.load_network {
+            return;
+        }
+        // Required bandwidth follows playback speed: at 2× the stream needs
+        // twice its nominal bitrate to keep the same buffer lead.
+        let demand_bps = (model
+            .video_bitrate
+            .saturating_add(model.audio_bitrate) as f64
+            * model.speed as f64)
+            .round() as u64;
+        let speed_bps = (model.net_bps.max(0.0) * 8.0).round() as u64;
+        let rows = [
+            ("所需码率", format_bitrate(demand_bps)),
+            ("下载速度", format_bitrate(speed_bps)),
+            ("加载线程", model.download_threads.to_string()),
+        ];
+        let row_w = (260.0 * s).min(content_w - 24.0 * s);
+        let left = cx - row_w * 0.5;
+        let right = cx + row_w * 0.5;
+        let mut top = content.top + 98.0 * s;
+        for (label, value) in rows {
+            self.loading_text(
+                label,
+                left,
+                top,
+                row_w * 0.46,
+                &self.small_format,
+                &self.sidebar_text_dim,
+                model.light_sidebar,
+            );
+            self.loading_text_right(
+                &value,
+                right,
+                top,
+                row_w * 0.54,
+                &self.body_format,
+                &self.sidebar_text,
+                model.light_sidebar,
+            );
+            top += 24.0 * s;
+        }
+    }
+
+    /// Loading-overlay text with a one-pixel halo in the theme's paper/ink
+    /// colour. The overlay has no card, so this keeps the copy readable over
+    /// bright or busy frames without painting a background box.
+    fn loading_text_centered(
+        &self,
+        text: &str,
+        rect: Rect,
+        format: &IDWriteTextFormat,
+        brush: &ID2D1SolidColorBrush,
+        light: bool,
+    ) {
+        let halo = if light {
+            &self.window_bg_light
+        } else {
+            &self.window_bg
+        };
+        self.text_centered(
+            text,
+            Rect {
+                left: rect.left,
+                top: rect.top + 1.0,
+                right: rect.right,
+                bottom: rect.bottom + 1.0,
+            },
+            format,
+            halo,
+        );
+        self.text_centered(text, rect, format, brush);
+    }
+
+    fn loading_text(
+        &self,
+        text: &str,
+        x: f32,
+        y: f32,
+        max_width: f32,
+        format: &IDWriteTextFormat,
+        brush: &ID2D1SolidColorBrush,
+        light: bool,
+    ) {
+        let halo = if light {
+            &self.window_bg_light
+        } else {
+            &self.window_bg
+        };
+        self.text(text, x, y + 1.0, max_width, format, halo);
+        self.text(text, x, y, max_width, format, brush);
+    }
+
+    fn loading_text_right(
+        &self,
+        text: &str,
+        right: f32,
+        y: f32,
+        max_width: f32,
+        format: &IDWriteTextFormat,
+        brush: &ID2D1SolidColorBrush,
+        light: bool,
+    ) {
+        let halo = if light {
+            &self.window_bg_light
+        } else {
+            &self.window_bg
+        };
+        self.text_right(text, right, y + 1.0, max_width, format, halo);
+        self.text_right(text, right, y, max_width, format, brush);
     }
 
     /// Accent frame around the entire client while paused: a crisp 4px line
