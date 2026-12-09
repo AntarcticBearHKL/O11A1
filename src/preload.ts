@@ -1,4 +1,4 @@
-import { call, callRaw, cardCover } from './api';
+import { call, callRaw, cardCover, cover } from './api';
 import { clearPageCache, putPageCache } from './pageCache';
 import { resetFreshFeedCache, warmFreshFeeds } from './feedCache';
 import { feedBatchCount } from './feedLayout';
@@ -227,6 +227,81 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/// The home grid shows the 480px rendition first (the same `cardCover` URL
+/// `CoverImage` asks for), so the boot screen warms exactly that URL. A failed
+/// thumbnail falls back to the full cover; both are best-effort with a short
+/// timeout so one dead CDN edge cannot hold the shell forever.
+const COVER_TIMEOUT_MS = 3000;
+const COVER_CONCURRENCY = 10;
+
+function loadCoverImage(url: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (!url) {
+      resolve(true);
+      return;
+    }
+    const image = new Image();
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      image.onload = null;
+      image.onerror = null;
+      resolve(ok);
+    };
+    const timer = window.setTimeout(() => finish(false), COVER_TIMEOUT_MS);
+    image.referrerPolicy = 'no-referrer';
+    image.decoding = 'async';
+    image.onload = () => {
+      const decoded = image.decode?.();
+      if (decoded) decoded.then(() => finish(true)).catch(() => finish(true));
+      else finish(true);
+    };
+    image.onerror = () => finish(false);
+    image.src = url;
+  });
+}
+
+/// Wait for every cover of the first home batch before the shell enters. The
+/// grid renders those exact URLs from the HTTP cache, so the first frame has
+/// all previews instead of a row of empty boxes filling in one by one.
+async function preloadFeedCovers(
+  feed: FeedVideo[],
+  report: (progress: PreloadProgress) => void,
+): Promise<void> {
+  const targets = feed
+    .map((item) => ({
+      thumb: cardCover(item.pic || ''),
+      full: cover(item.pic || ''),
+    }))
+    .filter((target) => target.thumb || target.full);
+  const total = targets.length;
+  if (!total) return;
+  let done = 0;
+  let cursor = 0;
+  const worker = async () => {
+    while (true) {
+      const index = cursor;
+      cursor += 1;
+      if (index >= total) return;
+      const target = targets[index];
+      let ok = await loadCoverImage(target.thumb);
+      if (!ok && target.full && target.full !== target.thumb) {
+        ok = await loadCoverImage(target.full);
+      }
+      done += 1;
+      report({
+        value: 0.76 + 0.22 * (done / total),
+        step: `正在加载首页预览 ${done}/${total}…`,
+      });
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(COVER_CONCURRENCY, total) }, () => worker()),
+  );
+}
+
 async function bootstrapWithRetry(report: (progress: PreloadProgress) => void): Promise<BootstrapData> {
   let lastError: any = null;
   for (let attempt = 0; attempt < 40; attempt += 1) {
@@ -295,6 +370,16 @@ export async function preloadAll(
 
   if (feed[0]?.pic) {
     localStorage.setItem('o11a1:vinyl-cover', feed[0].pic);
+  }
+  if (feed.length) {
+    report({ value: 0.76, step: '正在加载首页预览…' });
+    await preloadFeedCovers(feed, report);
+    // The cards' names are part of the feed payload; waiting for the bundled
+    // font keeps the first paint from swapping from a fallback face.
+    if (document.fonts?.ready) {
+      await document.fonts.ready.catch(() => {});
+    }
+    report({ value: 0.99, step: '正在准备首页…' });
   }
   cachedFeed = feed;
   report({
