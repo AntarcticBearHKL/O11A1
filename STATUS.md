@@ -3,7 +3,7 @@
 更新：2026-12-08
 
 > 安装状态：旧 `bilibili-slint` 原生版已卸载，旧播放缓存与开始菜单快捷方式一并移除；源代码保留。
-> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.87\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
+> 桌面 `O11A1.lnk` 指向 Electron 版 `release-0.9.88\win-unpacked\O11A1.exe`；独立 Agent 小窗口与 `O11A1 Agent.lnk` 已删除，Agent 现在就在主程序内。
 
 ## 已实现
 
@@ -150,6 +150,10 @@
   - Agent 工具调用行默认全部折叠，只有思考和错误行自动展开；Agent 输出上限从 3,000 提到 16,000 token，空响应错误现在会带 `finish_reason` 和 reasoning 字符数，便于定位是输出上限还是模型异常。
   - Agent 折叠与错误处理：思考和工具行都默认折叠，只有错误行自动展开；所有工具返回空内容时统一转成工具错误回给模型；单轮输出上限改为模型最大值 384K，工具循环上限 12 → 64 轮，超过时明确报错而不是静默停下。
   - 窗口拖动按光标变化和 DWM 合成帧节拍移动：鼠标未移动时不再重复调用 `SetWindowPos`，移动后等待下一帧合成，Agent / 主窗口拖动不再因移动消息堆积而卡顿。
+- **0.9.88 阿里巴巴普惠体 3.0**：
+  - 全应用 UI、登录页、原生播放器、侧栏、弹幕和 Debug HUD 统一换成 Alibaba PuHuiTi 3.0（阿里巴巴普惠体 3.0），随包内置 55 Regular / 65 Medium / 75 SemiBold / 85 Bold 四个字重。
+  - Electron 的 400 / 500 / 600 / 700 分别映射到四个文件；原生 DirectWrite 使用共享家族 `Alibaba PuHuiTi 3.0`，GDI 使用 55 / 65 / 75 三个独立 family，700 走 55 Regular 家族里的 Bold face（官方 85 Bold 的 legacy family 名为 55 Regular）。
+  - 字体从寒蝉圆黑体 3×12MB 换成普惠体 4×8.4MB，覆盖常用简体与「巽」，弹幕 / 标题 / 帧号不回退 YaHei。
 - **0.9.87 加载阶段与下载线程**：
   - 加载遮罩按实际阶段显示「跳转到目标时间 / 解析播放地址 / 连接视频服务器 / 准备首帧 / 读取本地文件 / 读取本地缓存 / 等待网络数据」，分P 附带 `· N P`；网络阶段与本地/缓存阶段分开，不再把仍在下载的源显示成「本地」。
   - 网络阶段显示实时下载线程数：统计当前视频 / 音频缓存 key 仍存活的并行 Range worker（`mediacache::worker_count`）；直链 / 直播源没有缓存 worker 时回退到解码器、音频与预取线程数；性能面板同步显示「下载线程」。
@@ -561,8 +565,8 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
-- 产物：`release/O11A1 Setup 0.9.87.exe`（219,445,402 字节，SHA-256 `6D3A9E3CD4ECBA4B82138DDAD80A3EC1AB589F41EBA7FBFF93252071E1788D15`；含 FFmpeg 与 Chill Round Gothic 三个字重）。
-- `release-0.9.87/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，独立 Agent 快捷方式已删除。
+- 产物：`release/O11A1 Setup 0.9.88.exe`（227,543,919 字节，SHA-256 `EEB0DFE12E1A91515582230136ABEACCAF6E6F0CAA8CADAE66278AFA6075E0E2`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- `release-0.9.88/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，独立 Agent 快捷方式已删除。
 - 0.9.71 失效视频实测：`BV1Sg411w7T9` 与 `BV1uAa66LEaP` 在 B 站网页和接口均为 `-404`（视频已删除 / 下架），播放器现在显示「视频不存在或已被删除」，按钮为「关闭」；最近 13 个实际打开的 BV 中 11 个正常，只有这两个已下架。
 - 0.9.70 视频卡实测（1280×800，浅色 / 深色）：首页和收藏页均为封面左下作者、右下时长，标题两行，底部播放量在左、发布时间在右；两行标题与 meta 底部对齐；播放量 1.5万绿 / 19.4万蓝 / 376.2万橙，发布时间按天 / 周 / 月 / 季度取色，和移动端 Bilibili 模式一致。
 - 0.9.69 侧栏实测（1046×588 主窗 + 360×588 侧栏）：信息页标题与 BVID 行收紧，四格操作完整；收藏抽屉默认夹 5→6→5、已选 0→1→0，新建收藏夹弹窗可输入并取消；分享复制官方短链；点赞 1262→1263→1262。深色主题下抽屉 / 新建弹窗同样可读。
