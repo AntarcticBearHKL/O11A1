@@ -3,13 +3,7 @@ import { call } from '../api';
 import { useApp } from '../context';
 import type { CardPage, VideoCard } from '../types';
 import { Empty, ErrorBox, PageHead, SkeletonGrid, VideoGrid } from '../components/Common';
-
-const REGIONS: Array<[number, string]> = [
-  [1, '动画'], [13, '番剧'], [167, '国创'], [3, '音乐'], [129, '舞蹈'],
-  [4, '游戏'], [36, '知识'], [188, '科技'], [234, '运动'], [223, '汽车'],
-  [160, '生活'], [211, '美食'], [217, '动物'], [119, '鬼畜'], [155, '时尚'],
-  [202, '资讯'], [5, '娱乐'], [181, '影视'], [177, '纪录片'], [23, '电影'],
-];
+import { REGIONS } from '../regions';
 
 export default function Regions() {
   const { launch, toast } = useApp();

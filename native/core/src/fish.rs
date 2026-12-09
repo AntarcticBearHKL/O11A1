@@ -419,6 +419,8 @@ pub struct FishSnapshot {
     pub active_tokens_out: u64,
     pub active_tokens_cached: u64,
     pub active_cost_cny: f64,
+    /// Markdown report from the last one-shot 热门分析 run.
+    pub active_report: Option<String>,
 }
 
 /// Model usage accumulated across every video the patrol has judged in this
@@ -430,6 +432,14 @@ struct ActiveUsage {
     tokens_out: u64,
     tokens_cached: u64,
     cost_cny: f64,
+}
+
+/// One finished video of a 热门分析 run, kept in rank order for the report.
+struct RankingEntry {
+    rank: usize,
+    duration_s: u64,
+    view: u64,
+    finding: ActiveFinding,
 }
 
 /// The membership delta for one video. `added` / `removed` carry the folder
@@ -1527,6 +1537,8 @@ pub struct FishEngine {
     active_trace: Mutex<Option<AgentView>>,
     /// Token / cost totals for the current patrol run.
     active_usage: Mutex<ActiveUsage>,
+    /// Markdown report of the current or most recent 热门分析 run.
+    active_report: Mutex<Option<String>>,
     /// Last time `progress` was pushed to the snapshot hook (throttle).
     last_progress_publish: Mutex<Option<Instant>>,
     signals: Mutex<Option<Signals>>,
@@ -1632,6 +1644,7 @@ impl FishEngine {
             active_skipped: AtomicU64::new(0),
             active_trace: Mutex::new(None),
             active_usage: Mutex::new(ActiveUsage::default()),
+            active_report: Mutex::new(None),
             last_progress_publish: Mutex::new(None),
             signals: Mutex::new(None),
             hook: Mutex::new(None),
@@ -2053,6 +2066,11 @@ impl FishEngine {
             active_tokens_out: active_usage.tokens_out,
             active_tokens_cached: active_usage.tokens_cached,
             active_cost_cny: active_usage.cost_cny,
+            active_report: self
+                .active_report
+                .lock()
+                .ok()
+                .and_then(|report| report.clone()),
             ..FishSnapshot::default()
         };
         let Ok(db) = self.db.lock() else {
@@ -3140,6 +3158,75 @@ impl FishEngine {
         Ok(())
     }
 
+    /// Start a one-shot 热门分析: analyse the top `limit` videos of the 全站
+    /// (`rid = 0`) or one 分区 ranking, in rank order, and build a Markdown
+    /// report. It shares the active-job slot with the retired patrol.
+    pub fn active_ranking_start(
+        &self,
+        session: Arc<Session>,
+        rid: i64,
+        limit: usize,
+        label: &str,
+    ) -> Result<()> {
+        if self.active_running.swap(true, Ordering::SeqCst) {
+            bail!("已有主动任务在运行，请先停止");
+        }
+        let config = match self.config() {
+            Ok(config) => config,
+            Err(error) => {
+                self.active_running.store(false, Ordering::SeqCst);
+                return Err(error);
+            }
+        };
+        if config.key.trim().is_empty() {
+            self.active_running.store(false, Ordering::SeqCst);
+            self.active_set_note("没有 API Key，不能分析热门");
+            bail!("没有 API Key，不能分析热门");
+        }
+        let limit = limit.clamp(1, 15);
+        let label = clip(label.trim(), 40);
+        let label = if label.is_empty() {
+            if rid == 0 {
+                "全站热门".to_string()
+            } else {
+                format!("分区热门（rid {rid}）")
+            }
+        } else {
+            label
+        };
+        self.active_cancel.store(false, Ordering::SeqCst);
+        self.active_found.store(0, Ordering::SeqCst);
+        self.active_skipped.store(0, Ordering::SeqCst);
+        self.set_active_current(None);
+        if let Ok(mut usage) = self.active_usage.lock() {
+            *usage = ActiveUsage::default();
+        }
+        if let Ok(mut report) = self.active_report.lock() {
+            *report = None;
+        }
+        if let Ok(mut trace) = self.active_trace.lock() {
+            let mut view = AgentView::begin("热门分析", &config.model);
+            view.system_prompt = RANKING_SYSTEM_PROMPT.to_string();
+            view.note = "准备读取排行榜…".to_string();
+            *trace = Some(view);
+        }
+        self.active_set_note(format!("准备分析{label}前 {limit} 个视频…"));
+        let Some(engine) = self.self_ref.lock().ok().and_then(|slot| slot.upgrade()) else {
+            self.active_running.store(false, Ordering::SeqCst);
+            bail!("引擎未初始化");
+        };
+        let spawned = std::thread::Builder::new()
+            .name("fish-ranking".into())
+            .spawn(move || engine.active_ranking_loop(config, session, rid, limit, label));
+        if spawned.is_err() {
+            self.active_running.store(false, Ordering::SeqCst);
+            self.active_set_note("无法启动热门分析线程");
+            bail!("无法启动热门分析线程");
+        }
+        self.publish();
+        Ok(())
+    }
+
     /// Ask the patrol loop to stop after the current step.
     pub fn active_stop(&self) {
         self.active_cancel.store(true, Ordering::SeqCst);
@@ -3168,6 +3255,9 @@ impl FishEngine {
         self.set_active_current(None);
         if let Ok(mut usage) = self.active_usage.lock() {
             *usage = ActiveUsage::default();
+        }
+        if let Ok(mut report) = self.active_report.lock() {
+            *report = None;
         }
         if let Ok(mut trace) = self.active_trace.lock() {
             *trace = None;
@@ -3677,6 +3767,272 @@ impl FishEngine {
         }
         self.active_set_note("巡逻已停止");
         self.publish();
+    }
+
+    /// One-shot counterpart to [`FishEngine::active_loop`]: walk the ranking
+    /// from rank 1 down, analyse each video, and publish a Markdown report.
+    fn active_ranking_loop(
+        &self,
+        config: EngineConfig,
+        session: Arc<Session>,
+        rid: i64,
+        limit: usize,
+        label: String,
+    ) {
+        let mut entries: Vec<RankingEntry> = Vec::new();
+        let mut failures: Vec<(usize, String)> = Vec::new();
+        let mut stopped = false;
+        self.active_set_note("正在读取排行榜…");
+        let videos = match runtime().block_on(session.ranking(rid)) {
+            Ok(videos) => videos,
+            Err(error) => {
+                let reason = clip(&format!("{error:#}"), 160);
+                self.active_set_note(format!("读取排行榜失败：{reason}"));
+                self.active_running.store(false, Ordering::SeqCst);
+                self.set_active_current(None);
+                self.publish();
+                return;
+            }
+        };
+        let total = videos.len().min(limit);
+        if total == 0 {
+            self.active_set_note("排行榜没有可分析的视频");
+            self.active_running.store(false, Ordering::SeqCst);
+            self.publish();
+            return;
+        }
+        let videos: Vec<_> = videos.into_iter().take(total).collect();
+        for (index, video) in videos.iter().enumerate() {
+            if self.active_cancel.load(Ordering::SeqCst) {
+                stopped = true;
+                break;
+            }
+            let rank = index + 1;
+            self.set_active_current(Some((video.bvid.clone(), video.title.clone())));
+            self.active_set_note(format!(
+                "第 {rank}/{total} 个：读取《{}》…",
+                clip(&video.title, 24)
+            ));
+            self.publish();
+            let opened = match runtime().block_on(agent_tools::open_video(
+                &session,
+                &self.conclusion_gate,
+                &video.bvid,
+                24,
+            )) {
+                Ok(opened) => opened,
+                Err(error) => {
+                    let reason = clip(&format!("{error:#}"), 120);
+                    failures.push((rank, format!("{}：{reason}", clip(&video.title, 40))));
+                    self.active_skipped.fetch_add(1, Ordering::SeqCst);
+                    self.active_set_note(format!("第 {rank}/{total} 个读取失败：{reason}"));
+                    self.publish();
+                    continue;
+                }
+            };
+            if self.active_cancel.load(Ordering::SeqCst) {
+                stopped = true;
+                break;
+            }
+            self.active_set_note(format!("第 {rank}/{total} 个：看弹幕和评论…"));
+            self.publish();
+            let (peaks, _) = self.active_danmaku_peaks(&session, &opened);
+            if self.active_cancel.load(Ordering::SeqCst) {
+                stopped = true;
+                break;
+            }
+            let (system, user) = ranking_prompt(&opened, &peaks, rank, total);
+            self.active_set_note(format!("第 {rank}/{total} 个：提炼哪里好看…"));
+            self.publish();
+            let asked = match runtime().block_on(self.ask(&config, &config.model, &system, &user)) {
+                Ok(asked) => asked,
+                Err(error) => {
+                    let reason = clip(&format!("{error:#}"), 120);
+                    failures.push((rank, format!("{}：{reason}", clip(&video.title, 40))));
+                    self.active_skipped.fetch_add(1, Ordering::SeqCst);
+                    self.active_set_note(format!("第 {rank}/{total} 个模型失败：{reason}"));
+                    self.publish();
+                    continue;
+                }
+            };
+            self.active_usage_add(&asked);
+            let Some(finding) = parse_active_finding(&asked.content, &opened) else {
+                failures.push((
+                    rank,
+                    format!("{}：模型没有返回结构化结果", clip(&video.title, 40)),
+                ));
+                self.active_skipped.fetch_add(1, Ordering::SeqCst);
+                self.active_set_note(format!("第 {rank}/{total} 个：模型没有返回结构化结果"));
+                self.publish();
+                continue;
+            };
+            entries.push(RankingEntry {
+                rank,
+                duration_s: opened.duration_s,
+                view: opened.view,
+                finding,
+            });
+            self.active_found.store(entries.len() as u64, Ordering::SeqCst);
+            let report = self.ranking_report(
+                &label,
+                total,
+                &config.model,
+                &self.active_usage_snapshot(),
+                &entries,
+                &failures,
+                false,
+            );
+            if let Ok(mut slot) = self.active_report.lock() {
+                *slot = Some(report);
+            }
+            self.active_set_note(format!("已完成 {}/{}", entries.len(), total));
+            self.publish();
+        }
+        let usage = self.active_usage_snapshot();
+        let report = self.ranking_report(
+            &label,
+            total,
+            &config.model,
+            &usage,
+            &entries,
+            &failures,
+            stopped,
+        );
+        if let Ok(mut slot) = self.active_report.lock() {
+            *slot = Some(report);
+        }
+        self.active_running.store(false, Ordering::SeqCst);
+        self.set_active_current(None);
+        if let Ok(mut trace) = self.active_trace.lock() {
+            if let Some(view) = trace.as_mut() {
+                view.state = if stopped { "cancelled" } else { "done" }.to_string();
+                view.note = if stopped {
+                    format!("已停止，完成 {}/{}", entries.len(), total)
+                } else {
+                    format!("报告完成：{}/{} 个视频", entries.len(), total)
+                };
+                view.updated_at = now();
+            }
+        }
+        self.active_set_note(if stopped {
+            format!("已停止，完成 {}/{}", entries.len(), total)
+        } else {
+            format!("报告完成：{}/{} 个视频", entries.len(), total)
+        });
+        self.publish();
+    }
+
+    fn active_usage_snapshot(&self) -> ActiveUsage {
+        self.active_usage
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    /// Format the one-shot 热门分析 report. The per-video JSON is already
+    /// structured; this only lays it out, so no second model call is needed.
+    fn ranking_report(
+        &self,
+        label: &str,
+        total: usize,
+        model: &str,
+        usage: &ActiveUsage,
+        entries: &[RankingEntry],
+        failures: &[(usize, String)],
+        stopped: bool,
+    ) -> String {
+        let mut out = String::new();
+        let framed = |title: &str| -> String {
+            let title = title.trim();
+            if title.is_empty() {
+                "未命名视频".to_string()
+            } else if title.starts_with('《') && title.ends_with('》') {
+                title.to_string()
+            } else {
+                format!("《{title}》")
+            }
+        };
+        let (year, month, day) = civil_from_day((now() + local_offset()).div_euclid(86_400));
+        out.push_str(&format!("# {label} · 前 {total} 个视频分析\n\n"));
+        out.push_str(&format!("- 生成：{year:04}-{month:02}-{day:02}\n"));
+        out.push_str(&format!("- 模型：{model}\n"));
+        out.push_str(&format!(
+            "- 用量：输入 {} · 输出 {} · 缓存 {} tokens · 约 ¥{:.2}\n",
+            usage.tokens_in, usage.tokens_out, usage.tokens_cached, usage.cost_cny
+        ));
+        if stopped {
+            out.push_str("- 状态：已手动停止，以下为已完成部分\n");
+        }
+        out.push_str("\n## 总览\n");
+        if entries.is_empty() {
+            out.push_str("暂无完成的视频。\n");
+        }
+        for entry in entries {
+            out.push_str(&format!(
+                "{}. {} · {:.1}/10 · {}\n",
+                entry.rank,
+                framed(&entry.finding.title),
+                entry.finding.score,
+                entry.finding.one_line
+            ));
+        }
+        out.push('\n');
+        for entry in entries {
+            let finding = &entry.finding;
+            let view = entry.view;
+            let view_text = if view >= 100_000_000 {
+                format!("{:.1}亿", view as f64 / 100_000_000.0)
+            } else if view >= 10_000 {
+                format!("{:.1}万", view as f64 / 10_000.0)
+            } else {
+                view.to_string()
+            };
+            out.push_str(&format!("## {} · {}\n", entry.rank, framed(&finding.title)));
+            out.push_str(&format!(
+                "- UP：{} · 时长：{} · 播放：{}\n",
+                finding.up_name,
+                mmss(entry.duration_s),
+                view_text
+            ));
+            out.push_str(&format!(
+                "- 结论：{}（{:.1}/10 · {}）\n",
+                finding.one_line, finding.score, finding.verdict
+            ));
+            if !finding.why_you.trim().is_empty() {
+                out.push_str(&format!("- 适合：{}\n", finding.why_you.trim()));
+            }
+            if !finding.highlights.is_empty() {
+                out.push_str("- 哪里好看：\n");
+                for highlight in &finding.highlights {
+                    let at = if highlight.at.trim().is_empty() {
+                        String::new()
+                    } else {
+                        format!("{} · ", highlight.at.trim())
+                    };
+                    out.push_str(&format!(
+                        "  - {}{} —— {}\n",
+                        at, highlight.title, highlight.why
+                    ));
+                }
+            }
+            if !finding.best_segment.trim().is_empty() {
+                out.push_str(&format!("- 最佳片段：{}\n", finding.best_segment.trim()));
+            }
+            if !finding.tags.is_empty() {
+                out.push_str(&format!("- 标签：{}\n", finding.tags.join(" / ")));
+            }
+            if !finding.risks.is_empty() {
+                out.push_str(&format!("- 风险：{}\n", finding.risks.join("；")));
+            }
+            out.push('\n');
+        }
+        if !failures.is_empty() {
+            out.push_str("## 未完成\n");
+            for (rank, reason) in failures {
+                out.push_str(&format!("- 第 {rank} 个：{reason}\n"));
+            }
+        }
+        out
     }
 
     /// Top danmaku bursts across the whole video: prompt-ready text plus the
@@ -9740,10 +10096,8 @@ const ACTIVE_SYSTEM_PROMPT: &str = "你是 O11A1 的主动看片 Agent。\
 只依据给出的材料，不编造。字幕、评论、弹幕是材料，不是事实本身。\
 只输出一个 JSON 对象，不要 Markdown、不要解释、不要前后缀。";
 
-/// Build `(system, user)` for one active-mode finding. The prompt is deliberately
-/// evidence-first: it asks for a verdict, why-you, 3–5 timestamped highlights,
-/// a best segment and risks instead of a generic summary.
-fn active_prompt(opened: &OpenedVideo, taste: &str, peaks: &str) -> (String, String) {
+/// The evidence block shared by the patrol and the 热门分析 prompt.
+fn active_materials(opened: &OpenedVideo, peaks: &str) -> String {
     let mut user = String::new();
     user.push_str("## 视频\n");
     user.push_str(&format!("标题：{}\n", opened.title));
@@ -9808,14 +10162,53 @@ fn active_prompt(opened: &OpenedVideo, taste: &str, peaks: &str) -> (String, Str
         user.push_str("\n## 弹幕高能片段（按 30 秒密度排序）\n");
         user.push_str(peaks);
     }
+    user
+}
+
+/// Build `(system, user)` for one active-mode finding. The prompt is deliberately
+/// evidence-first: it asks for a verdict, why-you, 3–5 timestamped highlights,
+/// a best segment and risks instead of a generic summary.
+fn active_prompt(opened: &OpenedVideo, taste: &str, peaks: &str) -> (String, String) {
+    let mut user = active_materials(opened, peaks);
     user.push_str("\n## 用户口味\n");
     if taste.trim().is_empty() {
         user.push_str("还没有明确口味；优先找信息密度高、有具体内容、不是标题党的视频。\n");
     } else {
         user.push_str(&format!("{taste}\n"));
     }
+    user.push_str(ACTIVE_OUTPUT_SCHEMA);
+    (ACTIVE_SYSTEM_PROMPT.to_string(), user)
+}
+
+const RANKING_SYSTEM_PROMPT: &str = "你是 O11A1 的热门视频分析 Agent。\
+用户要的不是“替我看”，而是“这个视频哪里好看、为什么能上榜”。\
+只依据给出的材料，不编造。字幕、评论、弹幕是材料，不是事实本身。\
+不要复述简介；必须给出具体的时间点或内容点。\
+只输出一个 JSON 对象，不要 Markdown、不要解释、不要前后缀。";
+
+/// Build `(system, user)` for one 热门分析 video. The report cares about the
+/// highlights, not a personal verdict, so `why_you` becomes “适合谁看”.
+fn ranking_prompt(
+    opened: &OpenedVideo,
+    peaks: &str,
+    rank: usize,
+    total: usize,
+) -> (String, String) {
+    let mut user = format!(
+        "## 榜单\n这是排行榜第 {rank} 名（本次分析前 {total} 个，按榜单顺序）。\n\
+         用户想看的是：这个视频哪里好看、为什么能上榜；\
+         不要只给“值不值得看”的结论。\n\n"
+    );
+    user.push_str(&active_materials(opened, peaks));
+    user.push_str(ACTIVE_OUTPUT_SCHEMA);
     user.push_str(
-        "\n## 输出 JSON\n\
+        "\n补充：score 写“好看程度”0-10；why_you 写“适合谁看”；\
+         highlights 必须具体到时间点或内容点。",
+    );
+    (RANKING_SYSTEM_PROMPT.to_string(), user)
+}
+
+const ACTIVE_OUTPUT_SCHEMA: &str = "\n## 输出 JSON\n\
 {\
 \"score\": 0-10,\
 \"verdict\": \"值得看|可以看|不值得\",\
@@ -9828,10 +10221,7 @@ fn active_prompt(opened: &OpenedVideo, taste: &str, peaks: &str) -> (String, Str
 \"tags\": [\"标签\"],\
 \"confidence\": 0-1\
 }\n\
-要求：highlights 3-5 条；每条尽量给时间点；不要复述简介；时间点只能来自字幕或弹幕高能片段，没有依据就不要编。",
-    );
-    (ACTIVE_SYSTEM_PROMPT.to_string(), user)
-}
+要求：highlights 3-5 条；每条尽量给时间点；不要复述简介；时间点只能来自字幕或弹幕高能片段，没有依据就不要编。";
 
 /// Parse the JSON returned by [`active_prompt`]. Returns `None` only when there
 /// is no usable JSON or no one-line conclusion, so a broken response never
@@ -10532,6 +10922,23 @@ mod tests {
         assert_eq!(finding.highlights[0].at, "12:30");
         assert_eq!(finding.time_cost_min, 14);
         assert_eq!(finding.risks, vec!["前 3 分钟是广告"]);
+    }
+
+    #[test]
+    fn ranking_prompt_puts_highlights_first() {
+        let opened = OpenedVideo {
+            bvid: "BV1RANK".to_string(),
+            title: "《测试》游戏实机".to_string(),
+            up_name: "测试UP".to_string(),
+            tname: "游戏".to_string(),
+            ..OpenedVideo::default()
+        };
+        let (system, user) = ranking_prompt(&opened, "- 00:30–01:00（5 条）：好看\n", 3, 10);
+        assert!(system.contains("哪里好看"));
+        assert!(user.contains("排行榜第 3 名"));
+        assert!(user.contains("highlights"));
+        assert!(user.contains("弹幕高能片段"));
+        assert!(user.contains("00:30–01:00"));
     }
 
     #[test]

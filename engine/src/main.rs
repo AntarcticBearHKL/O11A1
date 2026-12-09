@@ -1579,6 +1579,21 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             engine.active_start(session).map_err(e)?;
             Ok(json!({ "snapshot": engine.snapshot() }))
         }
+        "fish.agent.active.ranking.start" => {
+            let session = app.session().await?;
+            let engine = fish_engine(app).await?;
+            let rid = params.get("rid").and_then(Value::as_i64).unwrap_or(0);
+            let limit = params
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(5)
+                .clamp(1, 15) as usize;
+            let label = text(&params, "label");
+            engine
+                .active_ranking_start(session, rid, limit, &label)
+                .map_err(e)?;
+            Ok(json!({ "snapshot": engine.snapshot() }))
+        }
         "fish.agent.active.stop" => {
             let engine = fish_engine(app).await?;
             engine.active_stop();

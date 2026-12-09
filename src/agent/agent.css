@@ -222,6 +222,91 @@
   border-radius: 999px;
 }
 .agent-active-meta .agent-active-count { margin-left: auto; border: 0; padding: 0; }
+.agent-active-config {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.agent-active-config label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-faint);
+  font-size: 10.5px;
+}
+.agent-active-config select {
+  height: 28px;
+  padding: 0 24px 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+  outline: none;
+}
+.agent-active-config select:disabled { opacity: 0.5; }
+.agent-active-config .agent-active-start { margin-left: auto; }
+.agent-active-error { margin-top: 10px; color: var(--danger); font-size: 11px; }
+.agent-active-progress {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+.agent-active-progress .agent-active-current {
+  min-width: 0;
+  margin-top: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-dim);
+}
+.agent-active-report {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--card) 80%, transparent);
+}
+.agent-active-report-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 600;
+}
+.agent-active-report-head button {
+  padding: 3px 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-faint);
+  font: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.agent-active-report-head button:hover { color: var(--text); border-color: var(--line-strong); }
+.agent-active-report pre {
+  margin: 0;
+  padding: 14px 16px 18px;
+  max-height: 58vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-dim);
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, 'Microsoft YaHei', monospace;
+  font-size: 11.5px;
+  line-height: 1.75;
+}
 .agent-active-stages {
   display: flex;
   gap: 0;

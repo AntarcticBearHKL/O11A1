@@ -5,6 +5,7 @@ import { IconList } from '../components/Icons';
 import { useApp } from '../context';
 import { useToast } from '../hooks';
 import { WatchCompanion } from './WatchCompanion';
+import { REGIONS } from '../regions';
 import type { FishAgent, FishChatList, FishChatMeta, FishState } from '../types';
 
 function stateLabel(value: any): string {
@@ -174,38 +175,160 @@ function FindingCard({
   );
 }
 
-/// The 主动 tab is a loop scaffold now. The old patrol start/stop UI is gone;
-/// this component owns the one-second heartbeat that future proactive work
-/// will hang off. Nothing is called from the tick yet.
-function ActiveLoopPane() {
+/// The 主动 tab owns the one-second heartbeat and the one-shot 热门分析 job.
+/// A click fetches the 全站 or one 分区 ranking from rank 1, analyses each video
+/// in order, and shows the Markdown report as it grows.
+function ActiveLoopPane({
+  snapshot,
+  onRefresh,
+}: {
+  snapshot: any;
+  onRefresh: () => void;
+}) {
   const [tick, setTick] = useState(0);
   const [lastTick, setLastTick] = useState('');
+  const [scope, setScope] = useState<'all' | 'region'>('all');
+  const [region, setRegion] = useState(0);
+  const [limit, setLimit] = useState(5);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
   useEffect(() => {
     const timer = window.setInterval(() => {
       setTick((value) => value + 1);
       setLastTick(new Date().toLocaleTimeString('zh-CN', { hour12: false }));
-      // Loop calls go here. Intentionally empty for now: heartbeat only.
     }, 1000);
     return () => window.clearInterval(timer);
   }, []);
+  const running = Boolean(snapshot?.active_running);
+  const note = String(snapshot?.active_note || '');
+  const found = Number(snapshot?.active_found || 0);
+  const skipped = Number(snapshot?.active_skipped || 0);
+  const report = String(snapshot?.active_report || '');
+  const current = Array.isArray(snapshot?.active_current) ? snapshot.active_current : null;
   const pulse = tick % 24;
+
+  const start = async () => {
+    if (running || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const rid = scope === 'all' ? 0 : REGIONS[region][0];
+      const label = scope === 'all' ? '全站热门' : `分区热门 · ${REGIONS[region][1]}`;
+      await call('fish.agent.active.ranking.start', { rid, limit, label });
+      onRefresh();
+    } catch (reason: any) {
+      setError(reason?.message || String(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const stop = async () => {
+    setBusy(true);
+    try {
+      await call('fish.agent.active.stop');
+      onRefresh();
+    } catch (reason: any) {
+      setError(reason?.message || String(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copyReport = () => {
+    if (!report) return;
+    const pending = navigator.clipboard?.writeText(report);
+    if (pending) void pending.catch(() => {});
+  };
+
   return (
     <main className="agent-active">
       <section className="agent-active-control">
         <div className="agent-active-head">
-          <span className="agent-active-dot on" />
-          <span className="agent-active-state">循环中</span>
-          <span className="agent-active-note">空循环 · 每秒 tick 一次</span>
+          <span className={`agent-active-dot ${running ? 'on' : ''}`} />
+          <span className="agent-active-state">{running ? '分析中' : '循环中'}</span>
+          <span className="agent-active-note">
+            {note || (running ? '准备中…' : '待命 · 每秒 tick 一次')}
+          </span>
           <span className="agent-active-tick" aria-label={`已运行 ${tick} 次`}>
             TICK {tick.toString().padStart(4, '0')}
           </span>
         </div>
         <div className="agent-active-meta">
-          <span>主动循环</span>
+          <span>热门分析</span>
           <span>1000 ms</span>
-          <span>未接入调用</span>
+          <span>{running ? `已完成 ${found}` : found ? `上次完成 ${found}` : '未开始'}</span>
+          {skipped > 0 ? <span>失败 {skipped}</span> : null}
           <span className="agent-active-count">上次 {lastTick || '等待第一次 tick'}</span>
         </div>
+        <div className="agent-active-config">
+          <label>
+            范围
+            <select
+              value={scope}
+              disabled={running}
+              onChange={(event) => setScope(event.target.value as 'all' | 'region')}
+            >
+              <option value="all">全站</option>
+              <option value="region">分区</option>
+            </select>
+          </label>
+          {scope === 'region' ? (
+            <label>
+              分区
+              <select
+                value={region}
+                disabled={running}
+                onChange={(event) => setRegion(Number(event.target.value))}
+              >
+                {REGIONS.map(([rid, name], index) => (
+                  <option key={rid} value={index}>{name}</option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+          <label>
+            数量
+            <select
+              value={limit}
+              disabled={running}
+              onChange={(event) => setLimit(Number(event.target.value))}
+            >
+              <option value={3}>3</option>
+              <option value={5}>5</option>
+              <option value={10}>10</option>
+            </select>
+          </label>
+          <button
+            type="button"
+            className="agent-active-start"
+            disabled={running || busy}
+            onClick={() => void start()}
+          >
+            {running ? '分析中…' : '开始分析'}
+          </button>
+          {running ? (
+            <button
+              type="button"
+              className="agent-active-stop"
+              disabled={busy}
+              onClick={() => void stop()}
+            >
+              停止
+            </button>
+          ) : null}
+        </div>
+        {error ? <div className="agent-active-error">{error}</div> : null}
+        {running || report ? (
+          <div className="agent-active-progress">
+            <span>{note || '分析中…'}</span>
+            {current ? (
+              <span className="agent-active-current">
+                《{String(current[1] || current[0])}》
+              </span>
+            ) : null}
+          </div>
+        ) : null}
         <div className="agent-active-heartbeat" aria-hidden="true">
           {Array.from({ length: 24 }).map((_, index) => {
             const distance = pulse - index;
@@ -219,10 +342,20 @@ function ActiveLoopPane() {
         </div>
       </section>
       <section className="agent-active-findings">
-        <div className="agent-active-empty">
-          <p>循环已经在跑。</p>
-          <p>每次 tick 只推进心跳，不调用任何接口。后续要加的巡逻 / 预取 / 条件检查直接接到 tick 里。</p>
-        </div>
+        {report ? (
+          <div className="agent-active-report">
+            <div className="agent-active-report-head">
+              <span>{running ? '分析报告（实时更新）' : '分析报告'}</span>
+              <button type="button" onClick={copyReport}>复制</button>
+            </div>
+            <pre>{report}</pre>
+          </div>
+        ) : (
+          <div className="agent-active-empty">
+            <p>{running ? '正在按榜单顺序逐个分析…' : '选一个范围，点一次「开始分析」。'}</p>
+            <p>会从头读取榜单，逐个分析标题、字幕、评论和弹幕；每个视频一次模型调用，不会自动播放。完成后这里直接出报告。</p>
+          </div>
+        )}
       </section>
     </main>
   );
@@ -564,18 +697,17 @@ function AgentChat() {
   }, [load, loadChats, loadInfo]);
 
   useEffect(() => {
+    const activeJob = Boolean(state?.snapshot?.active_running);
     const running =
-      state?.snapshot?.state === 'Running' || state?.snapshot?.state === 'Waiting';
+      state?.snapshot?.state === 'Running' ||
+      state?.snapshot?.state === 'Waiting' ||
+      activeJob;
     const timer = setInterval(() => load(true), running ? 1000 : 3000);
     return () => clearInterval(timer);
-  }, [load, state?.snapshot?.state]);
+  }, [load, state?.snapshot?.state, state?.snapshot?.active_running]);
 
-  // The old 主动巡逻 is retired. Make sure a patrol left running by an earlier
-  // build is stopped when the Agent page opens; the heartbeat below is now the
-  // only driver on the 主动 tab.
-  useEffect(() => {
-    void call('fish.agent.active.stop').catch(() => {});
-  }, []);
+  // No unconditional active.stop: the 主动 tab can now own a legitimate
+  // ranking job. A stale patrol from an old build dies with its process.
 
   useEffect(() => {
     const node = inputRef.current;
@@ -1085,7 +1217,7 @@ function AgentChat() {
               onOpenChat={() => switchMode('chat')}
             />
           ) : (
-            <ActiveLoopPane />
+            <ActiveLoopPane snapshot={snapshot} onRefresh={() => void load(true)} />
           )}
 
         </div>
