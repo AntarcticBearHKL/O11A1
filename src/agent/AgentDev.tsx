@@ -5,7 +5,6 @@ import { IconList } from '../components/Icons';
 import { useApp } from '../context';
 import { useToast } from '../hooks';
 import { WatchCompanion } from './WatchCompanion';
-import { REGIONS } from '../regions';
 import type { FishAgent, FishChatList, FishChatMeta, FishState } from '../types';
 
 function stateLabel(value: any): string {
@@ -175,9 +174,9 @@ function FindingCard({
   );
 }
 
-/// The 主动 tab owns the one-second heartbeat and the one-shot 热门分析 job.
-/// A click fetches the 全站 or one 分区 ranking from rank 1, analyses each video
-/// in order, and shows the Markdown report as it grows.
+/// The 主动 tab owns the one-second heartbeat and the single-BV analysis.
+/// Paste one BV, click once: the trace starts at the system prompt and shows
+/// every tool row, the model's reasoning and the final report.
 function ActiveLoopPane({
   snapshot,
   onRefresh,
@@ -187,9 +186,7 @@ function ActiveLoopPane({
 }) {
   const [tick, setTick] = useState(0);
   const [lastTick, setLastTick] = useState('');
-  const [scope, setScope] = useState<'all' | 'region'>('all');
-  const [region, setRegion] = useState(0);
-  const [limit, setLimit] = useState(5);
+  const [bvid, setBvid] = useState(() => localStorage.getItem('o11a1:agent-bv') || '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {
@@ -201,20 +198,28 @@ function ActiveLoopPane({
   }, []);
   const running = Boolean(snapshot?.active_running);
   const note = String(snapshot?.active_note || '');
-  const found = Number(snapshot?.active_found || 0);
-  const skipped = Number(snapshot?.active_skipped || 0);
   const report = String(snapshot?.active_report || '');
+  const agent = (snapshot?.active_agent || null) as FishAgent | null;
   const current = Array.isArray(snapshot?.active_current) ? snapshot.active_current : null;
+  const tokensIn = Number(agent?.tokens_in || 0);
+  const tokensOut = Number(agent?.tokens_out || 0);
+  const cost = Number(agent?.cost_cny || 0);
   const pulse = tick % 24;
 
   const start = async () => {
     if (running || busy) return;
+    const matched = bvid.trim().match(/BV[0-9A-Za-z]{10}/);
+    if (!matched) {
+      setError('请输入有效的 BV 号，例如 BV1xx411c7mD');
+      return;
+    }
     setBusy(true);
     setError('');
     try {
-      const rid = scope === 'all' ? 0 : REGIONS[region][0];
-      const label = scope === 'all' ? '全站热门' : `分区热门 · ${REGIONS[region][1]}`;
-      await call('fish.agent.active.ranking.start', { rid, limit, label });
+      const id = matched[0];
+      setBvid(id);
+      localStorage.setItem('o11a1:agent-bv', id);
+      await call('fish.agent.active.video.start', { bvid: id });
       onRefresh();
     } catch (reason: any) {
       setError(reason?.message || String(reason));
@@ -246,7 +251,9 @@ function ActiveLoopPane({
       <section className="agent-active-control">
         <div className="agent-active-head">
           <span className={`agent-active-dot ${running ? 'on' : ''}`} />
-          <span className="agent-active-state">{running ? '分析中' : '循环中'}</span>
+          <span className="agent-active-state">
+            {running ? '分析中' : agent ? '已完成' : '循环中'}
+          </span>
           <span className="agent-active-note">
             {note || (running ? '准备中…' : '待命 · 每秒 tick 一次')}
           </span>
@@ -255,49 +262,29 @@ function ActiveLoopPane({
           </span>
         </div>
         <div className="agent-active-meta">
-          <span>热门分析</span>
+          <span>视频分析</span>
           <span>1000 ms</span>
-          <span>{running ? `已完成 ${found}` : found ? `上次完成 ${found}` : '未开始'}</span>
-          {skipped > 0 ? <span>失败 {skipped}</span> : null}
+          <span>{running ? '分析中' : agent ? '上次分析' : '未开始'}</span>
+          {agent ? (
+            <span>
+              输入 {formatCount(tokensIn)} · 输出 {formatCount(tokensOut)} · ¥{cost.toFixed(4)}
+            </span>
+          ) : null}
           <span className="agent-active-count">上次 {lastTick || '等待第一次 tick'}</span>
         </div>
         <div className="agent-active-config">
-          <label>
-            范围
-            <select
-              value={scope}
+          <label className="agent-active-bv">
+            BV 号
+            <input
+              value={bvid}
               disabled={running}
-              onChange={(event) => setScope(event.target.value as 'all' | 'region')}
-            >
-              <option value="all">全站</option>
-              <option value="region">分区</option>
-            </select>
-          </label>
-          {scope === 'region' ? (
-            <label>
-              分区
-              <select
-                value={region}
-                disabled={running}
-                onChange={(event) => setRegion(Number(event.target.value))}
-              >
-                {REGIONS.map(([rid, name], index) => (
-                  <option key={rid} value={index}>{name}</option>
-                ))}
-              </select>
-            </label>
-          ) : null}
-          <label>
-            数量
-            <select
-              value={limit}
-              disabled={running}
-              onChange={(event) => setLimit(Number(event.target.value))}
-            >
-              <option value={3}>3</option>
-              <option value={5}>5</option>
-              <option value={10}>10</option>
-            </select>
+              spellCheck={false}
+              placeholder="BV1xx411c7mD"
+              onChange={(event) => setBvid(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') void start();
+              }}
+            />
           </label>
           <button
             type="button"
@@ -305,7 +292,7 @@ function ActiveLoopPane({
             disabled={running || busy}
             onClick={() => void start()}
           >
-            {running ? '分析中…' : '开始分析'}
+            {running ? '分析中…' : '分析这个视频'}
           </button>
           {running ? (
             <button
@@ -342,20 +329,47 @@ function ActiveLoopPane({
         </div>
       </section>
       <section className="agent-active-findings">
+        {agent ? (
+          <div className="agent-active-process">
+            <div className="agent-active-process-head">
+              <span>模型过程</span>
+              <span>
+                {agent.model || 'deepseek-v4.1-flash'} · 输入 {formatCount(tokensIn)} · 输出{' '}
+                {formatCount(tokensOut)} · ¥{cost.toFixed(4)}
+              </span>
+            </div>
+            <div className="agent-trace-body agent-active-trace">
+              <AgentTrace
+                key={`${agent.bvid || 'video'}-${agent.started_at}`}
+                agent={agent}
+                systemPrompt={agent.system_prompt}
+                userPrompt={agent.user_prompt}
+                promptsOpen
+                userPromptOpen
+                startAtTop
+                full
+                rawTools
+              />
+            </div>
+          </div>
+        ) : (
+          <div className="agent-active-empty">
+            <p>{running ? '正在读取视频…' : '输入一个 BV 号，点「分析这个视频」。'}</p>
+            <p>
+              会从系统提示词开始展示：视频信息、字幕、热门评论、弹幕、模型思考和最终回复；
+              最后给出「哪里好看」报告。不会自动播放。
+            </p>
+          </div>
+        )}
         {report ? (
           <div className="agent-active-report">
             <div className="agent-active-report-head">
-              <span>{running ? '分析报告（实时更新）' : '分析报告'}</span>
+              <span>{running ? '最终报告（实时更新）' : '最终报告'}</span>
               <button type="button" onClick={copyReport}>复制</button>
             </div>
             <pre>{report}</pre>
           </div>
-        ) : (
-          <div className="agent-active-empty">
-            <p>{running ? '正在按榜单顺序逐个分析…' : '选一个范围，点一次「开始分析」。'}</p>
-            <p>会从头读取榜单，逐个分析标题、字幕、评论和弹幕；每个视频一次模型调用，不会自动播放。完成后这里直接出报告。</p>
-          </div>
-        )}
+        ) : null}
       </section>
     </main>
   );

@@ -1594,6 +1594,13 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 .map_err(e)?;
             Ok(json!({ "snapshot": engine.snapshot() }))
         }
+        "fish.agent.active.video.start" => {
+            let session = app.session().await?;
+            let engine = fish_engine(app).await?;
+            let bvid = text(&params, "bvid");
+            engine.active_video_start(session, &bvid).map_err(e)?;
+            Ok(json!({ "snapshot": engine.snapshot() }))
+        }
         "fish.agent.active.stop" => {
             let engine = fish_engine(app).await?;
             engine.active_stop();
