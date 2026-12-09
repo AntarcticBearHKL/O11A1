@@ -14,7 +14,20 @@ export default defineConfig({
     },
   },
   server: {
+    host: '127.0.0.1',
     port: 5173,
     strictPort: true,
+    watch: {
+      // Packaging writes `release-*` and `engine-target` under the project
+      // root. Watching those multi-hundred-MB trees made Vite crash with
+      // EBUSY while a new installer was being built.
+      ignored: [
+        '**/release/**',
+        '**/release-*/**',
+        '**/engine-target/**',
+        '**/native/target/**',
+        '**/dist/**',
+      ],
+    },
   },
 });
