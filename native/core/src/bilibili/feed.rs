@@ -3,6 +3,12 @@
 use super::*;
 use serde::{Deserialize, Deserializer, Serialize};
 
+/// The hover prefetch and the native player ask for the same two responses
+/// within a few seconds. Keep them just long enough to make that second ask
+/// free, without serving a stale URL or statistic for a normal page visit.
+const SOURCE_CACHE_TTL: Duration = Duration::from_secs(30);
+const SOURCE_CACHE_MAX: usize = 16;
+
 /// Upper bound for `BILI_FEED_PAGES` (each page is one signed request).
 const MAX_FEED_PAGES: usize = 8;
 
@@ -174,6 +180,18 @@ impl Session {
     }
 
     async fn video_view_params(&self, params: Vec<(String, String)>) -> Result<VideoDetail> {
+        let cache_key = params
+            .iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect::<Vec<_>>()
+            .join("&");
+        if let Ok(cache) = self.sources.view.lock() {
+            if let Some((at, detail)) = cache.get(&cache_key) {
+                if at.elapsed() < SOURCE_CACHE_TTL {
+                    return Ok(detail.clone());
+                }
+            }
+        }
         let mut resp: ViewResp = self.wbi_call(VIEW_URL, &params, false).await?.1;
         if resp.code != 0 {
             resp = self.wbi_call(VIEW_URL, &params, true).await?.1;
@@ -199,7 +217,14 @@ impl Session {
             &data.bvid,
             data.dimension.as_ref().map(|size| size.height).unwrap_or(0),
         );
-        Ok(detail_from_view(data))
+        let detail = detail_from_view(data);
+        if let Ok(mut cache) = self.sources.view.lock() {
+            if cache.len() >= SOURCE_CACHE_MAX {
+                cache.clear();
+            }
+            cache.insert(cache_key, (Instant::now(), detail.clone()));
+        }
+        Ok(detail)
     }
 }
 
@@ -381,6 +406,14 @@ impl Session {
     /// signature) triggers exactly one retry after force-refreshing the WBI
     /// keys; if it still fails the API code and HTTP status are reported.
     pub async fn playurl(&self, bvid: &str, cid: u64) -> Result<PlayInfo> {
+        let cache_key = (bvid.to_string(), cid);
+        if let Ok(cache) = self.sources.playurl.lock() {
+            if let Some((at, info)) = cache.get(&cache_key) {
+                if at.elapsed() < SOURCE_CACHE_TTL {
+                    return Ok(info.clone());
+                }
+            }
+        }
         let params = playurl_params(bvid, cid);
         let (mut status, mut body) = match self.playurl_request(&params, false).await {
             Ok(result) => result,
@@ -539,6 +572,12 @@ impl Session {
                 .collect::<Vec<_>>()
                 .join(",")
         ));
+        if let Ok(mut cache) = self.sources.playurl.lock() {
+            if cache.len() >= SOURCE_CACHE_MAX {
+                cache.clear();
+            }
+            cache.insert(cache_key, (Instant::now(), info.clone()));
+        }
         Ok(info)
     }
 

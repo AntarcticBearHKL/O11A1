@@ -1,6 +1,7 @@
 //!  会话与 HTTP 基础设施：client/cookie/jar、WBI 签名、wbi 调用、通用反序列化工具与接口常量。
 
 use super::*;
+use std::collections::HashMap;
 
 /// A normal desktop Chrome user agent. `pub(crate)` so the offline-download
 /// worker can attach the exact same UA to its ffmpeg inputs.
@@ -318,6 +319,17 @@ pub struct Session {
     pub(super) raw_client: reqwest::Client,
     jar: Arc<Jar>,
     wbi: Mutex<Option<WbiKeys>>,
+    /// Short-lived copies of the two requests the native player repeats on
+    /// every open. A hover prefetch fills them, so the click path can reuse
+    /// the exact same playurl/view response instead of paying the network
+    /// round-trip again.
+    pub(super) sources: SourceCaches,
+}
+
+#[derive(Default)]
+pub(super) struct SourceCaches {
+    pub(super) playurl: Mutex<HashMap<(String, u64), (Instant, super::feed::PlayInfo)>>,
+    pub(super) view: Mutex<HashMap<String, (Instant, super::feed::VideoDetail)>>,
 }
 
 struct SharedSession {
@@ -372,6 +384,7 @@ impl Session {
             raw_client: build_raw_client(jar.clone())?,
             jar,
             wbi: Mutex::new(None),
+            sources: SourceCaches::default(),
         };
         // Best-effort device fingerprint; never abort the session.
         let _ = session.ensure_fingerprints().await;
@@ -398,6 +411,7 @@ impl Session {
             raw_client: build_raw_client(jar.clone())?,
             jar,
             wbi: Mutex::new(None),
+            sources: SourceCaches::default(),
         };
         // Best-effort device fingerprint; never abort the session.
         let _ = session.ensure_fingerprints().await;

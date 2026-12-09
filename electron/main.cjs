@@ -43,6 +43,13 @@ let enginePort = 0;
 let engineBuffer = '';
 let engineReady = false;
 let engineWaiters = [];
+/// Player commands get their own control connection. The engine serves each
+/// connection concurrently, so opening a player no longer waits behind the
+/// startup feed/page preload queue on the normal socket.
+let enginePlayerSocket = null;
+let enginePlayerBuffer = '';
+let enginePlayerReady = false;
+let enginePlayerPending = new Map();
 /** A drag owns its own engine connection so a busy feed/preload call cannot
  *  queue the move gesture behind it. */
 let dragInFlight = false;
@@ -167,8 +174,15 @@ function startEngine() {
     dragInFlight = false;
     if (engineSocket) engineSocket.destroy();
     engineSocket = null;
+    if (enginePlayerSocket) enginePlayerSocket.destroy();
+    enginePlayerSocket = null;
+    enginePlayerReady = false;
+    engineBuffer = '';
+    enginePlayerBuffer = '';
     for (const [, pending] of enginePending) pending.reject(new Error(`引擎已退出（${code}）`));
     enginePending.clear();
+    for (const [, pending] of enginePlayerPending) pending.reject(new Error(`引擎已退出（${code}）`));
+    enginePlayerPending.clear();
     for (const entry of playerEntries()) {
       if (!entry.window.isDestroyed()) entry.window.close();
     }
@@ -215,6 +229,45 @@ function connectEngine(port) {
   socket.on('close', () => {
     engineReady = false;
     engineSocket = null;
+  });
+
+  // A second control connection for player commands. The engine accepts one
+  // task per connection, so this lane stays free while the normal socket is
+  // warming the feed and the other pages.
+  const player = net.createConnection({ host: '127.0.0.1', port }, () => {
+    enginePlayerSocket = player;
+    enginePlayerReady = true;
+  });
+  player.setEncoding('utf8');
+  player.on('data', (chunk) => {
+    enginePlayerBuffer += chunk;
+    let index;
+    while ((index = enginePlayerBuffer.indexOf('\n')) >= 0) {
+      const line = enginePlayerBuffer.slice(0, index).trim();
+      enginePlayerBuffer = enginePlayerBuffer.slice(index + 1);
+      if (!line) continue;
+      let message;
+      try {
+        message = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      // Broadcast events are delivered on both connections; only the normal
+      // socket forwards them to the renderer.
+      if (message.event) continue;
+      if (message.id != null && enginePlayerPending.has(message.id)) {
+        const pending = enginePlayerPending.get(message.id);
+        enginePlayerPending.delete(message.id);
+        clearTimeout(pending.timer);
+        if (message.ok) pending.resolve(message.data);
+        else pending.reject(new Error(message.error || '引擎调用失败'));
+      }
+    }
+  });
+  player.on('error', (error) => console.error('engine player socket:', error.message));
+  player.on('close', () => {
+    enginePlayerReady = false;
+    enginePlayerSocket = null;
   });
 }
 
@@ -271,19 +324,21 @@ async function launchNativePlayer(options) {
     await engineCall('player.open', { ...record.options, playerId }, 120000);
     record.opened = true;
     record.lastFocused = Date.now();
-    await queueEnqueue(record.options).catch((error) => {
-      console.error('native queue enqueue failed', error);
-    });
-    // The Electron window that owned the click can otherwise keep the
-    // foreground and cover the freshly shown player. Raise the player after the
-    // queue write so the first click never opens a hidden video; retry once
-    // shortly after, because Windows sometimes denies the first activation
-    // while the new window is still settling.
+    // Raise the freshly created window before the queue write. The queue lives
+    // on the busy normal lane; the player must not stay behind the shell while
+    // 稍后再看 is being updated.
     const focusPlayer = () => engineCall('player.command', {
       playerId,
       cmd: 'focus',
     }, 15000).catch(() => {});
     await focusPlayer();
+    await queueEnqueue(record.options).catch((error) => {
+      console.error('native queue enqueue failed', error);
+    });
+    // The Electron window that owned the click can otherwise keep the
+    // foreground and cover the freshly shown player. Retry once shortly after,
+    // because Windows sometimes denies the first activation while the new
+    // window is still settling.
     setTimeout(() => { void focusPlayer(); }, 150);
     return playerId;
   } catch (error) {
@@ -316,14 +371,14 @@ async function replaceNativePlayback(record, options) {
     record.endedHandled = false;
     record.queueRetired = false;
     record.lastFocused = Date.now();
-    await queueReplace(oldBvid, record.options).catch((error) => {
-      console.error('native queue replace failed', error);
-    });
     const focusPlayer = () => engineCall('player.command', {
       playerId: record.playerId,
       cmd: 'focus',
     }, 15000).catch(() => {});
     await focusPlayer();
+    await queueReplace(oldBvid, record.options).catch((error) => {
+      console.error('native queue replace failed', error);
+    });
     setTimeout(() => { void focusPlayer(); }, 150);
   } catch (error) {
     // The native window can disappear between the map update and the replace
@@ -606,17 +661,22 @@ function broadcast(channel, data) {
 
 function engineCall(method, params = {}, timeout = 60000) {
   return new Promise((resolve, reject) => {
-    if (!engineReady || !engineSocket) {
+    // Player commands bypass the feed/page-preload lane. If the dedicated
+    // connection is still connecting, fall back to the normal socket.
+    const priority = method.startsWith('player.') && enginePlayerReady && enginePlayerSocket;
+    const socket = priority ? enginePlayerSocket : engineSocket;
+    const pendingMap = priority ? enginePlayerPending : enginePending;
+    if (!socket || (!priority && (!engineReady || !engineSocket))) {
       reject(new Error('视频引擎尚未就绪'));
       return;
     }
     const id = engineSeq++;
     const timer = setTimeout(() => {
-      enginePending.delete(id);
+      pendingMap.delete(id);
       reject(new Error(`引擎调用超时：${method}`));
     }, timeout);
-    enginePending.set(id, { resolve, reject, timer });
-    engineSocket.write(JSON.stringify({ id, method, params }) + '\n');
+    pendingMap.set(id, { resolve, reject, timer });
+    socket.write(JSON.stringify({ id, method, params }) + '\n');
   });
 }
 

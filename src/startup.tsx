@@ -4,7 +4,7 @@ import { call } from './api';
 import App from './App';
 import { WindowResizeGrip } from './components/WindowResizeGrip';
 import { LoginQrPlaceholder, LoginSurface, loginQrColors, readLastAccount } from './components/LoginSurface';
-import { preloadAll, refreshFeedAfterLogin, type BootstrapData, type PreloadData, type PreloadProgress } from './preload';
+import { preloadAll, refreshFeedAfterLogin, warmAfterEnter, type BootstrapData, type PreloadData, type PreloadProgress } from './preload';
 import { IconClose, IconMax, IconMin } from './components/Icons';
 import type { Account, Settings } from './types';
 
@@ -306,27 +306,21 @@ export default function Startup() {
     )
       .then(async (result) => {
         if (cancelled) return;
-        // A stored account can outlive its server-side session. Keep showing
-        // its avatar, but do not enter the app with a dead session: that is
-        // what silently locks 720P/1080P behind a fake "大会员" state.
-        if (result.bootstrap.account) {
-          try {
-            const nav = await call<any>('account.nav');
-            if (nav?.NotLoggedIn) {
-              await call('login.logout').catch(() => {});
-              result.bootstrap.account = null;
-              if (cancelled) return;
-              setExpired(true);
-            }
-          } catch {
-            /* transient network failure: keep the saved account */
-          }
-        }
-        if (cancelled) return;
+        // `preloadAll` performed the only server-side account check. Reusing
+        // its answer avoids a second account.nav call after the page warm-up.
+        if (result.sessionExpired) setExpired(true);
         setData(result);
         setBootstrap(result.bootstrap);
         setAccount(result.bootstrap.account);
         applyTheme(result.bootstrap.settings);
+        if (result.bootstrap.account) {
+          setEntered(true);
+          // Let the home screen paint first; page/search warming must never
+          // delay the first frame of the shell.
+          setTimeout(() => {
+            if (!cancelled) warmAfterEnter(result.bootstrap.account);
+          }, 0);
+        }
       })
       .catch((reason: any) => {
         if (!cancelled) setError(reason?.message || String(reason));
@@ -334,12 +328,8 @@ export default function Startup() {
     return () => { cancelled = true; };
   }, []);
 
-  // A saved account never sees a login card: preload the feed, then enter.
-  useEffect(() => {
-    if (!data || !bootstrap?.account) return;
-    const timer = setTimeout(() => setEntered(true), 180);
-    return () => clearTimeout(timer);
-  }, [data, bootstrap?.account]);
+  // A saved account never sees a login card: the home feed is ready, enter
+  // immediately. The 180ms decorative wait was removed with the page warm-up.
 
   if (entered && data) {
     return (

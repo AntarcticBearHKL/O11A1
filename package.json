@@ -1,6 +1,6 @@
 {
   "name": "o11a1-electron",
-  "version": "0.9.88",
+  "version": "0.9.89",
   "private": true,
   "description": "O11A1 Electron UI + Rust video engine",
   "author": "O11A1",

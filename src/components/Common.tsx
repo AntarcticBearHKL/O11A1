@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { call, formatCount, formatDuration, formatPlayCount } from '../api';
+import { prepareVideo } from '../player';
 import { CoverImage } from './CoverImage';
 import { useApp } from '../context';
 import { scheduleCardRightClick } from '../rightClickGuard';
@@ -333,6 +334,7 @@ function VideoCardItem({ item, index, onPlay, onQueue, getProgress, renderAction
     const cached = cachedPreview(key);
     if (cached) {
       setPreview({ url: cached, key });
+      prepareVideo(bvid, cid);
       return;
     }
     const token = ++previewToken.current;
@@ -346,8 +348,11 @@ function VideoCardItem({ item, index, onPlay, onQueue, getProgress, renderAction
         if (token !== previewToken.current || !data?.url) return;
         rememberPreview(key, data.url);
         setPreview({ url: data.url, key });
+        prepareVideo(bvid, cid);
       } catch {
-        /* The cover remains; a missing preview is not an error. */
+        // The cover remains; a missing preview is not an error. The full
+        // player may still open faster if the source prefetch succeeds.
+        prepareVideo(bvid, cid);
       }
     }, 280);
   }, [item?.bvid, item?.cid]);

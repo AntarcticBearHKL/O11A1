@@ -950,6 +950,29 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 .await
                 .map_err(e)?)
         }
+        // Hover prefetch: fill the session's short-lived view/playurl caches so
+        // the native player's resolve can reuse them on click. The result is
+        // only an acknowledgement; failures are left to the real open.
+        "video.prepare" => {
+            let session = app.session().await?;
+            let bvid = text(&params, "bvid");
+            let cid = unum(&params, "cid");
+            if bvid.is_empty() {
+                return Ok(json!(false));
+            }
+            let (view, play) = tokio::join!(
+                session.video_view(&bvid),
+                async {
+                    if cid > 0 {
+                        session.playurl(&bvid, cid).await.map(|_| ())
+                    } else {
+                        Ok(())
+                    }
+                }
+            );
+            let _ = (view, play);
+            Ok(json!(true))
+        }
         "video.shot" => {
             let session = app.session().await?;
             rv(session

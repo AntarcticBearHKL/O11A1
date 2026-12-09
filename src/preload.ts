@@ -18,6 +18,9 @@ export interface PreloadData {
   hot: Array<{ keyword: string; show_name: string }>;
   history: string[];
   feedError: string;
+  /// The saved session was explicitly rejected by the server. The gate must
+  /// show the QR login instead of entering with a dead account.
+  sessionExpired: boolean;
 }
 
 export interface PreloadProgress {
@@ -30,6 +33,8 @@ let cachedSearch: {
   hot: Array<{ keyword: string; show_name: string }>;
   history: string[];
 } | null = null;
+/// Non-home warming runs once per login. Reset when the account changes.
+let warmingAfterEnter = false;
 
 /// The home page consumes the gate's feed exactly once, so entering the shell
 /// never shows a skeleton or a second network round-trip. The cache is kept for
@@ -48,6 +53,7 @@ export function takePreloadedSearch() {
 export function clearPreloadedData(): void {
   cachedFeed = null;
   cachedSearch = null;
+  warmingAfterEnter = false;
   resetFreshFeedCache();
   clearPageCache();
 }
@@ -66,10 +72,7 @@ export async function refreshFeedAfterLogin(account?: Account | null): Promise<F
   if (feed.length) cachedFeed = feed;
   const covers = feed.slice(0, 12).map((item) => cardCover(item.pic)).filter(Boolean);
   await Promise.all(covers.map(waitImage));
-  if (feed.length) warmFreshFeeds(2).catch(() => {});
-  // Account-only pages need this second pass; run it in the background so the
-  // entering state is not held up by data the user has not opened yet.
-  preloadPages(account ?? null).catch(() => {});
+  warmAfterEnter(account ?? null);
   return feed;
 }
 
@@ -173,7 +176,8 @@ export async function preloadPages(
   if (account) {
     jobs.push(
       { method: 'messages.dm.sessions', params: {} },
-      { method: 'account.nav', params: {} },
+      // `account.nav` is checked exactly once by `preloadAll`; repeating it
+      // here put a second 0.6–1.6s server call on the boot path.
       { method: 'member.vip', params: {}, timeout: 6000 },
     );
   }
@@ -190,6 +194,26 @@ export async function preloadPages(
   for (const data of warmed) collectCovers(data, urls, 6);
   const covers = [...new Set(urls)].slice(0, 64).map((url) => cardCover(url)).filter(Boolean);
   await Promise.all(covers.map(waitImage));
+}
+
+/// Warm everything that is not the home feed after the shell is already on
+/// screen. The home feed is the only startup request allowed to hold entry;
+/// search, page data and the refresh buffer must not compete with it.
+export function warmAfterEnter(account: Account | null): void {
+  if (warmingAfterEnter) return;
+  warmingAfterEnter = true;
+  Promise.all([
+    withTimeout(call<Array<{ keyword: string; show_name: string }>>('search.hot').catch(() => []), 4000, []),
+    withTimeout(call<string[]>('search.history.get').catch(() => []), 4000, []),
+  ])
+    .then(([hot, history]) => {
+      putPageCache('search.hot', {}, hot);
+      putPageCache('search.history.get', {}, history);
+      cachedSearch = { hot, history };
+    })
+    .catch(() => {});
+  preloadPages(account).catch(() => {});
+  warmFreshFeeds(2).catch(() => {});
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
@@ -220,9 +244,9 @@ async function bootstrapWithRetry(report: (progress: PreloadProgress) => void): 
   throw lastError || new Error('视频引擎启动超时');
 }
 
-/// Load everything the home page needs before the login card lets the user in.
-/// The greeting/progress is real: every await is one of the actual startup
-/// requests, not a decorative timer.
+/// Load the home page before the saved account enters. Only the home feed and
+/// one account check may block entry; every other page is warmed afterwards by
+/// `warmAfterEnter`.
 export async function preloadAll(
   report: (progress: PreloadProgress) => void,
   onBootstrap?: (bootstrap: BootstrapData) => void,
@@ -231,12 +255,16 @@ export async function preloadAll(
   const bootstrap = await bootstrapWithRetry(report);
   onBootstrap?.(bootstrap);
   report({
-    value: 0.24,
+    value: 0.16,
     step: bootstrap.account ? `正在恢复 ${bootstrap.account.uname} 的账号…` : '正在准备登录…',
   });
 
+  // The home feed is the only page that may hold the boot screen. Search and
+  // the other tabs are warmed after the shell is visible, so a slow page can
+  // never delay the first screen again.
   let feed: FeedVideo[] = [];
   let feedError = '';
+  report({ value: 0.34, step: '正在加载首页推荐…' });
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       feed = await callRaw<FeedVideo[]>('feed.home', { fresh: 0, count: feedBatchCount() });
@@ -245,49 +273,30 @@ export async function preloadAll(
       feedError = error?.message || String(error);
     }
   }
-  report({ value: 0.52, step: '正在加载首页推荐…' });
 
-  const [hot, history] = await Promise.all([
-    withTimeout(call<Array<{ keyword: string; show_name: string }>>('search.hot').catch(() => []), 4000, []),
-    withTimeout(call<string[]>('search.history.get').catch(() => []), 4000, []),
-  ]);
-  putPageCache('search.hot', {}, hot);
-  putPageCache('search.history.get', {}, history);
-  report({ value: 0.72, step: '正在加载搜索与播放记录…' });
+  // Exactly one server-side account check for the whole boot. The page
+  // preloader used to repeat it, which added a second 0.6–1.6s call to the
+  // critical path. A transient failure keeps the saved account; only an
+  // explicit NotLoggedIn logs out.
+  let sessionExpired = false;
+  if (bootstrap.account) {
+    report({ value: 0.72, step: `正在确认 ${bootstrap.account.uname} 的账号…` });
+    try {
+      const nav = await call<any>('account.nav');
+      if (nav?.NotLoggedIn) {
+        await call('login.logout').catch(() => {});
+        bootstrap.account = null;
+        sessionExpired = true;
+      }
+    } catch {
+      /* transient network failure: keep the saved account */
+    }
+  }
 
-  // Warm the first screen's covers so the grid paints complete cards, not a
-  // row of grey boxes that fill in one by one.
-  const urls = [
-    ...feed.slice(0, 24).map((item) => cardCover(item.pic)),
-    cardCover(bootstrap.account?.face),
-  ].filter(Boolean);
-  report({ value: 0.78, step: '正在预载其他页面…' });
-  let warming = true;
-  const pageWarm = preloadPages(bootstrap.account, (done, total) => {
-    if (!warming) return;
-    report({
-      value: 0.78 + 0.18 * (done / Math.max(1, total)),
-      step: '正在预载其他页面…',
-    });
-  }).catch(() => {});
-  // Give the background pass a short head start, then enter. Any slow page
-  // keeps warming and lands in the one-shot cache for its first visit; boot
-  // must not sit on the spinner waiting for the slowest endpoint.
-  await Promise.race([
-    Promise.all([Promise.all(urls.map(waitImage)), pageWarm]),
-    delay(2500),
-  ]);
-  warming = false;
-  report({ value: 0.97, step: '正在进入主页…' });
   if (feed[0]?.pic) {
     localStorage.setItem('o11a1:vinyl-cover', feed[0].pic);
   }
-
   cachedFeed = feed;
-  cachedSearch = { hot, history };
-  // Two refresh batches are fetched in the background; the home page never
-  // waits for a network round-trip when the user hits refresh.
-  if (feed.length) warmFreshFeeds(2).catch(() => {});
   report({
     value: 1,
     step: feed.length
@@ -296,5 +305,5 @@ export async function preloadAll(
         ? '首页加载失败，可重试或以游客进入'
         : '首页暂时没有内容',
   });
-  return { bootstrap, feed, hot, history, feedError };
+  return { bootstrap, feed, hot: [], history: [], feedError, sessionExpired };
 }

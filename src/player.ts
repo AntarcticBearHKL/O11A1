@@ -1,4 +1,4 @@
-import { call, formatDuration } from './api';
+import { call, callRaw, formatDuration } from './api';
 
 export interface LaunchOptions {
   bvid?: string;
@@ -24,6 +24,30 @@ export interface LaunchOptions {
 /// decides); `newWindow` (Ctrl+left-click) always opens a fresh one.
 export async function launchPlayer(options: LaunchOptions, newWindow = false): Promise<void> {
   await window.o11a1.player.launch(options, newWindow);
+}
+
+/// Warm the two server calls the native player repeats on every open. A card
+/// hover is the natural moment: the user usually clicks within a second or
+/// two, so the player can reuse the view/playurl responses instead of paying
+/// the network round-trip again. Fire-and-forget; a failure only means the
+/// real open resolves normally.
+const preparedVideos = new Map<string, number>();
+const PREPARE_TTL = 30_000;
+const PREPARE_MAX = 64;
+
+export function prepareVideo(bvid?: string, cid?: number): void {
+  const id = String(bvid || '').trim();
+  const part = Number(cid || 0);
+  if (!id || !part) return;
+  const key = `${id}:${part}`;
+  const at = preparedVideos.get(key);
+  if (at && Date.now() - at < PREPARE_TTL) return;
+  if (preparedVideos.size >= PREPARE_MAX) {
+    const oldest = preparedVideos.keys().next().value;
+    if (oldest) preparedVideos.delete(oldest);
+  }
+  preparedVideos.set(key, Date.now());
+  callRaw('video.prepare', { bvid: id, cid: part }).catch(() => {});
 }
 
 /// Resolve one PGC episode as a direct stream. Only used when a season's data
