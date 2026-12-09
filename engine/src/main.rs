@@ -832,7 +832,9 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             if !keyword.trim().is_empty() {
                 history.insert(0, keyword);
             }
-            history.truncate(20);
+            // The search panel keeps the ten most recent queries; older
+            // entries are dropped so the file cannot grow without bound.
+            history.truncate(10);
             save_search_history(&history).map_err(e)?;
             Ok(json!(history))
         }

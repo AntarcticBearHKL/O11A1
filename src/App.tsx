@@ -100,8 +100,13 @@ export default function App({ initial }: { initial?: AppInitial }) {
   const [searchSuggestion, setSearchSuggestion] = useState(-1);
   const [searchHot, setSearchHot] = useState<HotSearchItem[]>([]);
   const [searchHotLoading, setSearchHotLoading] = useState(false);
+  const [searchHistory, setSearchHistory] = useState<string[]>([]);
+  const [searchHistoryLoading, setSearchHistoryLoading] = useState(false);
+  const [searchHistoryClearArmed, setSearchHistoryClearArmed] = useState(false);
   const searchSuggestSeq = useRef(0);
   const searchHotCache = useRef<HotSearchItem[]>([]);
+  const searchHistoryClearTimer = useRef<any>(null);
+  const hotSearchEnabled = !settings?.hide_hot_search;
   const [accountOpen, setAccountOpen] = useState(false);
   const [playlistOpen, setPlaylistOpen] = useState(false);
   const [clearArmed, setClearArmed] = useState(false);
@@ -211,7 +216,7 @@ export default function App({ initial }: { initial?: AppInitial }) {
   // of disappearing. Cached for the app session so clearing the input is
   // instant; the first open fetches it once.
   useEffect(() => {
-    if (!searchOpen) {
+    if (!searchOpen || !hotSearchEnabled) {
       setSearchHotLoading(false);
       return;
     }
@@ -252,7 +257,36 @@ export default function App({ initial }: { initial?: AppInitial }) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [searchOpen, searchDraft]);
+  }, [searchOpen, searchDraft, hotSearchEnabled]);
+
+  // Recent queries live in the engine's search_history.json. Reload them each
+  // time the dock opens; the startup preloader usually warms the first read,
+  // so the history column appears without a network request.
+  useEffect(() => {
+    if (!searchOpen) return;
+    let cancelled = false;
+    setSearchHistoryLoading(true);
+    call<string[]>('search.history.get')
+      .then((items) => {
+        if (cancelled) return;
+        setSearchHistory(
+          Array.isArray(items)
+            ? items.filter((item) => typeof item === 'string' && item.trim()).slice(0, 10)
+            : [],
+        );
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setSearchHistoryLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [searchOpen]);
+
+  useEffect(() => () => {
+    if (searchHistoryClearTimer.current) clearTimeout(searchHistoryClearTimer.current);
+  }, []);
 
   useEffect(() => {
     const onDown = (event: MouseEvent) => {
@@ -560,6 +594,7 @@ export default function App({ initial }: { initial?: AppInitial }) {
     setSearchSuggestions([]);
     setSearchSuggestion(-1);
     setSearchSuggestLoading(false);
+    setSearchHistoryClearArmed(false);
     setPlaylistOpen(false);
     setSearchOpen(true);
   }, []);
@@ -568,6 +603,17 @@ export default function App({ initial }: { initial?: AppInitial }) {
     const query = (term ?? searchDraft).trim();
     // An empty query is not a search: leave the dock and its hot list alone.
     if (!query) return;
+    // Persist the query before leaving the dock. The engine de-duplicates and
+    // keeps only the ten most recent entries; the panel reads the same list.
+    void call<string[]>('search.history.add', { keyword: query })
+      .then((items) => {
+        if (Array.isArray(items)) {
+          setSearchHistory(
+            items.filter((item) => typeof item === 'string' && item.trim()).slice(0, 10),
+          );
+        }
+      })
+      .catch(() => {});
     searchSuggestSeq.current += 1;
     setSearchDraft('');
     setSearchSuggestions([]);
@@ -576,6 +622,20 @@ export default function App({ initial }: { initial?: AppInitial }) {
     setSearchOpen(false);
     navigate(`search?q=${encodeURIComponent(query)}`);
   }, [searchDraft, navigate]);
+
+  const clearSearchHistory = useCallback(() => {
+    if (!searchHistoryClearArmed) {
+      setSearchHistoryClearArmed(true);
+      if (searchHistoryClearTimer.current) clearTimeout(searchHistoryClearTimer.current);
+      searchHistoryClearTimer.current = setTimeout(() => setSearchHistoryClearArmed(false), 3000);
+      return;
+    }
+    if (searchHistoryClearTimer.current) clearTimeout(searchHistoryClearTimer.current);
+    searchHistoryClearTimer.current = null;
+    setSearchHistoryClearArmed(false);
+    setSearchHistory([]);
+    void call<string[]>('search.history.clear').catch(() => {});
+  }, [searchHistoryClearArmed]);
 
   const highlightSuggestion = (text: string) => {
     const query = searchDraft.trim();
@@ -741,17 +801,27 @@ export default function App({ initial }: { initial?: AppInitial }) {
   const fishActive = dock.showFish && route.name === 'fish';
   const currentEntry = playlistCurrent != null ? playlist[playlistCurrent] : null;
   const searchTerm = searchDraft.trim();
+  const historyItems = searchHistory.slice(0, 10);
+  const hotItems = hotSearchEnabled
+    ? searchHot
+        .filter((item) => item && (item.keyword || item.show_name))
+        .slice(0, 10)
+        .map((item, index) => ({
+          value: item.keyword || item.show_name,
+          label: item.show_name || item.keyword,
+          rank: index + 1,
+        }))
+    : [];
   const searchPanelItems: Array<{ value: string; label: string; rank?: number }> = searchTerm
     ? searchSuggestions.map((item) => ({ value: item, label: item }))
-    : searchHot.map((item, index) => ({
-        value: item.keyword || item.show_name,
-        label: item.show_name || item.keyword,
-        rank: index + 1,
-      }));
+    : [
+        ...historyItems.map((value) => ({ value, label: value })),
+        ...hotItems.map((item) => ({ value: item.value, label: item.label, rank: item.rank })),
+      ];
   const showSearchPanel = searchOpen && (
     searchTerm
       ? (searchSuggestLoading || searchSuggestions.length > 0)
-      : (searchHotLoading || searchHot.length > 0)
+      : true
   );
 
   const page = (() => {
@@ -896,33 +966,107 @@ export default function App({ initial }: { initial?: AppInitial }) {
               </div>
               {showSearchPanel ? (
                 <div
-                  className="search-suggest-panel"
+                  className={`search-suggest-panel${searchTerm ? '' : ' default'}${!searchTerm && !hotSearchEnabled ? ' single' : ''}`}
                   role="listbox"
-                  aria-label={searchTerm ? '搜索建议' : '热搜'}
+                  aria-label={searchTerm ? '搜索建议' : hotSearchEnabled ? '搜索历史与热搜' : '搜索历史'}
                 >
-                  {(searchTerm ? searchSuggestLoading && searchSuggestions.length === 0 : searchHotLoading && searchHot.length === 0) ? (
-                    <div className="search-suggest-status">
-                      <i />{searchTerm ? '正在联想…' : '正在加载热搜…'}
-                    </div>
-                  ) : (
-                    searchPanelItems.map((item, index) => (
-                      <button
-                        key={`${item.value}-${index}`}
-                        className={`search-suggest-item${index === searchSuggestion ? ' active' : ''}`}
-                        role="option"
-                        aria-selected={index === searchSuggestion}
-                        onMouseDown={(event) => event.preventDefault()}
-                        onMouseEnter={() => setSearchSuggestion(index)}
-                        onClick={() => submitSearch(item.value)}
-                      >
-                        {item.rank ? (
-                          <span className={`search-suggest-rank${item.rank <= 3 ? ' top' : ''}`}>{item.rank}</span>
-                        ) : (
+                  {searchTerm ? (
+                    searchSuggestLoading && searchSuggestions.length === 0 ? (
+                      <div className="search-suggest-status">
+                        <i />正在联想…
+                      </div>
+                    ) : (
+                      searchPanelItems.map((item, index) => (
+                        <button
+                          key={`${item.value}-${index}`}
+                          className={`search-suggest-item${index === searchSuggestion ? ' active' : ''}`}
+                          role="option"
+                          aria-selected={index === searchSuggestion}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onMouseEnter={() => setSearchSuggestion(index)}
+                          onClick={() => submitSearch(item.value)}
+                        >
                           <IconSearch size={14} />
+                          <span>{highlightSuggestion(item.label)}</span>
+                        </button>
+                      ))
+                    )
+                  ) : (
+                    <div className={`search-default-split${hotSearchEnabled ? '' : ' single'}`}>
+                      <section className="search-default-col">
+                        <div className="search-hot-head">
+                          <span className="search-hot-title">搜索历史</span>
+                          {historyItems.length ? (
+                            <span className="search-hot-sub">最近 {historyItems.length} 条</span>
+                          ) : null}
+                          {historyItems.length ? (
+                            <button
+                              type="button"
+                              className={`search-history-clear${searchHistoryClearArmed ? ' armed' : ''}`}
+                              onMouseDown={(event) => event.preventDefault()}
+                              onClick={clearSearchHistory}
+                            >
+                              {searchHistoryClearArmed ? '确认' : '清空'}
+                            </button>
+                          ) : null}
+                        </div>
+                        {searchHistoryLoading && historyItems.length === 0 ? (
+                          <div className="search-suggest-status">
+                            <i />正在加载历史…
+                          </div>
+                        ) : historyItems.length ? (
+                          historyItems.map((value, index) => (
+                            <button
+                              key={`history-${index}-${value}`}
+                              className={`search-suggest-item${index === searchSuggestion ? ' active' : ''}`}
+                              role="option"
+                              aria-selected={index === searchSuggestion}
+                              onMouseDown={(event) => event.preventDefault()}
+                              onMouseEnter={() => setSearchSuggestion(index)}
+                              onClick={() => submitSearch(value)}
+                            >
+                              <IconClock size={14} />
+                              <span>{value}</span>
+                            </button>
+                          ))
+                        ) : (
+                          <div className="search-default-empty">暂无搜索历史</div>
                         )}
-                        <span>{searchTerm ? highlightSuggestion(item.label) : item.label}</span>
-                      </button>
-                    ))
+                      </section>
+                      {hotSearchEnabled ? (
+                        <section className="search-default-col hot">
+                          <div className="search-hot-head">
+                            <span className="search-hot-title">热搜</span>
+                            <span className="search-hot-sub">实时</span>
+                          </div>
+                          {searchHotLoading && hotItems.length === 0 ? (
+                            <div className="search-suggest-status">
+                              <i />正在加载热搜…
+                            </div>
+                          ) : hotItems.length ? (
+                            hotItems.map((item, index) => {
+                              const flatIndex = historyItems.length + index;
+                              return (
+                                <button
+                                  key={`hot-${index}-${item.value}`}
+                                  className={`search-suggest-item${flatIndex === searchSuggestion ? ' active' : ''}`}
+                                  role="option"
+                                  aria-selected={flatIndex === searchSuggestion}
+                                  onMouseDown={(event) => event.preventDefault()}
+                                  onMouseEnter={() => setSearchSuggestion(flatIndex)}
+                                  onClick={() => submitSearch(item.value)}
+                                >
+                                  <span className={`search-suggest-rank${index < 3 ? ' top' : ''}`}>{index + 1}</span>
+                                  <span>{item.label}</span>
+                                </button>
+                              );
+                            })
+                          ) : (
+                            <div className="search-default-empty">暂无热搜</div>
+                          )}
+                        </section>
+                      ) : null}
+                    </div>
                   )}
                 </div>
               ) : null}

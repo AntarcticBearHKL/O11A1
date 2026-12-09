@@ -763,6 +763,50 @@ em { font-style: normal; }
 }
 .search-suggest-item:hover svg,
 .search-suggest-item.active svg { color: var(--accent); }
+
+/* Empty search: recent queries on the left, hot searches on the right.
+   With 隐藏热搜 on there is no split and the panel shrinks to one column. */
+.search-suggest-panel.default {
+  padding: 6px;
+  overflow: hidden;
+}
+.search-suggest-panel.single {
+  right: auto;
+  width: min(520px, 100%);
+}
+.search-default-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+.search-default-split.single { grid-template-columns: minmax(0, 1fr); }
+.search-default-col {
+  min-width: 0;
+  padding: 6px 8px 8px;
+  max-height: min(408px, 58vh);
+  overflow-y: auto;
+}
+.search-default-col.hot { border-left: 1px solid var(--line); }
+.search-default-col .search-suggest-item { height: 36px; }
+.search-default-col .search-hot-head { padding-left: 7px; padding-right: 7px; }
+.search-default-empty {
+  display: flex;
+  align-items: center;
+  height: 40px;
+  padding: 0 11px;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+.search-history-clear {
+  margin-left: auto;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  color: var(--text-faint);
+  transition: background 0.14s, color 0.14s;
+}
+.search-history-clear:hover { background: var(--surface-2); color: var(--text); }
+.search-history-clear.armed { color: var(--coral); font-weight: 600; }
+
 .search-suggest-status {
   display: flex;
   align-items: center;
