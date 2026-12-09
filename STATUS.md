@@ -600,7 +600,7 @@
 
 - `scripts/build-engine.ps1`：自包含 Rust engine 构建（`native/core` + `native/native_player`）。
 - `scripts/package.ps1`：复制字体 / FFmpeg、构建 renderer、electron-builder NSIS。
-- 产物：`release/O11A1 Setup 0.9.96.exe`（274,618,873 字节，SHA-256 `06E08FDFDCF3114DB3605B8E2372047C4E0E3AC2AAC06EC45DBE54DB6DA01398`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
+- 产物：`release/O11A1 Setup 0.9.96.exe`（274,619,627 字节，SHA-256 `A87863C33A4198DB5361908522B5C8E87AAB2FD6039E48B7FC38EDCBA8A9B6DE`；含 FFmpeg 与 Alibaba PuHuiTi 3.0 四个字重）。
 - `release-0.9.96/win-unpacked/O11A1.exe`：本次免安装版；桌面 `O11A1.lnk` 已指向这里，独立 Agent 快捷方式已删除。
 - 0.9.71 失效视频实测：`BV1Sg411w7T9` 与 `BV1uAa66LEaP` 在 B 站网页和接口均为 `-404`（视频已删除 / 下架），播放器现在显示「视频不存在或已被删除」，按钮为「关闭」；最近 13 个实际打开的 BV 中 11 个正常，只有这两个已下架。
 - 0.9.70 视频卡实测（1280×800，浅色 / 深色）：首页和收藏页均为封面左下作者、右下时长，标题两行，底部播放量在左、发布时间在右；两行标题与 meta 底部对齐；播放量 1.5万绿 / 19.4万蓝 / 376.2万橙，发布时间按天 / 周 / 月 / 季度取色，和移动端 Bilibili 模式一致。

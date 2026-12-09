@@ -3,7 +3,7 @@ import { call } from '../api';
 import { useApp } from '../context';
 import type { FeedVideo, FeedStat } from '../types';
 import { ErrorBox, SkeletonGrid, VideoGrid, prewarmFeedPreviews } from '../components/Common';
-import { takePreloadedFeed } from '../preload';
+import { preloadedFeedFiltered, takePreloadedFeed } from '../preload';
 import { fetchFreshFeed, takeFreshFeed, warmFreshFeeds } from '../feedCache';
 import { FEED_ROWS, feedBatchCount } from '../feedLayout';
 import { feedAllows, feedFilterActive } from '../feedFilter';
@@ -128,9 +128,10 @@ export default function Home() {
   if (preloadedRef.current === null) {
     preloadedRef.current = firstVisit ? takePreloadedFeed() ?? [] : [];
   }
+  const preloadedAlreadyFiltered = preloadedFeedFiltered();
   const [initial] = useState(() => {
     const seen = new Set<string>();
-    const source = filterActive && needsWatched
+    const source = filterActive && needsWatched && !preloadedAlreadyFiltered
       ? []
       : (preloadedRef.current || []).filter((item) => (
         filterActive ? feedAllows(item, settings, new Set()) : true

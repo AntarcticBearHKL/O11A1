@@ -1,4 +1,5 @@
 import { call, callRaw, cardCover, cover } from './api';
+import { feedAllows, feedFilterActive } from './feedFilter';
 import { clearPageCache, putPageCache } from './pageCache';
 import { resetFreshFeedCache, warmFreshFeeds } from './feedCache';
 import { feedBatchCount } from './feedLayout';
@@ -29,6 +30,9 @@ export interface PreloadProgress {
 }
 
 let cachedFeed: FeedVideo[] | null = null;
+/// True when `cachedFeed` already went through the home feed's watched/time
+/// filters. Home can then use it on the first visit even when 过滤看过的 is on.
+let cachedFeedFiltered = false;
 let cachedSearch: {
   hot: Array<{ keyword: string; show_name: string }>;
   history: string[];
@@ -43,6 +47,11 @@ export function takePreloadedFeed(): FeedVideo[] | null {
   return cachedFeed;
 }
 
+/// Whether the cached first feed already respects the watched/time filters.
+export function preloadedFeedFiltered(): boolean {
+  return cachedFeedFiltered;
+}
+
 export function takePreloadedSearch() {
   return cachedSearch;
 }
@@ -52,6 +61,7 @@ export function takePreloadedSearch() {
 /// outlive a logout, so clear those too.
 export function clearPreloadedData(): void {
   cachedFeed = null;
+  cachedFeedFiltered = false;
   cachedSearch = null;
   warmingAfterEnter = false;
   resetFreshFeedCache();
@@ -69,7 +79,10 @@ export async function refreshFeedAfterLogin(account?: Account | null): Promise<F
   if (feed[0]?.pic) {
     localStorage.setItem('o11a1:vinyl-cover', feed[0].pic);
   }
-  if (feed.length) cachedFeed = feed;
+  if (feed.length) {
+    cachedFeed = feed;
+    cachedFeedFiltered = false;
+  }
   const covers = feed.slice(0, 12).map((item) => cardCover(item.pic)).filter(Boolean);
   await Promise.all(covers.map(waitImage));
   warmAfterEnter(account ?? null);
@@ -367,6 +380,30 @@ export async function preloadAll(
       /* transient network failure: keep the saved account */
     }
   }
+
+  // The home page's own filters (过滤看过的 / 时间筛选) are applied here too:
+  // otherwise the boot screen preloads a feed the home page immediately throws
+  // away, and the user enters to a skeleton while it fetches again.
+  let feedFiltered = false;
+  if (feed.length && feedFilterActive(bootstrap.settings)) {
+    let watched = new Set<string>();
+    let watchedReady = !bootstrap.settings.feed_filter_watched;
+    if (bootstrap.settings.feed_filter_watched) {
+      report({ value: 0.74, step: '正在读取观看记录…' });
+      try {
+        const list = await call<string[]>('watch.bvids');
+        watched = new Set(Array.isArray(list) ? list : []);
+        watchedReady = true;
+      } catch {
+        /* Keep the raw feed; Home will retry the filtered load after entry. */
+      }
+    }
+    if (watchedReady) {
+      feed = feed.filter((item) => feedAllows(item, bootstrap.settings, watched));
+      feedFiltered = true;
+    }
+  }
+  cachedFeedFiltered = feedFiltered;
 
   if (feed[0]?.pic) {
     localStorage.setItem('o11a1:vinyl-cover', feed[0].pic);
