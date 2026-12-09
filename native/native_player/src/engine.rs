@@ -2408,6 +2408,7 @@ impl Engine {
         self.dm_time_focus = false;
         self.settings_menu = None;
         self.chrome_shown = true;
+        self.hover_preview = None;
         self.ui_dirty = true;
         self.note_activity();
         log::line("precision seek opened");
@@ -2435,6 +2436,7 @@ impl Engine {
         self.tuner_drag = None;
         self.tuner_offset = 0.0;
         self.drag_preview = None;
+        self.hover_preview = None;
         self.chrome_shown = true;
         self.last_mouse_activity = Instant::now();
         self.ui_dirty = true;
@@ -11289,23 +11291,36 @@ impl Engine {
             return;
         }
         let layout = self.overlay.layout;
-        let on_track = !self.mini
-            && self.chrome_shown
+        let Some((x, y)) = self.pointer else {
+            if self.hover_preview.take().is_some() {
+                self.ui_dirty = true;
+            }
+            return;
+        };
+        // The normal toolbar track and the precision panel's full-width
+        // heatmap track both own a preview. The precision panel is checked
+        // first because it replaces the toolbar while it is open.
+        let precision_hit = !self.mini
             && self.duration_ms > 0
-            && self
-                .pointer
-                .map(|(x, y)| layout.progress_hit(x, y))
-                .unwrap_or(false);
-        if !on_track {
+            && self.precision_open
+            && self.precision_anim > 0.5
+            && layout.precision_track.contains(x, y);
+        let normal_hit = !self.mini
+            && self.duration_ms > 0
+            && self.chrome_shown
+            && layout.progress_hit(x, y);
+        if !precision_hit && !normal_hit {
             if self.hover_preview.take().is_some() {
                 self.ui_dirty = true;
             }
             return;
         }
-        let Some((x, _)) = self.pointer else {
-            return;
+        let fraction = if precision_hit {
+            ((x - layout.precision_track.left) / layout.precision_track.width().max(1.0))
+                .clamp(0.0, 1.0)
+        } else {
+            layout.progress_fraction(x)
         };
-        let fraction = layout.progress_fraction(x);
         let time = (fraction as f64 * self.duration_ms as f64).round() as u64;
         if self.hover_preview != Some(time) {
             self.hover_preview = Some(time);

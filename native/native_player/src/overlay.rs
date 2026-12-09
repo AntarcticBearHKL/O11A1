@@ -6788,6 +6788,9 @@ impl Overlay {
             }
             self.d2d.PopAxisAlignedClip();
         }
+        if model.panel == 1 && model.precision_mix > 0.5 {
+            self.draw_precision_preview(model, layout);
+        }
     }
 
     unsafe fn draw_panel_content(&mut self, model: &UiModel, layout: &Layout) {
@@ -7000,6 +7003,65 @@ impl Overlay {
             radiusY: aim_w * 0.5,
         };
         self.d2d.FillRoundedRectangle(&aim_round, &self.aim_line);
+    }
+
+    /// Hover storyboard + exact time bubble for the precision panel's heatmap
+    /// track. The normal toolbar has the same feedback; this is drawn outside
+    /// the precision card's clip so the thumbnail can sit above the panel.
+    unsafe fn draw_precision_preview(&mut self, model: &UiModel, layout: &Layout) {
+        let s = layout.scale;
+        let Some(preview_ms) = model.drag_preview.or(model.hover_preview) else {
+            return;
+        };
+        if model.duration_ms == 0 {
+            return;
+        }
+        let track = layout.precision_track;
+        let fraction = (preview_ms as f32 / model.duration_ms as f32).clamp(0.0, 1.0);
+        let anchor_x = track.left + track.width() * fraction;
+        let bubble_w = 86.0 * s;
+        let bubble_bottom = layout.precision.top - 6.0 * s;
+        let bubble_top = bubble_bottom - 26.0 * s;
+        let bubble_left = (anchor_x - bubble_w * 0.5)
+            .clamp(track.left, (track.right - bubble_w).max(track.left));
+        let bubble = Rect {
+            left: bubble_left,
+            top: bubble_top,
+            right: bubble_left + bubble_w,
+            bottom: bubble_bottom,
+        };
+        let rounded = D2D1_ROUNDED_RECT {
+            rect: to_d2d(bubble),
+            radiusX: 7.0 * s,
+            radiusY: 7.0 * s,
+        };
+        self.d2d.FillRoundedRectangle(&rounded, &self.stats_panel);
+        self.d2d
+            .DrawRoundedRectangle(&rounded, &self.panel_border, 1.0 * s, None);
+        self.text_centered(
+            &crate::format::format_time_ms(preview_ms),
+            bubble,
+            &self.body_format,
+            &self.text,
+        );
+        if let Some(cell) = &model.storyboard_cell {
+            let image_w = 176.0 * s;
+            let image_h = 99.0 * s;
+            let max_right = layout.top_bar.right.max(image_w + 8.0 * s);
+            let left = (anchor_x - image_w * 0.5)
+                .clamp(8.0 * s, (max_right - image_w - 8.0 * s).max(8.0 * s));
+            let top = (bubble_top - 6.0 * s - image_h).max(layout.top_bar.bottom + 4.0 * s);
+            let frame = Rect {
+                left,
+                top,
+                right: left + image_w,
+                bottom: top + image_h,
+            };
+            if cell.image.width > 0 && cell.image.height > 0 && cell.time_ms == preview_ms {
+                let _ = self.draw_image(&cell.image, frame);
+                self.stroke_rect(frame, 1.0 * s, &self.panel_border);
+            }
+        }
     }
 
     /// Precision seek: one full-width energy/progress bar above one full-width
@@ -7599,6 +7661,9 @@ impl Overlay {
 
         // Storyboard / time bubble above the seek band. The time sits on an
         // opaque warm-paper pill so it stays legible over any video frame.
+        // While the precision panel is taking over, its own preview owns the
+        // bubble so the two never overlap.
+        if model.precision_mix < 0.5 {
         if let Some(preview_ms) = model.drag_preview.or(model.hover_preview) {
             let fraction = if model.duration_ms > 0 {
                 (preview_ms as f32 / model.duration_ms as f32).clamp(0.0, 1.0)
@@ -7651,6 +7716,7 @@ impl Overlay {
                     self.stroke_rect(frame, 1.0 * s, &self.panel_border);
                 }
             }
+        }
         }
 
         self.draw_toolbar_buttons(model, layout);
