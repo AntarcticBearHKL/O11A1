@@ -188,6 +188,16 @@ export interface CommentUser {
   avatar: string;
 }
 
+export interface CommentEmote {
+  url: string;
+}
+
+export interface CommentPicture {
+  img_src: string;
+  img_width: number;
+  img_height: number;
+}
+
 export interface Comment {
   rpid: number;
   user: CommentUser;
@@ -197,6 +207,10 @@ export interface Comment {
   rcount: number;
   liked: boolean;
   replies: Comment[];
+  /** Inline emotes keyed by their message token (`"[笑哭]"`). */
+  emote?: Record<string, CommentEmote>;
+  /** Image / GIF attachments. */
+  pictures?: CommentPicture[];
 }
 
 export interface CommentPage {

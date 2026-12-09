@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 use std::os::windows::ffi::OsStrExt;
 use std::sync::{Arc, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use windows::core::{w, Interface, PCWSTR};
@@ -218,6 +218,23 @@ pub struct ImageData {
     pub rgba: Arc<Vec<u8>>,
 }
 
+/// One frame of a comment image/GIF. `delay_ms` is zero for still images.
+#[derive(Clone, Default)]
+pub struct MediaFrame {
+    pub rgba: Arc<Vec<u8>>,
+    pub delay_ms: u32,
+}
+
+/// A comment picture kept as every decoded frame so GIFs can animate without a
+/// second download. The overlay caches one D2D bitmap per (id, frame).
+#[derive(Clone, Default)]
+pub struct MediaImageData {
+    pub id: u64,
+    pub width: u32,
+    pub height: u32,
+    pub frames: Arc<Vec<MediaFrame>>,
+}
+
 #[derive(Clone, Default)]
 pub struct PageUi {
     pub cid: u64,
@@ -294,6 +311,26 @@ pub struct ReplyUi {
     pub ctime: i64,
     pub avatar_url: String,
     pub avatar: Option<ImageData>,
+    pub emotes: Vec<CommentEmoteUi>,
+    pub pictures: Vec<CommentPictureUi>,
+}
+
+/// One emote token (`"[笑哭]"`) and its loaded image.
+#[derive(Clone, Default)]
+pub struct CommentEmoteUi {
+    pub token: String,
+    pub url: String,
+    pub image: Option<ImageData>,
+}
+
+/// One image/GIF attachment. `image` holds every decoded frame.
+#[derive(Clone, Default)]
+pub struct CommentPictureUi {
+    pub src: String,
+    pub width: u32,
+    pub height: u32,
+    pub animated: bool,
+    pub image: Option<MediaImageData>,
 }
 
 #[derive(Clone, Default)]
@@ -316,6 +353,8 @@ pub struct CommentUi {
     pub replies_end: bool,
     pub replies_loading: bool,
     pub expanded: bool,
+    pub emotes: Vec<CommentEmoteUi>,
+    pub pictures: Vec<CommentPictureUi>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -324,6 +363,8 @@ pub enum CommentAction {
     Toggle,
     /// Fetch the next page of an already expanded thread.
     More,
+    /// Open one image/GIF attachment in the full-window preview.
+    Preview(usize),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -350,6 +391,7 @@ struct ReplyRowLayout {
     top: f32,
     height: f32,
     lines: Vec<String>,
+    picture_hits: Vec<(Rect, usize)>,
 }
 
 #[derive(Clone, Default)]
@@ -363,6 +405,8 @@ struct CommentRowLayout {
     /// Header + body area. A click anywhere here toggles the thread when the
     /// comment has replies; the reply rows and bottom links stay excluded.
     toggle: Rect,
+    /// Image thumbnails inside this row, row-relative top and absolute left.
+    picture_hits: Vec<(Rect, usize)>,
 }
 
 #[derive(Clone, Default)]
@@ -1440,6 +1484,16 @@ fn available_end_ms(model: &UiModel) -> u64 {
 }
 
 /// The state the overlay draws. One value per redraw; no video pixels.
+/// Full-window comment image preview. The engine owns the zoom/pan state; the
+/// overlay only paints the current frame.
+#[derive(Clone, Default)]
+pub struct CommentPreviewUi {
+    pub image: MediaImageData,
+    pub scale: f32,
+    pub offset_x: f32,
+    pub offset_y: f32,
+}
+
 pub struct UiModel {
     pub title: String,
     pub playing: bool,
@@ -1561,6 +1615,8 @@ pub struct UiModel {
     /// Bumped whenever the comment list or a thread changes; the overlay
     /// invalidates its measured row layout on a new value.
     pub comments_generation: u64,
+    /// Full-window image preview opened from a comment picture.
+    pub comment_preview: Option<CommentPreviewUi>,
     pub liked: bool,
     pub coined: bool,
     pub favorited: bool,
@@ -1769,6 +1825,14 @@ pub struct Overlay {
     icon_stroke: ID2D1StrokeStyle,
     play_geometry: ID2D1PathGeometry1,
     bitmaps: HashMap<u64, ID2D1Bitmap1>,
+    /// Comment emote images with straight alpha, premultiplied for D2D.
+    alpha_bitmaps: HashMap<u64, ID2D1Bitmap1>,
+    /// Comment picture/GIF frames cached by `(image id, frame index)`.
+    media_bitmaps: HashMap<(u64, usize), ID2D1Bitmap1>,
+    /// Shared clock for all animating comment pictures.
+    media_epoch: Instant,
+    /// Opaque backdrop for the full-window picture preview.
+    preview_bg: ID2D1SolidColorBrush,
     /// Hinted greyscale text masks; `None` when GDI could not initialise.
     gdi: std::cell::RefCell<Option<gdi_text::GdiText>>,
     styles: HashMap<usize, gdi_text::Style>,
@@ -1966,6 +2030,7 @@ impl Overlay {
             let window_bg = solid(&render_target, color(15, 16, 19, 1.0))?;
             let window_bg_light = solid(&render_target, color(243, 239, 231, 1.0))?;
             let toast_bg = solid(&render_target, color(20, 22, 29, 0.88))?;
+            let preview_bg = solid(&render_target, color(6, 7, 10, 1.0))?;
             let sidebar_text = solid(&render_target, color(242, 245, 250, 1.0))?;
             let sidebar_text_dim = solid(&render_target, color(205, 213, 226, 0.78))?;
             let sidebar_text_faint = solid(&render_target, color(214, 221, 232, 0.55))?;
@@ -2164,6 +2229,10 @@ impl Overlay {
                 icon_stroke,
                 play_geometry,
                 bitmaps: HashMap::new(),
+                alpha_bitmaps: HashMap::new(),
+                media_bitmaps: HashMap::new(),
+                media_epoch: Instant::now(),
+                preview_bg,
                 gdi,
                 styles,
                 text_ok,
@@ -2700,6 +2769,10 @@ impl Overlay {
             // The frame alone carries that state; no centered card.
             if model.status.contains("暂停") || model.status.contains("结束") {
                 self.draw_pause_frame(&layout, model);
+            }
+
+            if let Some(preview) = &model.comment_preview {
+                self.draw_comment_preview(preview, &layout);
             }
 
             if let Err(error) = self.d2d.EndDraw(None, None) {
@@ -4337,12 +4410,25 @@ impl Overlay {
         let mut rows = Vec::with_capacity(model.comments.len());
         let mut y = 0.0;
         for comment in &model.comments {
+            let body_text = comment_text_without_emotes(&comment.message, &comment.emotes);
             let body_lines = self.wrap_with_format(
-                &comment.message,
+                &body_text,
                 text_width - 2.0 * s,
                 &self.comment_text_format,
             );
             let body_h = body_lines.len().max(1) as f32 * body_line;
+            let emote_h = if comment.emotes.is_empty() {
+                0.0
+            } else {
+                28.0 * s
+            };
+            let picture_rows = if comment.pictures.is_empty() {
+                0
+            } else {
+                (comment.pictures.len().min(9) + 2) / 3
+            };
+            let picture_h = picture_rows as f32 * 84.0 * s;
+            let media_h = emote_h + picture_h;
             let mut row = CommentRowLayout {
                 rpid: comment.rpid,
                 top: y,
@@ -4351,7 +4437,33 @@ impl Overlay {
                 replies: Vec::new(),
                 links: Vec::new(),
                 toggle: Rect::default(),
+                picture_hits: Vec::new(),
             };
+            // Reserve the first three image thumbnails in one row; the rest
+            // are reachable by opening the same comment in the browser.
+            let thumb = 78.0 * s;
+            let thumb_gap = 6.0 * s;
+            let mut row_picture_hits: Vec<(Rect, usize)> = Vec::new();
+            let picture_top = pad_top + header_h + body_h + 6.0 * s + emote_h;
+            for (index, _) in comment.pictures.iter().take(9).enumerate() {
+                let row = index / 3;
+                let col = index % 3;
+                let left = content.left + text_left + col as f32 * (thumb + thumb_gap);
+                let top = picture_top + row as f32 * 84.0 * s;
+                if left + thumb > content.right - 2.0 * s {
+                    break;
+                }
+                row_picture_hits.push((
+                    Rect {
+                        left,
+                        top,
+                        right: left + thumb,
+                        bottom: top + thumb,
+                    },
+                    index,
+                ));
+            }
+            row.picture_hits = row_picture_hits;
             // Collapsed rows show no replies at all; expanding reveals the
             // thread. This keeps the top-level list compact and makes the
             // 收起 action truly collapse.
@@ -4360,18 +4472,28 @@ impl Overlay {
             } else {
                 0
             };
-            let mut reply_y = pad_top + header_h + body_h + 10.0 * s;
+            let mut reply_y = pad_top + header_h + body_h + media_h + 10.0 * s;
             for (index, reply) in comment.replies.iter().take(preview_len).enumerate() {
                 let reply_width =
                     (text_width - reply_indent - reply_avatar_gap - 2.0 * s).max(60.0);
+                let reply_text = comment_text_without_emotes(&reply.message, &reply.emotes);
                 let lines =
-                    self.wrap_with_format(&reply.message, reply_width, &self.reply_text_format);
-                let height = 20.0 * s + lines.len().max(1) as f32 * 18.5 * s + 8.0 * s;
+                    self.wrap_with_format(&reply_text, reply_width, &self.reply_text_format);
+                let reply_emote_h = if reply.emotes.is_empty() {
+                    0.0
+                } else {
+                    22.0 * s
+                };
+                let height = 20.0 * s
+                    + lines.len().max(1) as f32 * 18.5 * s
+                    + reply_emote_h
+                    + 8.0 * s;
                 row.replies.push(ReplyRowLayout {
                     reply_index: index,
                     top: reply_y,
                     height,
                     lines,
+                    picture_hits: Vec::new(),
                 });
                 reply_y += height + reply_gap;
             }
@@ -4495,6 +4617,19 @@ impl Overlay {
                     });
                 }
             }
+            for (rect, index) in &row.picture_hits {
+                let rect = Rect {
+                    top: list_top + rect.top - scroll,
+                    bottom: list_top + rect.bottom - scroll,
+                    ..*rect
+                };
+                if rect.contains(x, y) {
+                    return Some(CommentHit {
+                        rpid: row.rpid,
+                        action: CommentAction::Preview(*index),
+                    });
+                }
+            }
             if row.toggle.right > row.toggle.left {
                 let toggle = Rect {
                     top: list_top + row.toggle.top - scroll,
@@ -4512,9 +4647,68 @@ impl Overlay {
         None
     }
 
-    /// Comments header: title/count on the left and a two-segment sort
-    /// control on the right with a gliding ink pill. It is the first block of
-    /// the comment flow, so it scrolls away with the rows.
+    /// Full-window comment picture preview. The image is fitted once, then
+    /// multiplied by the engine's zoom and panned by its offset.
+    unsafe fn draw_comment_preview(&mut self, preview: &CommentPreviewUi, layout: &Layout) {
+        let s = layout.scale.max(0.75);
+        self.fill(
+            Rect {
+                left: 0.0,
+                top: 0.0,
+                right: layout.width,
+                bottom: layout.height,
+            },
+            &self.preview_bg,
+        );
+        let margin_x = 56.0 * s;
+        let margin_y = 82.0 * s;
+        let image_w = preview.image.width.max(1) as f32;
+        let image_h = preview.image.height.max(1) as f32;
+        let fit = ((layout.width - margin_x * 2.0) / image_w)
+            .min((layout.height - margin_y * 2.0) / image_h)
+            .max(0.01);
+        let scale = (fit * preview.scale.clamp(0.4, 6.0)).max(0.01);
+        let width = image_w * scale;
+        let height = image_h * scale;
+        let image_rect = Rect {
+            left: (layout.width - width) * 0.5 + preview.offset_x,
+            top: (layout.height - height) * 0.5 + preview.offset_y,
+            right: (layout.width + width) * 0.5 + preview.offset_x,
+            bottom: (layout.height + height) * 0.5 + preview.offset_y,
+        };
+        let frame = Self::media_frame_at(&preview.image, self.media_epoch.elapsed().as_millis());
+        if let Some(bitmap) = self.media_bitmap_for(&preview.image, frame) {
+            self.draw_image_contained(&bitmap, image_rect, 0.0);
+        }
+
+        let close = comment_preview_close_rect(layout);
+        let rounded = D2D1_ROUNDED_RECT {
+            rect: to_d2d(close),
+            radiusX: 9.0 * s,
+            radiusY: 9.0 * s,
+        };
+        self.d2d.FillRoundedRectangle(&rounded, &self.toast_bg);
+        self.d2d
+            .DrawRoundedRectangle(&rounded, &self.panel_border, 1.0 * s, None);
+        self.text_centered("×", close, &self.body_format, &self.sidebar_text);
+
+        let hint = format!(
+            "滚轮缩放 · 拖动平移 · Esc 关闭 · {}%",
+            (preview.scale * 100.0).round() as i32
+        );
+        self.text_centered(
+            &hint,
+            Rect {
+                left: layout.width * 0.25,
+                top: layout.height - 46.0 * s,
+                right: layout.width * 0.75,
+                bottom: layout.height - 20.0 * s,
+            },
+            &self.small_format,
+            &self.sidebar_text_dim,
+        );
+    }
+
     unsafe fn draw_comments_header(&self, model: &UiModel, layout: &Layout, scroll: f32) {
         let s = layout.scale;
         let shift = |rect: Rect| Rect {
@@ -4847,6 +5041,73 @@ impl Overlay {
                 );
             }
 
+            // Emotes and image thumbnails sit under the text. They are laid
+            // out as media rows so the existing wrapped text stays simple.
+            if !comment.emotes.is_empty() {
+                let emote_size = 22.0 * s;
+                let emote_gap = 4.0 * s;
+                let mut left = text_left;
+                for emote in comment.emotes.iter() {
+                    if left + emote_size > text_left + text_width {
+                        break;
+                    }
+                    if let Some(image) = &emote.image {
+                        if let Some(bitmap) = self.alpha_bitmap_for(image) {
+                            self.draw_image_contained(
+                                &bitmap,
+                                Rect {
+                                    left,
+                                    top: body_bottom + 6.0 * s,
+                                    right: left + emote_size,
+                                    bottom: body_bottom + 6.0 * s + emote_size,
+                                },
+                                0.0,
+                            );
+                        }
+                    }
+                    left += emote_size + emote_gap;
+                }
+            }
+            for (rect, index) in &row.picture_hits {
+                let Some(picture) = comment.pictures.get(*index) else {
+                    continue;
+                };
+                let screen = Rect {
+                    top: row_top + rect.top,
+                    bottom: row_top + rect.bottom,
+                    ..*rect
+                };
+                self.fill(screen, &self.sidebar_avatar_bg);
+                if let Some(image) = &picture.image {
+                    let frame = Self::media_frame_at(image, self.media_epoch.elapsed().as_millis());
+                    if let Some(bitmap) = self.media_bitmap_for(image, frame) {
+                        self.draw_image_contained(&bitmap, screen, 0.0);
+                    }
+                } else {
+                    self.text_centered(
+                        "图片",
+                        screen,
+                        &self.small_format,
+                        &self.sidebar_text_faint,
+                    );
+                }
+                if picture.animated {
+                    let badge = Rect {
+                        left: screen.left + 5.0 * s,
+                        top: screen.bottom - 19.0 * s,
+                        right: screen.left + 31.0 * s,
+                        bottom: screen.bottom - 5.0 * s,
+                    };
+                    let rounded = D2D1_ROUNDED_RECT {
+                        rect: to_d2d(badge),
+                        radiusX: 4.0 * s,
+                        radiusY: 4.0 * s,
+                    };
+                    self.d2d.FillRoundedRectangle(&rounded, &self.toast_bg);
+                    self.text_centered("GIF", badge, &self.small_format, &self.sidebar_text);
+                }
+            }
+
             if !row.replies.is_empty() {
                 let last = row.replies.last().map(|r| r.top + r.height).unwrap_or(0.0);
                 self.fill(
@@ -4933,6 +5194,35 @@ impl Overlay {
                         &self.sidebar_text_dim,
                     );
                 }
+                if !reply.emotes.is_empty() {
+                    let emote_size = 18.0 * s;
+                    let emote_gap = 3.0 * s;
+                    let row_top = reply_rect.top
+                        + 20.0 * s
+                        + reply_row.lines.len().max(1) as f32 * 18.5 * s
+                        + 2.0 * s;
+                    let mut left = reply_rect.left + 28.0 * s;
+                    for emote in reply.emotes.iter() {
+                        if left + emote_size > reply_rect.right - 4.0 * s {
+                            break;
+                        }
+                        if let Some(image) = &emote.image {
+                            if let Some(bitmap) = self.alpha_bitmap_for(image) {
+                                self.draw_image_contained(
+                                    &bitmap,
+                                    Rect {
+                                        left,
+                                        top: row_top,
+                                        right: left + emote_size,
+                                        bottom: row_top + emote_size,
+                                    },
+                                    0.0,
+                                );
+                            }
+                        }
+                        left += emote_size + emote_gap;
+                    }
+                }
             }
             if comment.replies_loading && comment.replies.is_empty() {
                 self.text_box(
@@ -4975,6 +5265,7 @@ impl Overlay {
                             "加载更多回复".to_string()
                         }
                     }
+                    CommentAction::Preview(_) => continue,
                 };
                 self.text_box(
                     &label,
@@ -8698,6 +8989,128 @@ impl Overlay {
         Some(bitmap)
     }
 
+    /// Emote PNGs have straight alpha; D2D wants premultiplied BGRA so the
+    /// transparent corners do not turn into a black square.
+    unsafe fn alpha_bitmap_for(&mut self, data: &ImageData) -> Option<ID2D1Bitmap1> {
+        if let Some(bitmap) = self.alpha_bitmaps.get(&data.id) {
+            return Some(bitmap.clone());
+        }
+        if data.width == 0 || data.height == 0 {
+            return None;
+        }
+        let mut bgra = Vec::with_capacity(data.rgba.len());
+        for pixel in data.rgba.chunks_exact(4) {
+            let alpha = pixel[3] as u16;
+            bgra.push(((pixel[2] as u16 * alpha / 255) as u8));
+            bgra.push(((pixel[1] as u16 * alpha / 255) as u8));
+            bgra.push(((pixel[0] as u16 * alpha / 255) as u8));
+            bgra.push(pixel[3]);
+        }
+        let properties = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+            colorContext: ManuallyDrop::new(None),
+        };
+        let bitmap = unsafe {
+            self.d2d
+                .CreateBitmap(
+                    D2D_SIZE_U {
+                        width: data.width,
+                        height: data.height,
+                    },
+                    Some(bgra.as_ptr() as *const _),
+                    data.width * 4,
+                    &properties as *const _,
+                )
+                .ok()?
+        };
+        if self.alpha_bitmaps.len() > 96 {
+            self.alpha_bitmaps.clear();
+        }
+        self.alpha_bitmaps.insert(data.id, bitmap.clone());
+        Some(bitmap)
+    }
+
+    unsafe fn media_bitmap_for(
+        &mut self,
+        data: &MediaImageData,
+        frame: usize,
+    ) -> Option<ID2D1Bitmap1> {
+        if data.width == 0 || data.height == 0 || data.frames.is_empty() {
+            return None;
+        }
+        let frame = frame.min(data.frames.len() - 1);
+        let key = (data.id, frame);
+        if let Some(bitmap) = self.media_bitmaps.get(&key) {
+            return Some(bitmap.clone());
+        }
+        let rgba = &data.frames[frame].rgba;
+        let mut bgra = Vec::with_capacity(rgba.len());
+        for pixel in rgba.chunks_exact(4) {
+            let alpha = pixel[3] as u16;
+            bgra.push(((pixel[2] as u16 * alpha / 255) as u8));
+            bgra.push(((pixel[1] as u16 * alpha / 255) as u8));
+            bgra.push(((pixel[0] as u16 * alpha / 255) as u8));
+            bgra.push(pixel[3]);
+        }
+        let properties = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+            colorContext: ManuallyDrop::new(None),
+        };
+        let bitmap = unsafe {
+            self.d2d
+                .CreateBitmap(
+                    D2D_SIZE_U {
+                        width: data.width,
+                        height: data.height,
+                    },
+                    Some(bgra.as_ptr() as *const _),
+                    data.width * 4,
+                    &properties as *const _,
+                )
+                .ok()?
+        };
+        if self.media_bitmaps.len() > 128 {
+            self.media_bitmaps.clear();
+        }
+        self.media_bitmaps.insert(key, bitmap.clone());
+        Some(bitmap)
+    }
+
+    fn media_frame_at(data: &MediaImageData, elapsed_ms: u128) -> usize {
+        if data.frames.len() <= 1 {
+            return 0;
+        }
+        let total: u128 = data
+            .frames
+            .iter()
+            .map(|frame| frame.delay_ms.max(20) as u128)
+            .sum();
+        if total == 0 {
+            return 0;
+        }
+        let mut at = elapsed_ms % total;
+        for (index, frame) in data.frames.iter().enumerate() {
+            let delay = frame.delay_ms.max(20) as u128;
+            if at < delay {
+                return index;
+            }
+            at -= delay;
+        }
+        0
+    }
+
     unsafe fn icon_path(
         &self,
         commands: &str,
@@ -9735,6 +10148,27 @@ fn wrap_text_estimate(text: &str, width: f32, size: f32) -> Vec<String> {
         lines.push(line);
     }
     lines
+}
+
+fn comment_text_without_emotes(message: &str, emotes: &[CommentEmoteUi]) -> String {
+    let mut text = message.to_string();
+    for emote in emotes {
+        if !emote.token.is_empty() {
+            text = text.replace(&emote.token, "");
+        }
+    }
+    text.trim().to_string()
+}
+
+/// Close target for the full-window comment preview, in client pixels.
+pub fn comment_preview_close_rect(layout: &Layout) -> Rect {
+    let s = layout.scale.max(0.75);
+    Rect {
+        left: layout.width - 52.0 * s,
+        top: 14.0 * s,
+        right: layout.width - 18.0 * s,
+        bottom: 48.0 * s,
+    }
 }
 
 fn ellipsize(text: &str, max_chars: usize) -> String {

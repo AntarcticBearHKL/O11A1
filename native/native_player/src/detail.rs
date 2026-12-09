@@ -12,7 +12,7 @@ use std::sync::Arc;
 use anyhow::{anyhow, Result};
 
 use crate::log;
-use crate::overlay::{ImageData, RelatedVideoUi};
+use crate::overlay::{ImageData, MediaFrame, MediaImageData, RelatedVideoUi};
 
 static IMAGE_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -74,6 +74,18 @@ pub struct CommentData {
     pub reply_count: i64,
     pub avatar_url: String,
     pub replies: Vec<CommentData>,
+    /// Emote token (`"[笑哭]"`) and its image URL.
+    pub emotes: Vec<(String, String)>,
+    /// Image/GIF attachments in API order.
+    pub pictures: Vec<CommentPictureData>,
+}
+
+#[derive(Clone, Default)]
+pub struct CommentPictureData {
+    pub url: String,
+    pub width: u32,
+    pub height: u32,
+    pub animated: bool,
 }
 
 #[derive(Clone, Default)]
@@ -128,6 +140,7 @@ pub enum DetailEvent {
     Comments(Result<CommentsData, String>),
     CommentReplies(Result<CommentRepliesData, String>),
     Avatars(Vec<(String, ImageData)>),
+    Pictures(Vec<(String, MediaImageData)>),
     Toast {
         text: String,
         error: bool,
@@ -241,6 +254,7 @@ fn run(
                 match load_comments(&session, data.aid, hot, &cursor, reset) {
                     Ok((comments, total, next, end)) => {
                         let urls = collect_avatar_urls(&comments);
+                        let picture_urls = collect_picture_urls(&comments);
                         let _ = events.send(DetailEvent::Comments(Ok(CommentsData {
                             comments,
                             total,
@@ -250,6 +264,7 @@ fn run(
                             hot,
                         })));
                         spawn_avatars(Arc::clone(&session), urls, events.clone());
+                        spawn_pictures(Arc::clone(&session), picture_urls, events.clone());
                     }
                     Err(error) => {
                         let _ = events.send(DetailEvent::Comments(Err(format!("{error:#}"))));
@@ -265,6 +280,7 @@ fn run(
                 match load_comment_replies(&session, data.aid, root_rpid, page) {
                     Ok((replies, total, page, has_more)) => {
                         let urls = collect_avatar_urls(&replies);
+                        let picture_urls = collect_picture_urls(&replies);
                         let _ = events.send(DetailEvent::CommentReplies(Ok(CommentRepliesData {
                             root_rpid,
                             replies,
@@ -273,6 +289,7 @@ fn run(
                             has_more,
                         })));
                         spawn_avatars(Arc::clone(&session), urls, events.clone());
+                        spawn_pictures(Arc::clone(&session), picture_urls, events.clone());
                     }
                     Err(error) => {
                         let _ = events.send(DetailEvent::CommentReplies(Err(format!("{error:#}"))));
@@ -698,8 +715,13 @@ fn load_comments(
     let mut comments = Vec::new();
     if let Some(top) = page.top {
         // Some payloads return a pinned shell without a member/message. An
-        // empty row is worse than dropping the pin.
-        if !top.user.uname.trim().is_empty() && !top.message.trim().is_empty() {
+        // empty row is worse than dropping the pin; a picture-only pin still
+        // has something to show.
+        if !top.user.uname.trim().is_empty()
+            && (!top.message.trim().is_empty()
+                || !top.emote.is_empty()
+                || !top.pictures.is_empty())
+        {
             comments.push(comment_from(top, true));
         }
     }
@@ -744,10 +766,28 @@ fn load_comment_replies(
 }
 
 fn comment_from(comment: o11a1::bilibili::Comment, pinned: bool) -> CommentData {
-    let mut avatar = comment.user.avatar;
-    if avatar.starts_with("//") {
-        avatar.insert_str(0, "https:");
-    }
+    let avatar = https_media_url(&comment.user.avatar);
+    let emotes: Vec<(String, String)> = comment
+        .emote
+        .into_iter()
+        .filter(|(_, emote)| !emote.url.is_empty())
+        .map(|(token, emote)| (token, https_media_url(&emote.url)))
+        .collect();
+    let pictures: Vec<CommentPictureData> = comment
+        .pictures
+        .into_iter()
+        .filter(|picture| !picture.img_src.is_empty())
+        .map(|picture| {
+            let url = https_media_url(&picture.img_src);
+            let lower = url.to_ascii_lowercase();
+            CommentPictureData {
+                animated: lower.contains(".gif"),
+                url,
+                width: picture.img_width.max(0) as u32,
+                height: picture.img_height.max(0) as u32,
+            }
+        })
+        .collect();
     CommentData {
         rpid: comment.rpid,
         user: comment.user.uname,
@@ -762,6 +802,8 @@ fn comment_from(comment: o11a1::bilibili::Comment, pinned: bool) -> CommentData 
             .into_iter()
             .map(|reply| comment_from(reply, false))
             .collect(),
+        emotes,
+        pictures,
     }
 }
 
@@ -771,6 +813,11 @@ fn collect_avatar_urls(comments: &[CommentData]) -> Vec<String> {
     fn push(comment: &CommentData, seen: &mut HashSet<String>, out: &mut Vec<String>) {
         if !comment.avatar_url.is_empty() && seen.insert(comment.avatar_url.clone()) {
             out.push(comment.avatar_url.clone());
+        }
+        for (_, url) in &comment.emotes {
+            if !url.is_empty() && seen.insert(url.clone()) {
+                out.push(url.clone());
+            }
         }
         for reply in &comment.replies {
             push(reply, seen, out);
@@ -782,6 +829,40 @@ fn collect_avatar_urls(comments: &[CommentData]) -> Vec<String> {
         push(comment, &mut seen, &mut out);
     }
     out
+}
+
+/// Unique comment image/GIF URLs for one page. Pictures decode on their own
+/// thread because animated GIFs are much heavier than avatars.
+fn collect_picture_urls(comments: &[CommentData]) -> Vec<String> {
+    fn push(comment: &CommentData, seen: &mut HashSet<String>, out: &mut Vec<String>) {
+        for picture in &comment.pictures {
+            if !picture.url.is_empty() && seen.insert(picture.url.clone()) {
+                out.push(picture.url.clone());
+            }
+        }
+        for reply in &comment.replies {
+            push(reply, seen, out);
+        }
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for comment in comments {
+        push(comment, &mut seen, &mut out);
+    }
+    out.sort_by_key(|url| u8::from(!url.to_ascii_lowercase().contains(".gif")));
+    out
+}
+
+/// Avatar/emote/image URLs are served over HTTPS; older comment members still
+/// carry `http://` and fail from the native HTTP client.
+fn https_media_url(url: &str) -> String {
+    if let Some(rest) = url.strip_prefix("http://") {
+        format!("https://{rest}")
+    } else if let Some(rest) = url.strip_prefix("//") {
+        format!("https://{rest}")
+    } else {
+        url.to_string()
+    }
 }
 
 /// Avatar downloads are slow and irrelevant to the comment request queue.
@@ -811,16 +892,94 @@ fn load_avatars(
     let Some(runtime) = runtime() else {
         return;
     };
+    log::line(&format!("detail avatars request n={}", urls.len()));
+    let total = urls.len();
+    let mut failures = 0usize;
     let mut loaded = Vec::new();
-    for url in urls.into_iter().take(16) {
-        if let Ok(data) = runtime.block_on(session.fetch_avatar(&url)) {
-            let id = IMAGE_ID.fetch_add(1, Ordering::Relaxed);
-            loaded.push((url, image(id, data)));
+    for (index, url) in urls.into_iter().take(96).enumerate() {
+        match runtime.block_on(session.fetch_avatar(&url)) {
+            Ok(data) => {
+                let id = IMAGE_ID.fetch_add(1, Ordering::Relaxed);
+                loaded.push((url, image(id, data)));
+                if loaded.len() >= 4 {
+                    let _ = events.send(DetailEvent::Avatars(std::mem::take(&mut loaded)));
+                }
+            }
+            Err(error) => {
+                failures += 1;
+                if index < 3 {
+                    log::line(&format!("detail avatar failed url={url} err={error:#}"));
+                }
+            }
         }
     }
-    log::line(&format!("detail avatars loaded n={}", loaded.len()));
+    log::line(&format!(
+        "detail avatars loaded n={} total={total} failed={failures}",
+        loaded.len()
+    ));
     if !loaded.is_empty() {
         let _ = events.send(DetailEvent::Avatars(loaded));
+    }
+}
+
+/// Comment pictures are downloaded and decoded (including GIF frames) on a
+/// separate thread so animated images never hold up the comment list.
+fn spawn_pictures(
+    session: Arc<o11a1::bilibili::Session>,
+    urls: Vec<String>,
+    events: Sender<DetailEvent>,
+) {
+    if urls.is_empty() {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("player-comment-pictures".into())
+        .spawn(move || load_pictures(&session, urls, &events));
+}
+
+fn load_pictures(
+    session: &o11a1::bilibili::Session,
+    urls: Vec<String>,
+    events: &Sender<DetailEvent>,
+) {
+    let Some(runtime) = runtime() else {
+        return;
+    };
+    let mut loaded = Vec::new();
+    for url in urls.into_iter().take(12) {
+        let Ok(frames) = runtime.block_on(session.fetch_image_frames(&url)) else {
+            continue;
+        };
+        if frames.is_empty() {
+            continue;
+        }
+        let width = frames[0].width;
+        let height = frames[0].height;
+        log::line(&format!(
+            "detail comment picture url={url} frames={} size={width}x{height}",
+            frames.len()
+        ));
+        let frames: Vec<MediaFrame> = frames
+            .into_iter()
+            .map(|frame| MediaFrame {
+                rgba: Arc::new(frame.rgba),
+                delay_ms: frame.delay_ms,
+            })
+            .collect();
+        let id = IMAGE_ID.fetch_add(1, Ordering::Relaxed);
+        loaded.push((
+            url,
+            MediaImageData {
+                id,
+                width,
+                height,
+                frames: Arc::new(frames),
+            },
+        ));
+    }
+    log::line(&format!("detail comment pictures loaded n={}", loaded.len()));
+    if !loaded.is_empty() {
+        let _ = events.send(DetailEvent::Pictures(loaded));
     }
 }
 

@@ -38,8 +38,8 @@ use crate::interp::{self, InterpMode};
 use crate::log;
 use crate::overlay::{
     cue_card_layout, dm_menu_rect, dm_menu_row, dm_report_rect, dm_report_row, settings_menu_height,
-    AudioRowUi, ChoiceRowUi, CommentUi, CueLayout, CueUi, DanmakuMenuUi, FavFolderUi,
-    FavPickerUi, ImageData, InfoUi,
+    AudioRowUi, ChoiceRowUi, CommentEmoteUi, CommentPictureUi, CommentPreviewUi, CommentUi,
+    CueLayout, CueUi, DanmakuMenuUi, FavFolderUi, FavPickerUi, ImageData, InfoUi, MediaImageData,
     Overlay, OwnerUi, PageUi, QualityRowUi, Rect, RelatedVideoUi, ReplyUi, SettingsMenu, SidebarTab,
     StoryboardCellUi,
     ToastUi, UiModel, UndoToastUi, DM_MENU_BLOCK, DM_MENU_COPY, DM_MENU_LABELS, DM_MENU_LIKE,
@@ -442,6 +442,14 @@ struct CueCard {
     ttl: Duration,
 }
 
+struct CommentPreviewState {
+    image: MediaImageData,
+    scale: f32,
+    offset: (f32, f32),
+    dragging: bool,
+    last: (f32, f32),
+}
+
 struct Engine {
     source: MediaSource,
     /// The open request, kept so a failed initial resolve can be retried.
@@ -816,9 +824,14 @@ struct Engine {
     comments_reload_pending: bool,
     /// Last update of the comment easing clocks.
     comments_anim_last: Instant,
+    /// Next allowed redraw while a comment GIF is on screen.
+    media_anim_next: Instant,
     detail_tx: Sender<DetailRequest>,
     detail_rx: Receiver<DetailEvent>,
     avatars: std::collections::HashMap<String, ImageData>,
+    /// Comment pictures/GIFs keyed by their CDN URL.
+    media: std::collections::HashMap<String, MediaImageData>,
+    comment_preview: Option<CommentPreviewState>,
     switch_rx: Option<Receiver<Result<MediaSource, String>>>,
     switch_target: Option<usize>,
     /// A fully resolved next-part source whose cache workers are already
@@ -1112,6 +1125,10 @@ enum QaKind {
     AudioMenu,
     AudioNext,
     CommentsMore,
+    CommentScroll,
+    CommentPicture,
+    CommentGif,
+    PreviewZoom,
     Hover,
     Hover2,
     Sleep,
@@ -1583,9 +1600,12 @@ impl Engine {
             comments_generation: 0,
             comments_reload_pending: false,
             comments_anim_last: Instant::now(),
+            media_anim_next: Instant::now(),
             detail_tx,
             detail_rx,
             avatars: std::collections::HashMap::new(),
+            media: std::collections::HashMap::new(),
+            comment_preview: None,
             switch_rx: None,
             switch_target: None,
             next_page_source: Arc::new(Mutex::new(None)),
@@ -4554,13 +4574,74 @@ impl Engine {
             crate::overlay::CommentAction::More => {
                 self.request_comment_replies(rpid);
             }
+            crate::overlay::CommentAction::Preview(picture) => {
+                self.open_comment_preview(rpid, picture);
+            }
         }
         self.comments_generation = self.comments_generation.wrapping_add(1);
         self.ui_dirty = true;
     }
 
-    fn advance_comment_animations(&mut self) {
+    fn open_comment_preview(&mut self, rpid: i64, picture_index: usize) {
+        let Some(comment) = self.comments.iter().find(|comment| comment.rpid == rpid) else {
+            return;
+        };
+        let Some(picture) = comment.pictures.get(picture_index) else {
+            return;
+        };
+        let Some(image) = picture.image.clone() else {
+            self.show_toast("图片还在加载…", false);
+            return;
+        };
+        self.comment_preview = Some(CommentPreviewState {
+            image,
+            scale: 1.0,
+            offset: (0.0, 0.0),
+            dragging: false,
+            last: (0.0, 0.0),
+        });
+        if self.sidebar_external {
+            self.hide_sidebar_window();
+            window::focus_player(self.hwnd);
+        }
+        self.ui_dirty = true;
+        log::line(&format!(
+            "comment preview open rpid={rpid} picture={picture_index}"
+        ));
+    }
+
+    fn close_comment_preview(&mut self) {
+        if self.comment_preview.take().is_some() {
+            if self.sidebar_external && self.sidebar_open {
+                window::show_sidebar(self.hwnd, &self.events, true);
+            }
+            self.ui_dirty = true;
+            log::line("comment preview close");
+        }
+    }
+
+    fn advance_comment_media(&mut self) {
+        let animated = self.comment_preview.is_some()
+            || (self.sidebar_open
+                && self.sidebar_tab == SidebarTab::Comments
+                && self.comments.iter().any(|comment| {
+                    comment
+                        .pictures
+                        .iter()
+                        .any(|picture| picture.animated && picture.image.is_some())
+                }));
+        if !animated {
+            return;
+        }
         let now = Instant::now();
+        if now < self.media_anim_next {
+            return;
+        }
+        self.media_anim_next = now + Duration::from_millis(33);
+        self.ui_dirty = true;
+    }
+
+    fn advance_comment_animations(&mut self) {        let now = Instant::now();
         let dt = now
             .duration_since(self.comments_anim_last)
             .as_secs_f32()
@@ -4739,7 +4820,7 @@ impl Engine {
                     self.comments_enter = 0.0;
                 }
                 for comment in data.comments {
-                    let comment = comment_ui(comment, &self.avatars);
+                    let comment = comment_ui(comment, &self.avatars, &self.media);
                     self.comments.push(comment);
                 }
                 self.comments_total = data.total;
@@ -4785,7 +4866,7 @@ impl Engine {
                     if reply.rpid != 0 && !seen.insert(reply.rpid) {
                         continue;
                     }
-                    let reply = reply_ui(reply, &self.avatars);
+                    let reply = reply_ui(reply, &self.avatars, &self.media);
                     comment.replies.push(reply);
                 }
                 comment.replies_page = comment.replies_page.max(data.page);
@@ -4818,9 +4899,41 @@ impl Engine {
                         if comment.avatar_url == url {
                             comment.avatar = Some(image.clone());
                         }
+                        for emote in comment.emotes.iter_mut() {
+                            if emote.url == url {
+                                emote.image = Some(image.clone());
+                            }
+                        }
                         for reply in comment.replies.iter_mut() {
                             if reply.avatar_url == url {
                                 reply.avatar = Some(image.clone());
+                            }
+                            for emote in reply.emotes.iter_mut() {
+                                if emote.url == url {
+                                    emote.image = Some(image.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+                self.ui_dirty = true;
+            }
+            DetailEvent::Pictures(list) => {
+                for (url, image) in list {
+                    self.media.insert(url.clone(), image.clone());
+                    for comment in self.comments.iter_mut() {
+                        for picture in comment.pictures.iter_mut() {
+                            if picture.src == url {
+                                picture.animated = image.frames.len() > 1;
+                                picture.image = Some(image.clone());
+                            }
+                        }
+                        for reply in comment.replies.iter_mut() {
+                            for picture in reply.pictures.iter_mut() {
+                                if picture.src == url {
+                                    picture.animated = image.frames.len() > 1;
+                                    picture.image = Some(image.clone());
+                                }
                             }
                         }
                     }
@@ -5647,6 +5760,7 @@ impl Engine {
             self.animate_sidebar_scroll();
             self.tick_info_action_anim();
             self.advance_comment_animations();
+            self.advance_comment_media();
             self.poll_comments_autoload();
             self.shared
                 .position_ms
@@ -7464,6 +7578,15 @@ impl Engine {
             InputEvent::MouseMove { x, y } => {
                 self.note_activity();
                 self.pointer = Some((x as f32, y as f32));
+                if let Some(preview) = &mut self.comment_preview {
+                    if preview.dragging {
+                        preview.offset.0 += x as f32 - preview.last.0;
+                        preview.offset.1 += y as f32 - preview.last.1;
+                        preview.last = (x as f32, y as f32);
+                        self.ui_dirty = true;
+                    }
+                    return;
+                }
                 // A held right press that leaves its start point becomes a drag
                 // selection over the open context menu. Hovering 举报 opens the
                 // reason submenu so the pointer can continue straight into it.
@@ -7574,6 +7697,13 @@ impl Engine {
             }
             InputEvent::LeftDown { x, y } => self.handle_click(x, y),
             InputEvent::LeftUp => {
+                if let Some(preview) = &mut self.comment_preview {
+                    if preview.dragging {
+                        preview.dragging = false;
+                        self.ui_dirty = true;
+                    }
+                    return;
+                }
                 if self.dm_long.take().is_some() {
                     // The press either became a block (fired) or stayed short:
                     // a comment click is not a play/pause click in both cases.
@@ -7610,6 +7740,12 @@ impl Engine {
             InputEvent::RightDown { x, y } => self.handle_right_click(x, y),
             InputEvent::RightUp { x, y } => self.handle_right_up(x, y),
             InputEvent::DoubleClick { x, y } => {
+                if let Some(preview) = &mut self.comment_preview {
+                    preview.scale = 1.0;
+                    preview.offset = (0.0, 0.0);
+                    self.ui_dirty = true;
+                    return;
+                }
                 if self.mini {
                     self.set_mini(false);
                     return;
@@ -7631,6 +7767,12 @@ impl Engine {
                 self.toggle_fullscreen();
             }
             InputEvent::Wheel(delta) => {
+                if let Some(preview) = &mut self.comment_preview {
+                    let factor = if delta > 0 { 1.12 } else { 1.0 / 1.12 };
+                    preview.scale = (preview.scale * factor).clamp(0.4, 6.0);
+                    self.ui_dirty = true;
+                    return;
+                }
                 if self.speed_open {
                     let over_panel = self
                         .pointer
@@ -7767,6 +7909,17 @@ impl Engine {
         let layout = self.overlay.layout;
         let px = x as f32;
         let py = y as f32;
+        if let Some(preview) = &mut self.comment_preview {
+            let close = crate::overlay::comment_preview_close_rect(&layout);
+            if close.contains(px, py) {
+                self.close_comment_preview();
+                return;
+            }
+            preview.dragging = true;
+            preview.last = (px, py);
+            self.ui_dirty = true;
+            return;
+        }
         // Clicking the picture (or outside the lane) leaves a focused comment
         // field, otherwise typing would keep being swallowed by the composer
         // after the user has clearly moved on.
@@ -8243,6 +8396,10 @@ impl Engine {
     }
 
     fn sync_sidebar_window(&mut self) {
+        if self.comment_preview.is_some() {
+            window::show_sidebar(self.hwnd, &self.events, false);
+            return;
+        }
         if !self.sidebar_external {
             window::show_sidebar(self.hwnd, &self.events, false);
             return;
@@ -10401,6 +10558,12 @@ impl Engine {
     }
 
     fn handle_key(&mut self, key: u32) {
+        if self.comment_preview.is_some() {
+            if key == 0x1B {
+                self.close_comment_preview();
+            }
+            return;
+        }
         let fav_input = self
             .fav_picker
             .as_ref()
@@ -11291,6 +11454,12 @@ impl Engine {
             comments_sort_mix: self.comments_sort_mix,
             comments_enter: self.comments_enter,
             comments_generation: self.comments_generation,
+            comment_preview: self.comment_preview.as_ref().map(|preview| CommentPreviewUi {
+                image: preview.image.clone(),
+                scale: preview.scale,
+                offset_x: preview.offset.0,
+                offset_y: preview.offset.1,
+            }),
             liked: self.liked,
             coined: self.coined,
             favorited: self.favorited,
@@ -11875,6 +12044,53 @@ impl Engine {
                     self.open_sidebar_tab(SidebarTab::Comments);
                     self.request_comments(false);
                 }
+                QaKind::CommentScroll => {
+                    let max = self.sidebar_max_scroll();
+                    self.sidebar_scroll_target =
+                        (self.sidebar_scroll_target + 420.0 * self.scale).min(max);
+                    self.ui_dirty = true;
+                    log::line(&format!(
+                        "qa comment scroll target={:.1} max={max:.1}",
+                        self.sidebar_scroll_target
+                    ));
+                }
+                QaKind::CommentPicture => {
+                    let hit = self.comments.iter().find_map(|comment| {
+                        comment
+                            .pictures
+                            .iter()
+                            .position(|picture| picture.image.is_some())
+                            .map(|index| (comment.rpid, index))
+                    });
+                    if let Some((rpid, index)) = hit {
+                        log::line(&format!("qa comment picture rpid={rpid} index={index}"));
+                        self.open_comment_preview(rpid, index);
+                    } else {
+                        log::line("qa comment picture: none loaded");
+                    }
+                }
+                QaKind::CommentGif => {
+                    let hit = self.comments.iter().find_map(|comment| {
+                        comment
+                            .pictures
+                            .iter()
+                            .position(|picture| picture.animated && picture.image.is_some())
+                            .map(|index| (comment.rpid, index))
+                    });
+                    if let Some((rpid, index)) = hit {
+                        log::line(&format!("qa comment gif rpid={rpid} index={index}"));
+                        self.open_comment_preview(rpid, index);
+                    } else {
+                        log::line("qa comment gif: none loaded");
+                    }
+                }
+                QaKind::PreviewZoom => {
+                    if let Some(preview) = &mut self.comment_preview {
+                        preview.scale = (preview.scale * 1.5).clamp(0.4, 6.0);
+                        self.ui_dirty = true;
+                        log::line(&format!("qa preview zoom scale={:.2}", preview.scale));
+                    }
+                }
                 QaKind::Hover => self.qa_hover(0.35),
                 QaKind::Hover2 => self.qa_hover(0.72),
                 QaKind::Sleep => {
@@ -12086,15 +12302,70 @@ fn screenshot_path() -> PathBuf {
     directory
 }
 
+fn ordered_emote_ui(
+    message: &str,
+    emotes: &[(String, String)],
+    avatars: &std::collections::HashMap<String, ImageData>,
+) -> Vec<CommentEmoteUi> {
+    let mut ordered = Vec::new();
+    let mut rest = message;
+    loop {
+        let mut best: Option<(usize, usize)> = None;
+        for (index, (token, _)) in emotes.iter().enumerate() {
+            if token.is_empty() {
+                continue;
+            }
+            if let Some(at) = rest.find(token) {
+                if best.map(|(pos, _)| at < pos).unwrap_or(true) {
+                    best = Some((at, index));
+                }
+            }
+        }
+        let Some((at, index)) = best else {
+            break;
+        };
+        let (token, url) = &emotes[index];
+        ordered.push(CommentEmoteUi {
+            image: avatars.get(url).cloned(),
+            token: token.clone(),
+            url: url.clone(),
+        });
+        rest = &rest[at + token.len()..];
+    }
+    ordered
+}
+
 fn comment_ui(
     data: CommentData,
     avatars: &std::collections::HashMap<String, ImageData>,
+    media: &std::collections::HashMap<String, MediaImageData>,
 ) -> CommentUi {
     let avatar = avatars.get(&data.avatar_url).cloned();
+    let emote_source = data.emotes;
+    let emotes = ordered_emote_ui(&data.message, &emote_source, avatars);
+    let pictures = data
+        .pictures
+        .into_iter()
+        .map(|picture| {
+            let image = media.get(&picture.url).cloned();
+            let animated = picture.animated
+                || image
+                    .as_ref()
+                    .map(|image| image.frames.len() > 1)
+                    .unwrap_or(false);
+            CommentPictureUi {
+                src: picture.url,
+                width: picture.width,
+                height: picture.height,
+                animated,
+                image,
+            }
+        })
+        .collect();
     let replies = data
         .replies
         .into_iter()
-        .map(|reply| reply_ui(reply, avatars))
+        .map(|reply| reply_ui(reply, avatars, media))
         .collect();
     CommentUi {
         rpid: data.rpid,
@@ -12111,10 +12382,37 @@ fn comment_ui(
         replies_end: false,
         replies_loading: false,
         expanded: false,
+        emotes,
+        pictures,
     }
 }
 
-fn reply_ui(data: CommentData, avatars: &std::collections::HashMap<String, ImageData>) -> ReplyUi {
+fn reply_ui(
+    data: CommentData,
+    avatars: &std::collections::HashMap<String, ImageData>,
+    media: &std::collections::HashMap<String, MediaImageData>,
+) -> ReplyUi {
+    let emote_source = data.emotes;
+    let emotes = ordered_emote_ui(&data.message, &emote_source, avatars);
+    let pictures = data
+        .pictures
+        .into_iter()
+        .map(|picture| {
+            let image = media.get(&picture.url).cloned();
+            let animated = picture.animated
+                || image
+                    .as_ref()
+                    .map(|image| image.frames.len() > 1)
+                    .unwrap_or(false);
+            CommentPictureUi {
+                src: picture.url,
+                width: picture.width,
+                height: picture.height,
+                animated,
+                image,
+            }
+        })
+        .collect();
     ReplyUi {
         rpid: data.rpid,
         user: data.user,
@@ -12123,6 +12421,8 @@ fn reply_ui(data: CommentData, avatars: &std::collections::HashMap<String, Image
         ctime: data.ctime,
         avatar_url: data.avatar_url.clone(),
         avatar: avatars.get(&data.avatar_url).cloned(),
+        emotes,
+        pictures,
     }
 }
 
@@ -12199,6 +12499,10 @@ fn parse_qa(_duration_ms: u64) -> Vec<QaAction> {
             "audio_menu" | "audiomenu" => QaKind::AudioMenu,
             "audio_next" | "audionext" => QaKind::AudioNext,
             "comments_more" | "commentsmore" => QaKind::CommentsMore,
+            "comment_scroll" | "commentscroll" => QaKind::CommentScroll,
+            "comment_picture" | "commentpicture" | "picture" => QaKind::CommentPicture,
+            "comment_gif" | "commentgif" | "gif" => QaKind::CommentGif,
+            "preview_zoom" | "previewzoom" | "zoom" => QaKind::PreviewZoom,
             "hover" => QaKind::Hover,
             "hover2" => QaKind::Hover2,
             "sleep" => QaKind::Sleep,

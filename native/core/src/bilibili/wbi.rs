@@ -995,12 +995,74 @@ fn build_raw_client(jar: Arc<Jar>) -> Result<reqwest::Client> {
     Ok(client)
 }
 
+/// One decoded image frame. Static images have a single frame with `delay_ms`
+/// zero; GIFs keep every frame (capped) so the player can animate them.
+#[derive(Clone, Debug, Default)]
+pub struct ImageFrame {
+    pub rgba: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub delay_ms: u32,
+}
+
 /// Decode encoded image bytes (jpeg/png/webp) into raw RGBA8 pixels.
 fn decode_rgba(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32)> {
     let img = image::load_from_memory(bytes)?;
     let rgba = img.to_rgba8();
     let (w, h) = rgba.dimensions();
     Ok((rgba.into_raw(), w, h))
+}
+
+/// Decode every GIF frame (or the single frame of a still image).
+fn decode_frames(bytes: &[u8]) -> Result<Vec<ImageFrame>> {
+    use image::AnimationDecoder;
+    if image::guess_format(bytes)? == image::ImageFormat::Gif {
+        let decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes))?;
+        let frames = decoder.into_frames().collect_frames()?;
+        let mut out = Vec::with_capacity(frames.len().min(120));
+        let mut bytes_total = 0usize;
+        for frame in frames.into_iter().take(120) {
+            let (numer, denom) = frame.delay().numer_denom_ms();
+            let delay_ms = if denom == 0 {
+                80
+            } else {
+                (numer / denom).max(20)
+            };
+            let buffer = frame.into_buffer();
+            let (width, height) = buffer.dimensions();
+            if width < 2 || height < 2 {
+                continue;
+            }
+            let frame_bytes = buffer.as_raw().len();
+            if bytes_total.saturating_add(frame_bytes) > 64 * 1024 * 1024 {
+                break;
+            }
+            bytes_total += frame_bytes;
+            out.push(ImageFrame {
+                rgba: buffer.into_raw(),
+                width,
+                height,
+                delay_ms,
+            });
+        }
+        if out.is_empty() {
+            let (rgba, width, height) = decode_rgba(bytes)?;
+            out.push(ImageFrame {
+                rgba,
+                width,
+                height,
+                delay_ms: 0,
+            });
+        }
+        return Ok(out);
+    }
+    let (rgba, width, height) = decode_rgba(bytes)?;
+    Ok(vec![ImageFrame {
+        rgba,
+        width,
+        height,
+        delay_ms: 0,
+    }])
 }
 
 /// Decode encoded image bytes on the blocking pool instead of the async workers.
@@ -1012,6 +1074,13 @@ pub(crate) async fn decode_rgba_blocking(bytes: Vec<u8>) -> Result<(Vec<u8>, u32
     match tokio::task::spawn_blocking(move || decode_rgba(&bytes)).await {
         Ok(result) => result,
         Err(err) => Err(anyhow!("图片解码任务失败：{err}")),
+    }
+}
+
+pub(crate) async fn decode_frames_blocking(bytes: Vec<u8>) -> Result<Vec<ImageFrame>> {
+    match tokio::task::spawn_blocking(move || decode_frames(&bytes)).await {
+        Ok(result) => result,
+        Err(err) => Err(anyhow!("动图解码任务失败：{err}")),
     }
 }
 

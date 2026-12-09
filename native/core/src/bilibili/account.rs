@@ -3,6 +3,7 @@
 use super::*;
 use futures::StreamExt;
 use serde::Serialize;
+use std::collections::HashMap;
 
 /// Folder list cache TTL (one entry per `mid`).
 const FAV_FOLDER_TTL: Duration = Duration::from_secs(10 * 60);
@@ -3205,7 +3206,15 @@ mod comment_tests {
             "replies": [
                 {
                     "rpid": 100,
-                    "content": { "message": "第一条评论" },
+                    "content": {
+                        "message": "第一条评论[笑哭]",
+                        "emote": {
+                            "[笑哭]": { "url": "http://i0.hdslb.com/bfs/emote/lol.png" }
+                        },
+                        "pictures": [
+                            { "img_src": "//i0.hdslb.com/bfs/pic.jpg", "img_width": 1200, "img_height": 800 }
+                        ]
+                    },
                     "member": { "mid": 7, "uname": "用户A", "avatar": "http://i0.hdslb.com/a.png" },
                     "like": 5, "ctime": 1600000100, "rcount": 2,
                     "replies": [
@@ -3306,6 +3315,25 @@ mod comment_tests {
         assert_eq!(first.map(|c| c.rcount), Some(2));
         assert_eq!(first.map(|c| c.replies.len()), Some(1));
         assert_eq!(
+            first.map(|c| c.message.clone()),
+            Some("第一条评论[笑哭]".to_string())
+        );
+        assert_eq!(
+            first.and_then(|c| c.emote.get("[笑哭]")).map(|e| e.url.clone()),
+            Some("https://i0.hdslb.com/bfs/emote/lol.png".to_string())
+        );
+        assert_eq!(first.map(|c| c.pictures.len()), Some(1));
+        assert_eq!(
+            first
+                .and_then(|c| c.pictures.first())
+                .map(|picture| (picture.img_src.clone(), picture.img_width, picture.img_height)),
+            Some((
+                "https://i0.hdslb.com/bfs/pic.jpg".to_string(),
+                1200,
+                800
+            ))
+        );
+        assert_eq!(
             first.and_then(|c| c.replies.first()).map(|c| c.rpid),
             Some(101)
         );
@@ -3315,6 +3343,11 @@ mod comment_tests {
             Some(8)
         );
         assert_eq!(page.comments.get(1).map(|c| c.replies.len()), Some(0));
+        assert!(page
+            .comments
+            .get(1)
+            .map(|c| c.pictures.is_empty() && c.emote.is_empty())
+            .unwrap_or(false));
     }
 
     #[test]
@@ -3892,6 +3925,22 @@ pub struct CommentUser {
     pub avatar: String,
 }
 
+/// One emote image embedded in a comment. `url` is the PNG/CDN address; the
+/// message carries the map key (for example `"[笑哭]"`) as its inline token.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct CommentEmote {
+    pub url: String,
+}
+
+/// One image or GIF attached to a comment. `img_width`/`img_height` are the
+/// natural dimensions the API reports; they may be zero for older payloads.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct CommentPicture {
+    pub img_src: String,
+    pub img_width: i64,
+    pub img_height: i64,
+}
+
 /// One comment: either a top-level comment or one of its replies.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Comment {
@@ -3907,6 +3956,10 @@ pub struct Comment {
     pub liked: bool,
     /// Nested preview replies the list endpoint inlines (a few per comment).
     pub replies: Vec<Comment>,
+    /// Inline emotes keyed by their message token (`"[笑哭]"`).
+    pub emote: HashMap<String, CommentEmote>,
+    /// Image / GIF attachments in API order.
+    pub pictures: Vec<CommentPicture>,
 }
 
 /// One page of a video's comment list.
@@ -4991,6 +5044,28 @@ struct CommentRaw {
 struct CommentContentRaw {
     #[serde(default)]
     message: String,
+    /// Emote images keyed by the token embedded in `message` (`"[笑哭]"`).
+    #[serde(default)]
+    emote: Option<HashMap<String, CommentEmoteRaw>>,
+    /// Image / GIF attachments. `null` is common on text-only comments.
+    #[serde(default)]
+    pictures: Option<Vec<CommentPictureRaw>>,
+}
+
+#[derive(Deserialize, Default)]
+struct CommentEmoteRaw {
+    #[serde(default)]
+    url: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct CommentPictureRaw {
+    #[serde(default)]
+    img_src: Option<String>,
+    #[serde(default)]
+    img_width: Option<i64>,
+    #[serde(default)]
+    img_height: Option<i64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -5855,6 +5930,34 @@ fn comment_from(raw: CommentRaw) -> Comment {
         .into_iter()
         .map(comment_from)
         .collect();
+    let (message, emote, pictures) = match raw.content {
+        Some(content) => {
+            let emote: HashMap<String, CommentEmote> = content
+                .emote
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|(token, raw)| {
+                    let url = comment_image_url(raw.url.as_deref().unwrap_or(""));
+                    (!url.is_empty()).then_some((token, CommentEmote { url }))
+                })
+                .collect();
+            let pictures: Vec<CommentPicture> = content
+                .pictures
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|raw| {
+                    let img_src = comment_image_url(raw.img_src.as_deref().unwrap_or(""));
+                    (!img_src.is_empty()).then_some(CommentPicture {
+                        img_src,
+                        img_width: raw.img_width.unwrap_or(0).max(0),
+                        img_height: raw.img_height.unwrap_or(0).max(0),
+                    })
+                })
+                .collect();
+            (content.message, emote, pictures)
+        }
+        None => (String::new(), HashMap::new(), Vec::new()),
+    };
     Comment {
         rpid: raw.rpid,
         user: CommentUser {
@@ -5862,15 +5965,25 @@ fn comment_from(raw: CommentRaw) -> Comment {
             uname: member.uname,
             avatar: normalize_url(&member.avatar),
         },
-        message: raw
-            .content
-            .map(|content| content.message)
-            .unwrap_or_default(),
+        message,
         like: raw.like,
         ctime: raw.ctime,
         rcount: raw.rcount,
         liked: raw.action != 0,
         replies,
+        emote,
+        pictures,
+    }
+}
+
+/// Comment media URLs are served over HTTPS; the API still emits `http://` on
+/// some older picture rows, which Chromium blocks from the `file://` app page.
+fn comment_image_url(url: &str) -> String {
+    let url = normalize_url(url);
+    if url.starts_with("http://") {
+        format!("https://{}", &url[7..])
+    } else {
+        url
     }
 }
 

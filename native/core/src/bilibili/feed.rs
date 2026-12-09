@@ -1366,6 +1366,13 @@ impl Session {
         let bytes = self.get_bytes(url).await?;
         decode_rgba_blocking(bytes).await
     }
+
+    /// Download an image and decode GIF frames when it is animated. Still
+    /// images come back as a single frame with `delay_ms == 0`.
+    pub async fn fetch_image_frames(&self, url: &str) -> Result<Vec<ImageFrame>> {
+        let bytes = self.get_bytes(url).await?;
+        crate::bilibili::wbi::decode_frames_blocking(bytes).await
+    }
 }
 
 impl Session {
