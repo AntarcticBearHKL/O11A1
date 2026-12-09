@@ -12,7 +12,7 @@ use std::sync::Arc;
 use anyhow::{anyhow, Result};
 
 use crate::log;
-use crate::overlay::ImageData;
+use crate::overlay::{ImageData, RelatedVideoUi};
 
 static IMAGE_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -97,6 +97,7 @@ pub struct CommentRepliesData {
 
 pub enum DetailRequest {
     Info,
+    Related,
     Comments {
         hot: bool,
         reset: bool,
@@ -123,6 +124,7 @@ pub enum DetailRequest {
 
 pub enum DetailEvent {
     Info(Result<InfoData, String>),
+    Related(Result<Vec<RelatedVideoUi>, String>),
     Comments(Result<CommentsData, String>),
     CommentReplies(Result<CommentRepliesData, String>),
     Avatars(Vec<(String, ImageData)>),
@@ -221,6 +223,14 @@ fn run(
                 }
                 Err(error) => {
                     let _ = events.send(DetailEvent::Info(Err(format!("{error:#}"))));
+                }
+            },
+            DetailRequest::Related => match load_related(&session, &bvid) {
+                Ok(items) => {
+                    let _ = events.send(DetailEvent::Related(Ok(items)));
+                }
+                Err(error) => {
+                    let _ = events.send(DetailEvent::Related(Err(format!("{error:#}"))));
                 }
             },
             DetailRequest::Comments { hot, reset, cursor } => {
@@ -626,6 +636,52 @@ fn load_info(session: &o11a1::bilibili::Session, bvid: &str, cid: u64) -> Result
         current_page,
         cover,
     })
+}
+
+fn load_related(
+    session: &o11a1::bilibili::Session,
+    bvid: &str,
+) -> Result<Vec<RelatedVideoUi>> {
+    let runtime = runtime().ok_or_else(|| anyhow!("no runtime"))?;
+    let mut items = runtime
+        .block_on(session.related(bvid))
+        .map_err(|error| anyhow!("related: {error:#}"))?;
+    // The endpoint returns a bounded list; cap the cover downloads so a video
+    // with a long related list cannot pin dozens of images per open.
+    items.truncate(24);
+    let covers = runtime.block_on(async {
+        futures::future::join_all(items.iter().map(|item| async {
+            let url = item.pic.trim();
+            if url.is_empty() {
+                None
+            } else {
+                session.fetch_thumb(url).await.ok()
+            }
+        }))
+        .await
+    });
+    let related = items
+        .into_iter()
+        .zip(covers)
+        .map(|(item, cover)| RelatedVideoUi {
+            bvid: item.bvid,
+            cid: item.cid,
+            title: item.title,
+            owner: item.owner,
+            views: item.view,
+            duration: item.duration,
+            cover: cover.map(|data| {
+                let id = IMAGE_ID.fetch_add(1, Ordering::Relaxed);
+                image(id, data)
+            }),
+        })
+        .collect::<Vec<_>>();
+    log::line(&format!(
+        "detail related bvid={bvid} n={} covers={}",
+        related.len(),
+        related.iter().filter(|item| item.cover.is_some()).count()
+    ));
+    Ok(related)
 }
 
 fn load_comments(

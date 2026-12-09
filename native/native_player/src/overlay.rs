@@ -88,11 +88,12 @@ pub enum SidebarTab {
     #[default]
     Info = 0,
     Episodes = 1,
-    Comments = 2,
-    Performance = 3,
-    Settings = 4,
+    Related = 2,
+    Comments = 3,
+    Performance = 4,
+    Settings = 5,
     /// Legacy danmaku-history body; no longer a tab in the Rust strip.
-    History = 5,
+    History = 6,
 }
 
 impl SidebarTab {
@@ -100,6 +101,7 @@ impl SidebarTab {
         match self {
             Self::Info => "信息",
             Self::Episodes => "选集",
+            Self::Related => "相关",
             Self::Comments => "评论",
             Self::Performance => "性能",
             Self::Settings => "设置",
@@ -110,21 +112,23 @@ impl SidebarTab {
     pub fn from_index(index: usize) -> Self {
         match index {
             1 => Self::Episodes,
-            2 => Self::Comments,
-            3 => Self::Performance,
-            4 => Self::Settings,
+            2 => Self::Related,
+            3 => Self::Comments,
+            4 => Self::Performance,
+            5 => Self::Settings,
             _ => Self::Info,
         }
     }
 
-    /// Slot in the five-tab strip. The legacy history body belongs to 评论.
+    /// Slot in the six-tab strip. The legacy history body belongs to 评论.
     pub fn tab_index(self) -> Option<usize> {
         match self {
             Self::Info => Some(0),
             Self::Episodes => Some(1),
-            Self::Comments | Self::History => Some(2),
-            Self::Performance => Some(3),
-            Self::Settings => Some(4),
+            Self::Related => Some(2),
+            Self::Comments | Self::History => Some(3),
+            Self::Performance => Some(4),
+            Self::Settings => Some(5),
         }
     }
 }
@@ -222,6 +226,20 @@ pub struct PageUi {
     /// Last stored position for this part (0 = never watched). The active row
     /// uses the live playback clock instead so its bar moves while playing.
     pub progress_ms: u64,
+}
+
+/// One card in the sidebar's 相关推荐 list.
+#[derive(Clone, Default)]
+pub struct RelatedVideoUi {
+    pub bvid: String,
+    /// First-part cid from the related payload; 0 lets the resolver re-fetch it.
+    pub cid: u64,
+    pub title: String,
+    pub owner: String,
+    pub views: u64,
+    /// Duration in seconds.
+    pub duration: u64,
+    pub cover: Option<ImageData>,
 }
 
 /// One row's progress after merging the stored ledger with the live clock.
@@ -570,7 +588,7 @@ pub struct Layout {
     pub top_close: Rect,
     /// Right strip (360 logical px) when open.
     pub sidebar: Rect,
-    pub sidebar_tabs: [Rect; 5],
+    pub sidebar_tabs: [Rect; 6],
     pub sidebar_content: Rect,
     /// 历史 tab: 实时弹幕 row and date rows start below it.
     pub history_live: Rect,
@@ -789,9 +807,9 @@ impl Layout {
         };
         let tab_left = sidebar.left + 18.0 * s;
         let tab_top = 12.0 * s;
-        // Five equal tabs across the content width; the old close cell is gone.
-        let tab_w = ((side_w - 36.0 * s) / 5.0).max(48.0 * s);
-        let mut sidebar_tabs = [Rect::default(); 5];
+        // Six equal tabs across the content width; the old close cell is gone.
+        let tab_w = ((side_w - 36.0 * s) / 6.0).max(44.0 * s);
+        let mut sidebar_tabs = [Rect::default(); 6];
         for (index, rect) in sidebar_tabs.iter_mut().enumerate() {
             let left = tab_left + index as f32 * tab_w;
             *rect = Rect {
@@ -1271,6 +1289,25 @@ impl Layout {
         }
     }
 
+    /// Row `index` of the 相关推荐 list. The section header owns the same
+    /// 52px slot the episodes use, so the first thumbnail starts below it.
+    pub fn related_row(&self, index: usize, scroll: f32) -> Rect {
+        let s = self.scale;
+        let h = 92.0 * s;
+        let top = self.sidebar_content.top + 52.0 * s + index as f32 * h - scroll;
+        Rect {
+            left: self.sidebar_content.left,
+            top,
+            right: self.sidebar_content.right,
+            bottom: top + h - 6.0 * s,
+        }
+    }
+
+    /// Full height of the related header + rows, for the engine's scroll clamp.
+    pub fn related_content_height(&self, count: usize) -> f32 {
+        (52.0 + 92.0 * count as f32) * self.scale
+    }
+
     /// Row `index` of the 设置 list. When `expanded_row` is open, the inline
     /// menu's height shifts every later row down.
     pub fn settings_row(
@@ -1506,6 +1543,9 @@ pub struct UiModel {
     pub info: Option<InfoUi>,
     pub pages: Vec<PageUi>,
     pub current_page: usize,
+    pub related: Vec<RelatedVideoUi>,
+    pub related_loading: bool,
+    pub related_error: Option<String>,
     pub comments: Vec<CommentUi>,
     pub comments_total: i64,
     pub comments_loading: bool,
@@ -3011,6 +3051,7 @@ impl Overlay {
         match model.sidebar_tab {
             SidebarTab::Info => self.draw_info(model, layout),
             SidebarTab::Episodes => self.draw_episodes(model, layout),
+            SidebarTab::Related => self.draw_related(model, layout),
             SidebarTab::Comments => self.draw_comments(model, layout),
             SidebarTab::History => self.draw_history(model, layout),
             SidebarTab::Performance => self.draw_performance(model, layout),
@@ -4063,6 +4104,142 @@ impl Overlay {
             layout,
             model.sidebar_scroll,
         );
+    }
+
+    /// 相关推荐: a compact cover + title list. Clicking a row replaces the
+    /// current window's source, so browsing related videos keeps the player's
+    /// size, queue and position.
+    unsafe fn draw_related(&mut self, model: &UiModel, layout: &Layout) {
+        let s = layout.scale;
+        let content = layout.sidebar_content;
+        let meta = if model.related_loading {
+            "加载中".to_string()
+        } else if model.related_error.is_some() {
+            "加载失败".to_string()
+        } else {
+            format!("{} 个视频", model.related.len())
+        };
+        self.draw_sidebar_section_header("相关推荐", &meta, layout, model.sidebar_scroll);
+        if model.related_loading {
+            self.text(
+                "正在加载相关推荐…",
+                content.left + 2.0 * s,
+                content.top + 66.0 * s,
+                content.width(),
+                &self.comment_meta_format,
+                &self.sidebar_text_dim,
+            );
+            return;
+        }
+        if let Some(error) = &model.related_error {
+            self.text_wrapped(
+                &format!("相关推荐加载失败：{}", ellipsize(error, 80)),
+                content.left + 2.0 * s,
+                content.top + 60.0 * s,
+                content.width(),
+                56.0 * s,
+                &self.wrap_comment,
+                &self.accent,
+            );
+            return;
+        }
+        if model.related.is_empty() {
+            self.text(
+                "暂无相关推荐",
+                content.left + 2.0 * s,
+                content.top + 66.0 * s,
+                content.width(),
+                &self.comment_meta_format,
+                &self.sidebar_text_dim,
+            );
+            return;
+        }
+        let scroll = model.sidebar_scroll;
+        for (index, item) in model.related.iter().enumerate() {
+            let rect = layout.related_row(index, scroll);
+            if rect.bottom < content.top || rect.top > content.bottom {
+                continue;
+            }
+            let hot = model
+                .pointer
+                .map(|(x, y)| rect.contains(x, y))
+                .unwrap_or(false);
+            if hot {
+                let rounded = D2D1_ROUNDED_RECT {
+                    rect: to_d2d(rect),
+                    radiusX: 12.0 * s,
+                    radiusY: 12.0 * s,
+                };
+                self.d2d.FillRoundedRectangle(&rounded, &self.sidebar_hover);
+            }
+            let cover = Rect {
+                left: rect.left + 4.0 * s,
+                top: rect.top + 4.0 * s,
+                right: rect.left + 132.0 * s,
+                bottom: rect.top + 76.0 * s,
+            };
+            let drawn = item
+                .cover
+                .as_ref()
+                .map(|image| self.draw_image_rounded(image, cover, 8.0 * s))
+                .unwrap_or(false);
+            if !drawn {
+                self.cover_placeholder(cover);
+            }
+            if item.duration > 0 {
+                let label = format_time(item.duration.saturating_mul(1000));
+                let badge_w = (label.chars().count() as f32 * 6.0 + 10.0) * s;
+                let badge = Rect {
+                    left: cover.right - badge_w - 4.0 * s,
+                    top: cover.bottom - 20.0 * s,
+                    right: cover.right - 4.0 * s,
+                    bottom: cover.bottom - 4.0 * s,
+                };
+                let rounded = D2D1_ROUNDED_RECT {
+                    rect: to_d2d(badge),
+                    radiusX: 3.0 * s,
+                    radiusY: 3.0 * s,
+                };
+                self.d2d.FillRoundedRectangle(&rounded, &self.window_bg);
+                self.text_box(
+                    &label,
+                    badge,
+                    &self.comment_meta_format,
+                    &self.sidebar_wallpaper,
+                    1,
+                );
+            }
+            let body_left = cover.right + 10.0 * s;
+            let body_right = (rect.right - 4.0 * s).max(body_left + 40.0 * s);
+            let title = ellipsize(item.title.trim(), 30);
+            self.text_wrapped(
+                &title,
+                body_left,
+                cover.top,
+                body_right - body_left,
+                42.0 * s,
+                &self.comment_body_format,
+                &self.sidebar_text,
+            );
+            let meta = if item.owner.trim().is_empty() {
+                format!("{} 播放", compact_number(item.views))
+            } else {
+                format!("{} · {} 播放", item.owner.trim(), compact_number(item.views))
+            };
+            let meta_top = cover.bottom - 20.0 * s;
+            self.text_box(
+                &ellipsize(&meta, 26),
+                Rect {
+                    left: body_left,
+                    top: meta_top,
+                    right: body_right,
+                    bottom: meta_top + 18.0 * s,
+                },
+                &self.comment_meta_format,
+                &self.sidebar_text_faint,
+                0,
+            );
+        }
     }
 
     /// Section title/meta at the top of a scrolling tab. It is part of the
@@ -9579,10 +9756,16 @@ mod tests {
     fn sidebar_tab_indices_follow_the_rust_strip() {
         assert_eq!(SidebarTab::from_index(0), SidebarTab::Info);
         assert_eq!(SidebarTab::from_index(1), SidebarTab::Episodes);
-        assert_eq!(SidebarTab::from_index(2), SidebarTab::Comments);
-        assert_eq!(SidebarTab::from_index(3), SidebarTab::Performance);
-        assert_eq!(SidebarTab::from_index(4), SidebarTab::Settings);
+        assert_eq!(SidebarTab::from_index(2), SidebarTab::Related);
+        assert_eq!(SidebarTab::from_index(3), SidebarTab::Comments);
+        assert_eq!(SidebarTab::from_index(4), SidebarTab::Performance);
+        assert_eq!(SidebarTab::from_index(5), SidebarTab::Settings);
         assert_eq!(SidebarTab::Settings.label(), "设置");
+        assert_eq!(SidebarTab::Related.tab_index(), Some(2));
+        assert_eq!(
+            SidebarTab::History.tab_index(),
+            SidebarTab::Comments.tab_index()
+        );
     }
 
     fn part(duration: u64, progress_ms: u64) -> PageUi {
@@ -9828,9 +10011,9 @@ mod tests {
     }
 
     #[test]
-    fn layout_has_five_tabs_and_the_rust_toolbar_grid() {
+    fn layout_has_six_tabs_and_the_rust_toolbar_grid() {
         let layout = Layout::new(1000.0, 600.0, 1.0, true, false, true);
-        assert_eq!(layout.sidebar_tabs.len(), 5);
+        assert_eq!(layout.sidebar_tabs.len(), 6);
         // Windowed strip: full height and 360 logical px, Rust f214.
         assert_eq!(layout.sidebar.right - layout.sidebar.left, 360.0);
         assert_eq!(layout.sidebar.top, 0.0);

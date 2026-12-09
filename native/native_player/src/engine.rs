@@ -40,7 +40,8 @@ use crate::overlay::{
     cue_card_layout, dm_menu_rect, dm_menu_row, dm_report_rect, dm_report_row, settings_menu_height,
     AudioRowUi, ChoiceRowUi, CommentUi, CueLayout, CueUi, DanmakuMenuUi, FavFolderUi,
     FavPickerUi, ImageData, InfoUi,
-    Overlay, OwnerUi, PageUi, QualityRowUi, Rect, ReplyUi, SettingsMenu, SidebarTab, StoryboardCellUi,
+    Overlay, OwnerUi, PageUi, QualityRowUi, Rect, RelatedVideoUi, ReplyUi, SettingsMenu, SidebarTab,
+    StoryboardCellUi,
     ToastUi, UiModel, UndoToastUi, DM_MENU_BLOCK, DM_MENU_COPY, DM_MENU_LABELS, DM_MENU_LIKE,
     DM_MENU_REPORT, DM_REPORT_LABELS, HEAT_BUCKETS, PERFORMANCE_CONTENT_H, SETTINGS_ROWS,
     TB_COMMENTS, TB_DANMAKU, TB_INFO, TB_MUTE, TB_PERF, TB_PRECISION, TB_SERIES, TB_SETTINGS,
@@ -791,6 +792,10 @@ struct Engine {
     info: Option<InfoUi>,
     pages: Vec<PageUi>,
     current_page: usize,
+    related: Vec<RelatedVideoUi>,
+    related_loading: bool,
+    related_loaded: bool,
+    related_error: Option<String>,
     comments: Vec<CommentUi>,
     comments_total: i64,
     comments_hot: bool,
@@ -1074,6 +1079,8 @@ enum QaKind {
     InfoCopy,
     OwnerNext,
     SidebarEpisodes,
+    SidebarRelated,
+    RelatedClick,
     SidebarComments,
     SidebarPerformance,
     SidebarSettings,
@@ -1558,6 +1565,10 @@ impl Engine {
             }),
             pages: Vec::new(),
             current_page: 0,
+            related: Vec::new(),
+            related_loading: false,
+            related_loaded: false,
+            related_error: None,
             comments: Vec::new(),
             comments_total: 0,
             comments_hot: true,
@@ -2883,6 +2894,10 @@ impl Engine {
                     .max(self.info.as_ref().map(|info| info.pages.len()).unwrap_or(0));
                 let rows = pages as f32 * 52.0 * s;
                 (52.0 * s + rows - (viewport - 8.0 * s)).max(0.0)
+            }
+            SidebarTab::Related => {
+                let height = layout.related_content_height(self.related.len());
+                (height - (viewport - 8.0 * s)).max(0.0)
             }
             SidebarTab::Settings => {
                 let rows = SETTINGS_ROWS as f32 * 48.0 * s;
@@ -4437,6 +4452,45 @@ impl Engine {
         });
     }
 
+    fn request_related(&mut self) {
+        if self.related_loading {
+            return;
+        }
+        let has_bvid = self
+            .source
+            .bvid
+            .as_deref()
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false);
+        if !has_bvid || self.session.is_none() {
+            self.related.clear();
+            self.related_loading = false;
+            self.related_loaded = true;
+            self.related_error = None;
+            self.ui_dirty = true;
+            return;
+        }
+        if self.related_loaded && self.related_error.is_none() {
+            return;
+        }
+        if self.detail_tx.send(DetailRequest::Related).is_err() {
+            self.related.clear();
+            self.related_loading = false;
+            self.related_loaded = true;
+            self.related_error = Some("当前来源没有相关推荐".into());
+            self.ui_dirty = true;
+            return;
+        }
+        self.related_loading = true;
+        self.related_loaded = false;
+        self.related_error = None;
+        self.ui_dirty = true;
+        log::line(&format!(
+            "related request bvid={}",
+            self.source.bvid.as_deref().unwrap_or("-")
+        ));
+    }
+
     fn set_comments_sort(&mut self, hot: bool) {
         if self.comments_hot == hot {
             return;
@@ -4640,10 +4694,32 @@ impl Engine {
                 {
                     self.request_comments(true);
                 }
+                if self.sidebar_open && self.sidebar_tab == SidebarTab::Related {
+                    self.request_related();
+                }
             }
             DetailEvent::Info(Err(error)) => {
                 log::line(&format!("detail info failed reason={error}"));
                 self.show_toast(&format!("视频信息加载失败：{error}"), true);
+                if self.sidebar_open && self.sidebar_tab == SidebarTab::Related {
+                    self.request_related();
+                }
+            }
+            DetailEvent::Related(Ok(items)) => {
+                log::line(&format!("detail related loaded n={}", items.len()));
+                self.related = items;
+                self.related_loading = false;
+                self.related_loaded = true;
+                self.related_error = None;
+                self.ui_dirty = true;
+            }
+            DetailEvent::Related(Err(error)) => {
+                log::line(&format!("detail related failed reason={error}"));
+                self.related.clear();
+                self.related_loading = false;
+                self.related_loaded = true;
+                self.related_error = Some(error);
+                self.ui_dirty = true;
             }
             DetailEvent::Comments(Ok(data)) => {
                 if data.hot != self.comments_hot {
@@ -8089,6 +8165,15 @@ impl Engine {
     }
 
     fn sidebar_should_external(&self) -> bool {
+        // Screenshot/debug hook: keep the lane inside the player window so a
+        // single-window capture contains it.
+        if std::env::var("BILI_PLAYER_SIDEBAR_INTERNAL")
+            .ok()
+            .as_deref()
+            == Some("1")
+        {
+            return false;
+        }
         self.sidebar_open && !self.fullscreen && !self.mini && !self.external
     }
 
@@ -8299,6 +8384,7 @@ impl Engine {
 
     fn on_sidebar_tab(&mut self, tab: SidebarTab) {
         match tab {
+            SidebarTab::Related => self.request_related(),
             SidebarTab::Comments => {
                 // Switching back to an already loaded list should not refetch
                 // and remeasure it; the sort buttons and near-bottom autoload
@@ -8376,6 +8462,17 @@ impl Engine {
                         .contains(x, y)
                     {
                         self.switch_page(index);
+                        return true;
+                    }
+                }
+            }
+            SidebarTab::Related => {
+                for index in 0..self.related.len() {
+                    if layout
+                        .related_row(index, self.sidebar_scroll)
+                        .contains(x, y)
+                    {
+                        self.play_related(index);
                         return true;
                     }
                 }
@@ -8755,6 +8852,35 @@ impl Engine {
         } else {
             format!("《{title}》 {link}")
         }
+    }
+
+    /// Open a 相关推荐 row in this window. The quality/audio preferences are
+    /// inherited from the current source, and the click is an explicit open so
+    /// it reports history even when the current video came from auto-play.
+    fn play_related(&mut self, index: usize) {
+        let Some(item) = self.related.get(index).cloned() else {
+            return;
+        };
+        let bvid = item.bvid.trim().to_string();
+        if bvid.is_empty() {
+            return;
+        }
+        self.report_history = true;
+        let config = PlayerConfig {
+            bvid: Some(bvid.clone()),
+            cid: (item.cid > 0).then_some(item.cid),
+            title: item.title.clone(),
+            quality_qn: Some(self.source.qn),
+            quality_codecid: Some(self.state.quality_codecid.unwrap_or(0)),
+            audio_index: Some(self.source.audio_index),
+            report_history: true,
+            ..Default::default()
+        };
+        log::line(&format!(
+            "related open bvid={bvid} cid={} title={:?}",
+            item.cid, item.title
+        ));
+        self.begin_source_replace(config);
     }
 
     fn switch_page(&mut self, index: usize) {
@@ -9149,6 +9275,14 @@ impl Engine {
         self.comments_reload_pending = false;
         self.comments_enter = 1.0;
         self.comments_generation = self.comments_generation.wrapping_add(1);
+        self.related.clear();
+        self.related_loading = false;
+        self.related_loaded = false;
+        self.related_error = None;
+        if self.sidebar_tab == SidebarTab::Related {
+            self.sidebar_scroll = 0.0;
+            self.sidebar_scroll_target = 0.0;
+        }
         self.comment_input.clear();
         self.comment_input_focus = false;
         self.dm_input.clear();
@@ -9302,6 +9436,14 @@ impl Engine {
         self.comments_reload_pending = false;
         self.comments_enter = 1.0;
         self.comments_generation = self.comments_generation.wrapping_add(1);
+        self.related.clear();
+        self.related_loading = false;
+        self.related_loaded = false;
+        self.related_error = None;
+        if self.sidebar_tab == SidebarTab::Related {
+            self.sidebar_scroll = 0.0;
+            self.sidebar_scroll_target = 0.0;
+        }
         self.comment_input.clear();
         self.comment_input_focus = false;
         self.dm_input.clear();
@@ -11137,6 +11279,9 @@ impl Engine {
             info: self.info.clone(),
             pages: self.pages.clone(),
             current_page: self.current_page,
+            related: self.related.clone(),
+            related_loading: self.related_loading,
+            related_error: self.related_error.clone(),
             comments: self.comments.clone(),
             comments_total: self.comments_total,
             comments_loading: self.comments_loading,
@@ -11418,6 +11563,25 @@ impl Engine {
                 QaKind::SidebarEpisodes => {
                     log::line("qa sidebar episodes");
                     self.open_sidebar_tab(SidebarTab::Episodes);
+                }
+                QaKind::SidebarRelated => {
+                    log::line("qa sidebar related");
+                    self.open_sidebar_tab(SidebarTab::Related);
+                }
+                QaKind::RelatedClick => {
+                    if self.sidebar_open
+                        && self.sidebar_tab == SidebarTab::Related
+                        && !self.related.is_empty()
+                    {
+                        let layout = self.overlay.layout;
+                        let rect = layout.related_row(0, self.sidebar_scroll);
+                        let x = (rect.left + rect.right) * 0.5;
+                        let y = (rect.top + rect.bottom) * 0.5;
+                        log::line("qa related click first row");
+                        if self.handle_sidebar_click(x, y, &layout) {
+                            log::line("qa related click handled");
+                        }
+                    }
                 }
                 QaKind::SidebarComments => {
                     log::line("qa sidebar comments");
@@ -12003,6 +12167,8 @@ fn parse_qa(_duration_ms: u64) -> Vec<QaAction> {
             "info_copy" | "infocopy" | "id_copy" | "idcopy" => QaKind::InfoCopy,
             "owner_next" | "ownernext" | "next_owner" => QaKind::OwnerNext,
             "episodes" | "parts" => QaKind::SidebarEpisodes,
+            "related" | "similar" | "recommend" => QaKind::SidebarRelated,
+            "related_click" | "relatedopen" | "open_related" => QaKind::RelatedClick,
             "comments" | "comment" => QaKind::SidebarComments,
             "performance" | "perf" => QaKind::SidebarPerformance,
             "settings" | "set" => QaKind::SidebarSettings,
