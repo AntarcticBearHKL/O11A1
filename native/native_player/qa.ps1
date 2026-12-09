@@ -138,6 +138,14 @@ if (-not [NativePlayerWin32]::GetWindowRect($hwnd, [ref]$rect)) {
     Write-Host "qa: GetWindowRect failed"
     exit 1
 }
+# Wake the auto-hiding chrome so the screenshot includes the toolbar and the
+# normal seek bar. Moving the pointer is what the user does to reveal it.
+Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point(
+    [int](($rect.Left + $rect.Right) / 2),
+    [int]($rect.Bottom - 90)
+)
+Start-Sleep -Milliseconds 320
 $width = $rect.Right - $rect.Left
 $height = $rect.Bottom - $rect.Top
 $bitmap = New-Object System.Drawing.Bitmap($width, $height)

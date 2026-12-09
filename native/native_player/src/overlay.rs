@@ -1620,6 +1620,24 @@ impl Layout {
 
 pub const HEAT_BUCKETS: usize = 120;
 
+/// The normal seek bar follows the mobile `GridProgressView`: 36 rounded
+/// cells, 3dp gaps, 18dp tall, 2dp corner radius. The advanced precision ruler
+/// is a separate control and keeps its existing design.
+const PROGRESS_GRID_CELLS: usize = 36;
+const PROGRESS_GRID_GAP: f32 = 3.0;
+const PROGRESS_GRID_HEIGHT: f32 = 18.0;
+const PROGRESS_GRID_RADIUS: f32 = 2.0;
+
+/// Mobile `GridProgressView`: `ceil(36 * fraction)`, with a tiny epsilon so a
+/// fraction of exactly 1.0 fills all 36 cells instead of rounding down.
+fn progress_grid_filled(fraction: f32) -> usize {
+    let fraction = fraction.clamp(0.0, 1.0);
+    ((PROGRESS_GRID_CELLS as f32 * fraction) - 1e-6)
+        .ceil()
+        .clamp(0.0, PROGRESS_GRID_CELLS as f32) as usize
+}
+
+
 /// Height of the performance tab, in logical pixels. The draw and the engine
 /// scroll clamp share it. There is no fixed section header any more: the HUD
 /// switch and the network block scroll with the content.
@@ -1943,6 +1961,8 @@ pub struct Overlay {
     hud_bg: ID2D1SolidColorBrush,
     hud_text: ID2D1SolidColorBrush,
     track: ID2D1SolidColorBrush,
+    /// Unplayed cells of the 36-cell mobile seek grid.
+    grid_empty: ID2D1SolidColorBrush,
     /// Glass base of the wheel volume capsule. Warm paper in light mode, dark
     /// chrome in dark mode; deliberately more transparent than `chrome`, so the
     /// video stream stays visible behind the bar.
@@ -2191,6 +2211,7 @@ impl Overlay {
             let hud_bg = solid(&render_target, color(12, 14, 19, 0.88))?;
             let hud_text = solid(&render_target, color(216, 255, 223, 0.94))?;
             let track = solid(&render_target, color(255, 255, 255, 0.34))?;
+            let grid_empty = solid(&render_target, color(255, 255, 255, 0.14))?;
             let volume_glass = solid(&render_target, color(15, 16, 19, 0.48))?;
             let volume_track = solid(&render_target, color(255, 255, 255, 0.10))?;
             let chrome = solid(&render_target, color(18, 19, 24, 0.74))?;
@@ -2362,6 +2383,7 @@ impl Overlay {
                 hud_bg,
                 hud_text,
                 track,
+                grid_empty,
                 volume_glass,
                 volume_track,
                 chrome,
@@ -2590,6 +2612,11 @@ impl Overlay {
             let _ = self.panel_border.SetColor(&chrome[3]);
             let _ = self.chip.SetColor(&chrome[4]);
             let _ = self.track.SetColor(&chrome[5]);
+            let _ = self.grid_empty.SetColor(&if light {
+                color(0, 0, 0, 0.12)
+            } else {
+                color(255, 255, 255, 0.14)
+            });
             let _ = self.volume_glass.SetColor(&if light {
                 color(250, 248, 244, 0.46)
             } else {
@@ -7511,84 +7538,45 @@ impl Overlay {
     unsafe fn draw_toolbar_contents(&mut self, model: &UiModel, layout: &Layout) {
         let s = layout.scale;
 
-        // Seek band: 4px track, accent fill, 8px knob.
-        let line_top = layout.track.top + (layout.track.height() - 4.0 * s) * 0.5;
-        let track = Rect {
-            left: layout.track.left,
-            top: line_top,
-            right: layout.track.right,
-            bottom: line_top + 4.0 * s,
-        };
-        let rounded = D2D1_ROUNDED_RECT {
-            rect: to_d2d(track),
-            radiusX: 2.0 * s,
-            radiusY: 2.0 * s,
-        };
-        self.d2d.FillRoundedRectangle(&rounded, &self.track);
+        // Normal seek bar: the mobile 36-cell grid. Played cells use the app
+        // accent, unplayed cells the theme's translucent track tint. There is
+        // no knob: dragging fills cells and the time bubble above the bar is
+        // the pointer feedback. The advanced precision ruler is drawn by
+        // `draw_precision_track` and is deliberately untouched.
         let fraction = if model.duration_ms > 0 {
             (model.drag_preview.unwrap_or(model.position_ms) as f32 / model.duration_ms as f32)
                 .clamp(0.0, 1.0)
         } else {
             0.0
         };
-        let filled_right = layout.track.left + layout.track.width() * fraction;
-        // Cached/buffered span: the real cache progress (or the decoded ring
-        // when a direct URL has no disk cache) drawn under the played fill, so
-        // the toolbar shows how much is already available ahead of the knob.
-        // Local files are complete, and the disk cache reports its whole
-        // downloaded span instead of only the reader's look-ahead.
-        if model.duration_ms > 0 {
-            let buffered_end = available_end_ms(model);
-            let buffered_fraction =
-                (buffered_end as f32 / model.duration_ms as f32).clamp(fraction, 1.0);
-            if buffered_fraction > fraction + 0.0005 {
-                let buffered = Rect {
-                    left: layout.track.left,
-                    top: track.top,
-                    right: layout.track.left + layout.track.width() * buffered_fraction,
-                    bottom: track.bottom,
-                };
+        let gap = PROGRESS_GRID_GAP * s;
+        let cell_h = (PROGRESS_GRID_HEIGHT * s).min(layout.track.height());
+        let cell_w = (layout.track.width() - (PROGRESS_GRID_CELLS as f32 - 1.0) * gap)
+            / PROGRESS_GRID_CELLS as f32;
+        if cell_w > 0.0 {
+            let top = layout.track.top + (layout.track.height() - cell_h) * 0.5;
+            let filled = progress_grid_filled(fraction);
+            for index in 0..PROGRESS_GRID_CELLS {
+                let left = layout.track.left + index as f32 * (cell_w + gap);
                 let rounded = D2D1_ROUNDED_RECT {
-                    rect: to_d2d(buffered),
-                    radiusX: 2.0 * s,
-                    radiusY: 2.0 * s,
+                    rect: to_d2d(Rect {
+                        left,
+                        top,
+                        right: left + cell_w,
+                        bottom: top + cell_h,
+                    }),
+                    radiusX: PROGRESS_GRID_RADIUS * s,
+                    radiusY: PROGRESS_GRID_RADIUS * s,
                 };
-                self.d2d.FillRoundedRectangle(&rounded, &self.cache_fill);
+                self.d2d.FillRoundedRectangle(
+                    &rounded,
+                    if index < filled {
+                        &self.accent_blue
+                    } else {
+                        &self.grid_empty
+                    },
+                );
             }
-        }
-        let filled = Rect {
-            left: track.left,
-            top: track.top,
-            right: filled_right.max(track.left + 2.0 * s),
-            bottom: track.bottom,
-        };
-        let rounded = D2D1_ROUNDED_RECT {
-            rect: to_d2d(filled),
-            radiusX: 2.0 * s,
-            radiusY: 2.0 * s,
-        };
-        self.d2d.FillRoundedRectangle(&rounded, &self.accent_blue);
-        let pointer_on_track = model
-            .pointer
-            .map(|(x, y)| layout.progress_hit(x, y))
-            .unwrap_or(false);
-        if pointer_on_track || model.drag_preview.is_some() {
-            let knob = if model.drag_preview.is_some() {
-                10.0 * s
-            } else {
-                8.0 * s
-            };
-            self.d2d.FillEllipse(
-                &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
-                    point: Vector2::new(
-                        filled_right.clamp(layout.track.left, layout.track.right),
-                        layout.track.top + layout.track.height() * 0.5,
-                    ),
-                    radiusX: knob * 0.5,
-                    radiusY: knob * 0.5,
-                },
-                &self.text,
-            );
         }
 
         // Loop menu trigger wears the same chip as every other toolbar cell.
@@ -10690,6 +10678,17 @@ mod tests {
             SidebarTab::History.tab_index(),
             SidebarTab::Comments.tab_index()
         );
+    }
+
+    #[test]
+    fn progress_grid_matches_the_mobile_cell_rule() {
+        assert_eq!(progress_grid_filled(0.0), 0);
+        assert_eq!(progress_grid_filled(0.001), 1);
+        assert_eq!(progress_grid_filled(0.5), 18);
+        assert_eq!(progress_grid_filled(0.999), 36);
+        assert_eq!(progress_grid_filled(1.0), 36);
+        assert_eq!(progress_grid_filled(-1.0), 0);
+        assert_eq!(progress_grid_filled(2.0), 36);
     }
 
     fn part(duration: u64, progress_ms: u64) -> PageUi {
