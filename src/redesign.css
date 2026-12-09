@@ -770,10 +770,6 @@ em { font-style: normal; }
   padding: 6px;
   overflow: hidden;
 }
-.search-suggest-panel.single {
-  right: auto;
-  width: min(520px, 100%);
-}
 .search-default-split {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);

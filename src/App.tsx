@@ -966,7 +966,7 @@ export default function App({ initial }: { initial?: AppInitial }) {
               </div>
               {showSearchPanel ? (
                 <div
-                  className={`search-suggest-panel${searchTerm ? '' : ' default'}${!searchTerm && !hotSearchEnabled ? ' single' : ''}`}
+                  className={`search-suggest-panel${searchTerm ? '' : ' default'}`}
                   role="listbox"
                   aria-label={searchTerm ? '搜索建议' : hotSearchEnabled ? '搜索历史与热搜' : '搜索历史'}
                 >
