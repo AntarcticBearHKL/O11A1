@@ -18,6 +18,7 @@
 //! [`Player::position_ms`] from a UI thread never blocks on the video thread.
 
 mod audio;
+mod audiofx;
 mod clipboard;
 mod danmaku;
 mod decode;

@@ -102,6 +102,7 @@ while ((Get-Date) -lt $deadline) {
         if ($wantDanmaku) { $ready = $ready -and ($text -match "danmaku loaded n=") }
         if ($Qa -match "mini") { $ready = $ready -and ($text -match "mini=1") }
         if ($Qa -match "sidebar") { $ready = $ready -and ($text -match "sidebar=1") }
+        if ($Qa -match "audiofx|audio_fx") { $ready = $ready -and ($text -match "qa audio fx panel") }
         if ($Qa -match "fullscreen|fs") { $ready = $ready -and ($text -match "fullscreen=1") }
         if ($Qa -match "dmpopup|danmakupopup") { $ready = $ready -and ($text -match "danmaku popup=1") }
         if ($Qa -match "dm_menu|dmmenu") { $ready = $ready -and ($text -match "qa danmaku menu") }

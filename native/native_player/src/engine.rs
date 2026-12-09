@@ -21,6 +21,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 use crate::audio::{AudioCommand, AudioEngine};
+use crate::audiofx::{self, FxSettings, SharedFx};
 use crate::clipboard;
 use crate::danmaku::{
     convert_item, Band, DanmakuHit, DanmakuItem, DanmakuModel, DanmakuOverlay, DanmakuSettings,
@@ -380,6 +381,14 @@ fn wheel_volume_step(accum: &mut f32, direction: &mut f32, delta: i32) -> i32 {
     step
 }
 
+/// What the pointer is dragging inside the 音效 panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AudioFxDrag {
+    Band(usize),
+    Strength,
+    Preamp,
+}
+
 /// Everything needed to open the audio side of a source without borrowing the
 /// engine from the session worker.
 struct AudioOpen {
@@ -391,6 +400,7 @@ struct AudioOpen {
     volume: u8,
     muted: bool,
     cache_key: Option<String>,
+    fx: SharedFx,
 }
 
 /// A decoder/audio pair built off the window thread. The loading card keeps
@@ -424,6 +434,7 @@ fn spawn_audio_session(open: AudioOpen) -> AudioEngine {
         open.speed,
         if open.muted { 0 } else { open.volume },
         open.cache_key,
+        open.fx,
     );
     audio.send(AudioCommand::Pause);
     audio
@@ -603,6 +614,12 @@ struct Engine {
     speed: f32,
     interp: InterpMode,
     enhance: EnhanceMode,
+    /// In-app EQ / loudness levelling state (persisted in `audio_fx.json`).
+    audio_fx: FxSettings,
+    /// The audio reader takes a snapshot of this for every chunk.
+    audio_fx_shared: SharedFx,
+    audio_fx_open: bool,
+    audio_fx_drag: Option<AudioFxDrag>,
     /// Requested interpolation grid: 0 follows the display refresh, otherwise
     /// a fixed target in Hz (bounded by `INTERP_MAX_OUT_HZ`).
     interp_hz: u32,
@@ -1097,6 +1114,8 @@ enum QaKind {
     SidebarComments,
     SidebarPerformance,
     SidebarSettings,
+    /// QA only: 设置 › 音效 panel with a visible preset curve.
+    AudioFx,
     DanmakuPopup,
     DanmakuLive,
     DmMenu,
@@ -1314,6 +1333,7 @@ impl Engine {
         state.aspect = AspectMode::Fit.as_u8();
         let initial_stats = state.stats;
         let stored_settings = o11a1::settings::load();
+        let audio_fx = audiofx::load();
         let source_title = source.title.clone();
         let source_id = source.bvid.clone().unwrap_or_default();
         let light_sidebar = !o11a1::theme::resolve(stored_settings.theme);
@@ -1454,6 +1474,10 @@ impl Engine {
             speed,
             interp: InterpMode::Off,
             enhance: EnhanceMode::Off,
+            audio_fx: audio_fx.clone(),
+            audio_fx_shared: audiofx::shared(audio_fx),
+            audio_fx_open: false,
+            audio_fx_drag: None,
             interp_hz: 0,
             interp_out_hz,
             monitor_hz: display_hz,
@@ -1774,6 +1798,7 @@ impl Engine {
             } else {
                 crate::source::media_cache_key(&self.source, true)
             },
+            fx: self.audio_fx_shared.clone(),
         }
     }
 
@@ -2920,6 +2945,11 @@ impl Engine {
                 (height - (viewport - 8.0 * s)).max(0.0)
             }
             SidebarTab::Settings => {
+                if self.audio_fx_open {
+                    let height =
+                        crate::overlay::audio_fx_layout(&layout, 0.0).content_height;
+                    return (height - (viewport - 8.0 * s)).max(0.0);
+                }
                 let rows = SETTINGS_ROWS as f32 * 48.0 * s;
                 let count = self.settings_menu_len();
                 let menu_h = if count > 0 {
@@ -7578,6 +7608,10 @@ impl Engine {
             InputEvent::MouseMove { x, y } => {
                 self.note_activity();
                 self.pointer = Some((x as f32, y as f32));
+                if let Some(drag) = self.audio_fx_drag {
+                    self.drag_audio_fx(drag, x as f32, y as f32);
+                    return;
+                }
                 if let Some(preview) = &mut self.comment_preview {
                     if preview.dragging {
                         preview.offset.0 += x as f32 - preview.last.0;
@@ -7697,6 +7731,10 @@ impl Engine {
             }
             InputEvent::LeftDown { x, y } => self.handle_click(x, y),
             InputEvent::LeftUp => {
+                if self.audio_fx_drag.take().is_some() {
+                    self.save_audio_fx();
+                    return;
+                }
                 if let Some(preview) = &mut self.comment_preview {
                     if preview.dragging {
                         preview.dragging = false;
@@ -8461,6 +8499,8 @@ impl Engine {
         self.sidebar_scroll = 0.0;
         self.sidebar_scroll_target = 0.0;
         self.settings_menu = None;
+        self.audio_fx_open = false;
+        self.audio_fx_drag = None;
         self.chrome_shown = true;
         self.last_mouse_activity = Instant::now();
 
@@ -8530,6 +8570,13 @@ impl Engine {
         if self.sidebar_open && self.sidebar_tab == tab {
             self.note_activity();
             self.close_fav_picker();
+            if tab == SidebarTab::Settings && self.audio_fx_open {
+                self.audio_fx_open = false;
+                self.audio_fx_drag = None;
+                self.sidebar_scroll = 0.0;
+                self.ui_dirty = true;
+                return;
+            }
             if tab == SidebarTab::Episodes {
                 self.center_sidebar_episode();
             }
@@ -8689,6 +8736,9 @@ impl Engine {
                 }
             }
             SidebarTab::Settings => {
+                if self.audio_fx_open {
+                    return self.handle_audio_fx_click(x, y, layout);
+                }
                 let scroll = self.sidebar_scroll;
                 let menu_state = self.settings_menu_state();
                 if let Some((row, count)) = menu_state {
@@ -9740,6 +9790,16 @@ impl Engine {
                 ));
             }
             3 => {
+                self.settings_menu = None;
+                self.audio_fx_open = true;
+                self.sidebar_scroll = 0.0;
+                self.ui_dirty = true;
+                log::line(&format!(
+                    "settings open audio fx summary={}",
+                    self.audio_fx.summary()
+                ));
+            }
+            4 => {
                 self.settings_menu = if self.settings_menu == Some(SettingsMenu::Interp) {
                     None
                 } else {
@@ -9752,7 +9812,7 @@ impl Engine {
                     self.interp_rows().len()
                 ));
             }
-            4 => {
+            5 => {
                 self.settings_menu = if self.settings_menu == Some(SettingsMenu::Enhance) {
                     None
                 } else {
@@ -9765,14 +9825,147 @@ impl Engine {
                     self.enhance_rows().len()
                 ));
             }
-            5 => self.toggle_ontop(),
-            6 => self.toggle_audio_only(),
+            6 => self.toggle_ontop(),
+            7 => self.toggle_audio_only(),
             _ => {}
         }
     }
 
-    fn quality_rows(&self) -> Vec<QualityRowUi> {
-        let mut tracks = self.source.video_tracks.clone();
+    /// Push the current panel state into the shared slot the audio reader
+    /// snapshots before every 20 ms chunk. No child restart is needed.
+    fn apply_audio_fx(&mut self) {
+        self.audio_fx = audiofx::write(&self.audio_fx_shared, self.audio_fx.clone());
+        self.ui_dirty = true;
+    }
+
+    fn save_audio_fx(&mut self) {
+        audiofx::save(&self.audio_fx);
+        log::line(&format!(
+            "audio fx saved enabled={} unify={} strength={:.2} preamp={:.1} preset={} summary={}",
+            u8::from(self.audio_fx.enabled),
+            u8::from(self.audio_fx.unify),
+            self.audio_fx.strength,
+            self.audio_fx.preamp,
+            self.audio_fx.preset,
+            self.audio_fx.summary()
+        ));
+    }
+
+    fn handle_audio_fx_click(
+        &mut self,
+        x: f32,
+        y: f32,
+        layout: &crate::overlay::Layout,
+    ) -> bool {
+        let s = layout.scale;
+        let geom = crate::overlay::audio_fx_layout(layout, self.sidebar_scroll);
+        if geom.back.contains(x, y) {
+            self.audio_fx_open = false;
+            self.audio_fx_drag = None;
+            self.sidebar_scroll = 0.0;
+            self.ui_dirty = true;
+            return true;
+        }
+        if geom.master.contains(x, y) {
+            self.audio_fx.enabled = !self.audio_fx.enabled;
+            self.apply_audio_fx();
+            self.save_audio_fx();
+            return true;
+        }
+        if geom.unify.contains(x, y) {
+            self.audio_fx.unify = !self.audio_fx.unify;
+            self.apply_audio_fx();
+            self.save_audio_fx();
+            return true;
+        }
+        if geom.reset.contains(x, y) {
+            self.audio_fx.reset();
+            self.apply_audio_fx();
+            self.save_audio_fx();
+            return true;
+        }
+        for (index, chip) in geom.chips.iter().enumerate() {
+            if chip.contains(x, y) {
+                self.audio_fx.set_preset(index);
+                self.apply_audio_fx();
+                self.save_audio_fx();
+                return true;
+            }
+        }
+        if geom.strength.contains(x, y) {
+            self.audio_fx_drag = Some(AudioFxDrag::Strength);
+            self.drag_audio_fx(AudioFxDrag::Strength, x, y);
+            return true;
+        }
+        if geom.preamp.contains(x, y) {
+            self.audio_fx_drag = Some(AudioFxDrag::Preamp);
+            self.drag_audio_fx(AudioFxDrag::Preamp, x, y);
+            return true;
+        }
+        if geom.curve.contains(x, y) {
+            let plot = crate::overlay::audio_fx_plot(geom.curve, s);
+            if y >= plot.top - 10.0 * s && y <= plot.bottom + 10.0 * s {
+                let mut best: Option<(usize, f32)> = None;
+                for (index, frequency) in crate::audiofx::BANDS.iter().enumerate() {
+                    let node_x = crate::overlay::audio_fx_band_x(plot, *frequency);
+                    let distance = (node_x - x).abs();
+                    if distance <= 18.0 * s && best.map(|(_, value)| distance < value).unwrap_or(true) {
+                        best = Some((index, distance));
+                    }
+                }
+                if let Some((index, _)) = best {
+                    self.audio_fx_drag = Some(AudioFxDrag::Band(index));
+                    self.drag_audio_fx(AudioFxDrag::Band(index), x, y);
+                    return true;
+                }
+            }
+            return true;
+        }
+        geom.panel.contains(x, y)
+    }
+
+    fn drag_audio_fx(&mut self, drag: AudioFxDrag, x: f32, y: f32) {
+        let layout = self.overlay.layout;
+        let s = layout.scale;
+        let geom = crate::overlay::audio_fx_layout(&layout, self.sidebar_scroll);
+        let mut changed = false;
+        match drag {
+            AudioFxDrag::Band(index) => {
+                if index >= self.audio_fx.gains.len() {
+                    return;
+                }
+                let plot = crate::overlay::audio_fx_plot(geom.curve, s);
+                let gain = (crate::overlay::audio_fx_gain_at(plot, y) * 2.0).round() / 2.0;
+                if (self.audio_fx.gains[index] - gain).abs() > f32::EPSILON {
+                    self.audio_fx.gains[index] = gain;
+                    self.audio_fx.preset = -1;
+                    changed = true;
+                }
+            }
+            AudioFxDrag::Strength => {
+                let track = geom.strength_track;
+                let value = ((x - track.left) / track.width().max(1.0)).clamp(0.0, 1.0);
+                if (self.audio_fx.strength - value).abs() > 0.005 {
+                    self.audio_fx.strength = value;
+                    changed = true;
+                }
+            }
+            AudioFxDrag::Preamp => {
+                let track = geom.preamp_track;
+                let value = ((x - track.left) / track.width().max(1.0)).clamp(0.0, 1.0);
+                let db = value * 12.0 - 6.0;
+                if (self.audio_fx.preamp - db).abs() > 0.05 {
+                    self.audio_fx.preamp = db;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.apply_audio_fx();
+        }
+    }
+
+    fn quality_rows(&self) -> Vec<QualityRowUi> {        let mut tracks = self.source.video_tracks.clone();
         tracks.sort_by(|a, b| b.qn.cmp(&a.qn).then(a.codecid.cmp(&b.codecid)));
         let mut rows: Vec<QualityRowUi> = Vec::new();
         for track in &tracks {
@@ -9851,8 +10044,8 @@ impl Engine {
             Some(SettingsMenu::Quality) => Some((0, self.quality_rows().len())),
             Some(SettingsMenu::DefaultQuality) => Some((1, DEFAULT_QUALITY_HEIGHTS.len())),
             Some(SettingsMenu::Audio) => Some((2, self.audio_rows().len())),
-            Some(SettingsMenu::Interp) => Some((3, self.interp_rows().len())),
-            Some(SettingsMenu::Enhance) => Some((4, self.enhance_rows().len())),
+            Some(SettingsMenu::Interp) => Some((4, self.interp_rows().len())),
+            Some(SettingsMenu::Enhance) => Some((5, self.enhance_rows().len())),
             None => None,
         }
     }
@@ -10643,6 +10836,11 @@ impl Engine {
         if key == 0x1B {
             if self.dm_menu.is_some() {
                 self.close_dm_menu();
+            } else if self.audio_fx_open {
+                self.audio_fx_open = false;
+                self.audio_fx_drag = None;
+                self.sidebar_scroll = 0.0;
+                self.ui_dirty = true;
             } else if self.settings_menu.is_some() {
                 self.settings_menu = None;
                 self.ui_dirty = true;
@@ -11375,6 +11573,12 @@ impl Engine {
             interp: self.interp,
             interp_hz: self.interp_hz,
             enhance: self.enhance,
+            audio_fx: self.audio_fx.clone(),
+            audio_fx_open: self.audio_fx_open,
+            audio_fx_drag: match self.audio_fx_drag {
+                Some(AudioFxDrag::Band(index)) => Some(index),
+                _ => None,
+            },
             speed: self.speed,
             speed_preview: self.speed_preview,
             speed_base: self.speed_base,
@@ -11763,6 +11967,17 @@ impl Engine {
                 QaKind::SidebarSettings => {
                     log::line("qa sidebar settings");
                     self.open_sidebar_tab(SidebarTab::Settings);
+                }
+                QaKind::AudioFx => {
+                    self.audio_fx.enabled = true;
+                    self.audio_fx.set_preset(4);
+                    self.apply_audio_fx();
+                    self.set_sidebar(true, SidebarTab::Settings);
+                    self.audio_fx_open = true;
+                    self.audio_fx_drag = None;
+                    self.sidebar_scroll = 0.0;
+                    self.ui_dirty = true;
+                    log::line("qa audio fx panel");
                 }
                 QaKind::Precision => {
                     log::line("qa precision toggle");
@@ -12472,6 +12687,7 @@ fn parse_qa(_duration_ms: u64) -> Vec<QaAction> {
             "comments" | "comment" => QaKind::SidebarComments,
             "performance" | "perf" => QaKind::SidebarPerformance,
             "settings" | "set" => QaKind::SidebarSettings,
+            "audiofx" | "audio_fx" | "eq" => QaKind::AudioFx,
             "dmpopup" | "danmakupopup" => QaKind::DanmakuPopup,
             "dmlive" | "danmakulive" => QaKind::DanmakuLive,
             "dm_menu" | "dmmenu" | "danmakumenu" => QaKind::DmMenu,

@@ -59,6 +59,8 @@ use crate::gdi_text;
 use crate::gpu::{present_ui, AspectMode, Gpu};
 use crate::interp::InterpMode;
 
+use crate::audiofx::FxSettings;
+
 // ------------------------------------------------------------------ layout
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -134,7 +136,7 @@ impl SidebarTab {
 }
 
 /// The 设置 tab's rows, in draw/hit-test order.
-pub const SETTINGS_ROWS: usize = 7;
+pub const SETTINGS_ROWS: usize = 8;
 
 /// Opening-quality choices. `0` means the highest stream the source has.
 pub const DEFAULT_QUALITY_HEIGHTS: [u32; 7] = [0, 2160, 1440, 1080, 720, 480, 360];
@@ -1405,6 +1407,176 @@ impl Layout {
         }
     }
 
+}
+
+/// Geometry of the 音效 panel, in sidebar-content coordinates. The panel is a
+/// mode of the 设置 tab (not a new tab), so it uses the same 48 px list origin
+/// and the same scroll offset as the settings rows.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AudioFxLayout {
+    pub panel: Rect,
+    pub back: Rect,
+    pub master: Rect,
+    pub master_switch: Rect,
+    pub curve: Rect,
+    pub chips: [Rect; 7],
+    pub unify: Rect,
+    pub unify_switch: Rect,
+    pub strength: Rect,
+    pub strength_track: Rect,
+    pub preamp: Rect,
+    pub preamp_track: Rect,
+    pub reset: Rect,
+    pub content_height: f32,
+}
+
+pub fn audio_fx_layout(layout: &Layout, scroll: f32) -> AudioFxLayout {
+    let s = layout.scale;
+    let content = layout.sidebar_content;
+    let left = content.left + 2.0 * s;
+    let right = content.right - 2.0 * s;
+    let width = (right - left).max(1.0);
+    let origin = content.top - scroll + 4.0 * s;
+    let mut top = origin;
+    let back = Rect {
+        left: right - 34.0 * s,
+        top,
+        right,
+        bottom: top + 34.0 * s,
+    };
+    top += 40.0 * s;
+    let master = Rect {
+        left,
+        top,
+        right,
+        bottom: top + 42.0 * s,
+    };
+    let master_switch = Rect {
+        left: right - 48.0 * s,
+        top: top + 8.0 * s,
+        right: right - 4.0 * s,
+        bottom: top + 34.0 * s,
+    };
+    top += 48.0 * s;
+    let curve = Rect {
+        left,
+        top,
+        right,
+        bottom: top + 190.0 * s,
+    };
+    top += 196.0 * s;
+    let gap = 6.0 * s;
+    let chip_h = 30.0 * s;
+    let chip_w = ((width - gap * 3.0) / 4.0).max(40.0 * s);
+    let mut chips = [Rect::default(); 7];
+    for (index, chip) in chips.iter_mut().enumerate() {
+        let column = (index % 4) as f32;
+        let row = (index / 4) as f32;
+        let x = left + column * (chip_w + gap);
+        let y = top + row * (chip_h + gap);
+        *chip = Rect {
+            left: x,
+            top: y,
+            right: x + chip_w,
+            bottom: y + chip_h,
+        };
+    }
+    top += chip_h * 2.0 + gap + 8.0 * s;
+    let unify = Rect {
+        left,
+        top,
+        right,
+        bottom: top + 56.0 * s,
+    };
+    let unify_switch = Rect {
+        left: right - 48.0 * s,
+        top: top + 8.0 * s,
+        right: right - 4.0 * s,
+        bottom: top + 34.0 * s,
+    };
+    top += 58.0 * s;
+    let strength = Rect {
+        left,
+        top,
+        right,
+        bottom: top + 40.0 * s,
+    };
+    let strength_track = Rect {
+        left: left + 2.0 * s,
+        top: top + 27.0 * s,
+        right: right - 2.0 * s,
+        bottom: top + 30.0 * s,
+    };
+    top += 44.0 * s;
+    let preamp = Rect {
+        left,
+        top,
+        right,
+        bottom: top + 40.0 * s,
+    };
+    let preamp_track = Rect {
+        left: left + 2.0 * s,
+        top: top + 27.0 * s,
+        right: right - 2.0 * s,
+        bottom: top + 30.0 * s,
+    };
+    top += 48.0 * s;
+    let reset = Rect {
+        left,
+        top,
+        right,
+        bottom: top + 36.0 * s,
+    };
+    top += 42.0 * s;
+    AudioFxLayout {
+        panel: Rect {
+            left,
+            top: origin,
+            right,
+            bottom: top,
+        },
+        back,
+        master,
+        master_switch,
+        curve,
+        chips,
+        unify,
+        unify_switch,
+        strength,
+        strength_track,
+        preamp,
+        preamp_track,
+        reset,
+        content_height: top - origin,
+    }
+}
+
+/// Inner plot of the EQ card (the region with the grid and draggable nodes).
+pub fn audio_fx_plot(curve: Rect, scale: f32) -> Rect {
+    Rect {
+        left: curve.left + 14.0 * scale,
+        top: curve.top + 26.0 * scale,
+        right: curve.right - 14.0 * scale,
+        bottom: curve.bottom - 22.0 * scale,
+    }
+}
+
+pub fn audio_fx_band_x(plot: Rect, frequency: f32) -> f32 {
+    let ratio = (frequency.max(20.0) / 20.0).log10() / 1000f32.log10();
+    plot.left + ratio.clamp(0.0, 1.0) * plot.width()
+}
+
+pub fn audio_fx_band_y(plot: Rect, gain: f32) -> f32 {
+    let center = (plot.top + plot.bottom) * 0.5;
+    center - gain.clamp(-12.0, 12.0) / 12.0 * plot.height() * 0.5
+}
+
+pub fn audio_fx_gain_at(plot: Rect, y: f32) -> f32 {
+    let center = (plot.top + plot.bottom) * 0.5;
+    ((center - y) / (plot.height() * 0.5).max(1.0) * 12.0).clamp(-12.0, 12.0)
+}
+
+impl Layout {
     /// Row `index` in the 历史 tab's date list (below the 实时弹幕 row).
     pub fn history_row(&self, index: usize, scroll: f32) -> Rect {
         let h = 34.0 * self.scale;
@@ -1513,6 +1685,12 @@ pub struct UiModel {
     /// Requested interpolation target: 0 = display refresh, 60 / 90 / 120.
     pub interp_hz: u32,
     pub enhance: EnhanceMode,
+    /// In-app EQ / loudness levelling state shown by the 音效 panel.
+    pub audio_fx: FxSettings,
+    /// The 设置 tab is showing the 音效 panel instead of its rows.
+    pub audio_fx_open: bool,
+    /// Band index currently dragged in the panel (for the larger node).
+    pub audio_fx_drag: Option<usize>,
     pub speed: f32,
     /// Speed shown in the speed panel while dragging/wheeling; equals `speed`
     /// the rest of the time.
@@ -5929,6 +6107,10 @@ impl Overlay {
     }
 
     unsafe fn draw_settings(&self, model: &UiModel, layout: &Layout) {
+        if model.audio_fx_open {
+            self.draw_audio_fx(model, layout);
+            return;
+        }
         let s = layout.scale;
         let content = layout.sidebar_content;
         let quality_value = if model.codec.is_empty() {
@@ -5959,6 +6141,7 @@ impl Overlay {
                     true,
                 ),
                 ("音轨", model.audio_label.clone(), true),
+                ("音效", model.audio_fx.summary(), true),
                 ("插帧", interp_level_label(model), true),
                 ("画质增强", model.enhance.label().to_string(), true),
                 (
@@ -5982,8 +6165,8 @@ impl Overlay {
                     Some((1usize, DEFAULT_QUALITY_HEIGHTS.len()))
                 }
                 Some(SettingsMenu::Audio) => Some((2usize, model.audio_rows.len())),
-                Some(SettingsMenu::Interp) => Some((3usize, model.interp_rows.len())),
-                Some(SettingsMenu::Enhance) => Some((4usize, model.enhance_rows.len())),
+                Some(SettingsMenu::Interp) => Some((4usize, model.interp_rows.len())),
+                Some(SettingsMenu::Enhance) => Some((5usize, model.enhance_rows.len())),
                 None => None,
             }
         };
@@ -6049,6 +6232,309 @@ impl Overlay {
         if let Some((row, count)) = menu_state {
             self.draw_settings_menu_inline(model, layout, scroll, row, count);
         }
+    }
+
+    /// The 音效 panel: 10-band EQ curve, presets, loudness levelling and
+    /// output gain, matching the mobile AudioFxPanel in function.
+    unsafe fn draw_audio_fx(&self, model: &UiModel, layout: &Layout) {
+        let s = layout.scale;
+        let content = layout.sidebar_content;
+        let geom = audio_fx_layout(layout, model.sidebar_scroll);
+        if geom.panel.bottom < content.top || geom.panel.top > content.bottom {
+            return;
+        }
+        let fx = &model.audio_fx;
+        let enabled = fx.enabled;
+        let text = if enabled {
+            &self.sidebar_text
+        } else {
+            &self.sidebar_text_dim
+        };
+
+        // Header: title on the left, a × back button on the right.
+        self.text_box(
+            "音效",
+            Rect {
+                left: geom.back.left - 180.0 * s,
+                top: geom.back.top,
+                right: geom.back.left - 6.0 * s,
+                bottom: geom.back.top + 24.0 * s,
+            },
+            &self.info_label_format,
+            &self.sidebar_text,
+            0,
+        );
+        self.text_box(
+            "10 段均衡器 · 音量统一",
+            Rect {
+                left: geom.back.left - 180.0 * s,
+                top: geom.back.top + 22.0 * s,
+                right: geom.back.left - 6.0 * s,
+                bottom: geom.back.bottom,
+            },
+            &self.comment_meta_format,
+            &self.sidebar_text_faint,
+            0,
+        );
+        let back = D2D1_ROUNDED_RECT {
+            rect: to_d2d(geom.back),
+            radiusX: 10.0 * s,
+            radiusY: 10.0 * s,
+        };
+        self.d2d.FillRoundedRectangle(&back, &self.sidebar_chip);
+        self.text_centered("×", geom.back, &self.body_format, &self.sidebar_text_dim);
+
+        // Enable master switch.
+        self.text_box(
+            "启用音效",
+            geom.master,
+            &self.comment_body_format,
+            &self.sidebar_text,
+            0,
+        );
+        self.sidebar_switch(geom.master_switch, fx.enabled, false, s);
+
+        // EQ card + response curve.
+        let card = D2D1_ROUNDED_RECT {
+            rect: to_d2d(geom.curve),
+            radiusX: 14.0 * s,
+            radiusY: 14.0 * s,
+        };
+        self.d2d.FillRoundedRectangle(&card, &self.sidebar_panel_bg);
+        self.d2d
+            .DrawRoundedRectangle(&card, &self.sidebar_panel_line, 1.0 * s, None);
+        self.text_box(
+            "频率响应",
+            Rect {
+                left: geom.curve.left + 12.0 * s,
+                top: geom.curve.top + 5.0 * s,
+                right: geom.curve.right - 12.0 * s,
+                bottom: geom.curve.top + 23.0 * s,
+            },
+            &self.comment_meta_format,
+            &self.sidebar_text_dim,
+            0,
+        );
+        self.text_box(
+            "拖动节点",
+            Rect {
+                left: geom.curve.left + 12.0 * s,
+                top: geom.curve.top + 5.0 * s,
+                right: geom.curve.right - 12.0 * s,
+                bottom: geom.curve.top + 23.0 * s,
+            },
+            &self.comment_meta_format,
+            &self.sidebar_text_faint,
+            2,
+        );
+        let plot = audio_fx_plot(geom.curve, s);
+        for gain in [-12.0f32, -6.0, 0.0, 6.0, 12.0] {
+            let y = audio_fx_band_y(plot, gain);
+            let brush = if gain == 0.0 {
+                &self.sidebar_text_faint
+            } else {
+                &self.sidebar_panel_line
+            };
+            self.line(plot.left, y, plot.right, y, 1.0 * s, brush);
+        }
+        for frequency in crate::audiofx::BANDS {
+            let x = audio_fx_band_x(plot, frequency);
+            self.line(x, plot.top, x, plot.bottom, 1.0 * s, &self.sidebar_panel_line);
+        }
+        let frequencies: Vec<f32> = (0..=96)
+            .map(|index| 20.0 * 1000f32.powf(index as f32 / 96.0))
+            .collect();
+        let gains = fx.response(&frequencies);
+        let curve_brush = if enabled {
+            &self.accent_blue
+        } else {
+            &self.sidebar_text_faint
+        };
+        let mut previous = None;
+        for (frequency, gain) in frequencies.iter().zip(gains.iter()) {
+            let point = Vector2::new(
+                audio_fx_band_x(plot, *frequency),
+                audio_fx_band_y(plot, *gain),
+            );
+            if let Some(last) = previous {
+                self.d2d
+                    .DrawLine(last, point, curve_brush, 2.0 * s, None);
+            }
+            previous = Some(point);
+        }
+        for (index, gain) in fx.gains.iter().enumerate() {
+            let center = Vector2::new(
+                audio_fx_band_x(plot, crate::audiofx::BANDS[index]),
+                audio_fx_band_y(plot, *gain),
+            );
+            let radius = if model.audio_fx_drag == Some(index) {
+                6.5 * s
+            } else {
+                4.5 * s
+            };
+            let node = windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                point: center,
+                radiusX: radius,
+                radiusY: radius,
+            };
+            self.d2d.FillEllipse(&node, curve_brush);
+            let dot = windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                point: center,
+                radiusX: 1.8 * s,
+                radiusY: 1.8 * s,
+            };
+            self.d2d.FillEllipse(&dot, &self.sidebar_wallpaper);
+        }
+
+        // Preset chips (4 + 3).
+        for (index, chip) in geom.chips.iter().enumerate() {
+            let selected = fx.preset == index as i32;
+            let rounded = D2D1_ROUNDED_RECT {
+                rect: to_d2d(*chip),
+                radiusX: chip.height() * 0.5,
+                radiusY: chip.height() * 0.5,
+            };
+            if selected {
+                self.d2d.FillRoundedRectangle(&rounded, &self.accent_blue);
+            } else {
+                self.d2d.FillRoundedRectangle(&rounded, &self.sidebar_chip);
+                self.d2d.DrawRoundedRectangle(
+                    &rounded,
+                    &self.sidebar_panel_line,
+                    1.0 * s,
+                    None,
+                );
+            }
+            self.text_centered(
+                crate::audiofx::PRESET_NAMES[index],
+                *chip,
+                &self.comment_meta_format,
+                if selected {
+                    &self.accent_fg
+                } else if enabled {
+                    &self.sidebar_text
+                } else {
+                    &self.sidebar_text_faint
+                },
+            );
+        }
+
+        // Loudness levelling.
+        self.text_box(
+            "音量统一",
+            Rect {
+                bottom: geom.unify.top + 24.0 * s,
+                ..geom.unify
+            },
+            &self.comment_body_format,
+            &self.sidebar_text,
+            0,
+        );
+        self.text_box(
+            "压缩动态，让不同视频的响度更接近",
+            Rect {
+                top: geom.unify.top + 24.0 * s,
+                ..geom.unify
+            },
+            &self.comment_meta_format,
+            &self.sidebar_text_faint,
+            0,
+        );
+        self.sidebar_switch(geom.unify_switch, fx.unify, false, s);
+
+        self.draw_audio_fx_slider(
+            geom.strength,
+            geom.strength_track,
+            fx.strength,
+            "强度",
+            &format!("{}%", (fx.strength * 100.0).round() as i32),
+            enabled && fx.unify,
+            s,
+        );
+        self.draw_audio_fx_slider(
+            geom.preamp,
+            geom.preamp_track,
+            (fx.preamp + 6.0) / 12.0,
+            "输出增益",
+            &format!("{}{:.1} dB", if fx.preamp > 0.0 { "+" } else { "" }, fx.preamp),
+            enabled,
+            s,
+        );
+
+        self.text_centered(
+            "恢复默认",
+            geom.reset,
+            &self.comment_body_format,
+            if enabled {
+                &text
+            } else {
+                &self.sidebar_text_faint
+            },
+        );
+    }
+
+    unsafe fn draw_audio_fx_slider(
+        &self,
+        rect: Rect,
+        track: Rect,
+        value: f32,
+        label: &str,
+        value_text: &str,
+        active: bool,
+        s: f32,
+    ) {
+        let title_brush = if active {
+            &self.sidebar_text
+        } else {
+            &self.sidebar_text_faint
+        };
+        self.text_box(
+            label,
+            Rect {
+                bottom: rect.top + 24.0 * s,
+                ..rect
+            },
+            &self.comment_body_format,
+            title_brush,
+            0,
+        );
+        self.text_box(
+            value_text,
+            Rect {
+                bottom: rect.top + 24.0 * s,
+                ..rect
+            },
+            &self.comment_meta_format,
+            title_brush,
+            2,
+        );
+        self.fill(track, &self.sidebar_panel_line);
+        let clamped = value.clamp(0.0, 1.0);
+        let knob_x = track.left + track.width() * clamped;
+        self.fill(
+            Rect {
+                right: knob_x,
+                ..track
+            },
+            if active {
+                &self.accent_blue
+            } else {
+                &self.sidebar_text_faint
+            },
+        );
+        let knob = windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+            point: Vector2::new(knob_x, (track.top + track.bottom) * 0.5),
+            radiusX: 5.0 * s,
+            radiusY: 5.0 * s,
+        };
+        self.d2d.FillEllipse(
+            &knob,
+            if active {
+                &self.accent_blue
+            } else {
+                &self.sidebar_text_faint
+            },
+        );
     }
 
     /// Inline 设置 menu: it occupies the list flow directly below its parent

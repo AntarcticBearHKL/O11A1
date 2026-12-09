@@ -25,6 +25,7 @@ use windows::Win32::Media::Audio::{
 };
 use windows::Win32::Media::{MMTIME, TIME_SAMPLES};
 
+use crate::audiofx::{self, AudioFx, SharedFx};
 use crate::log;
 use crate::proc;
 
@@ -77,6 +78,7 @@ impl AudioEngine {
         speed: f64,
         volume: u8,
         cache_key: Option<String>,
+        fx: SharedFx,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
         let clock = Arc::new(AudioClock::default());
@@ -102,6 +104,7 @@ impl AudioEngine {
                     start_ms,
                     speed,
                     volume,
+                    fx,
                 )
             })
             .ok();
@@ -143,6 +146,7 @@ impl Session {
         remote: bool,
         target_ms: u64,
         speed: f64,
+        fx: SharedFx,
     ) -> Result<Self> {
         let mut command = proc::command("ffmpeg.exe");
         command
@@ -193,9 +197,10 @@ impl Session {
         let stop = Arc::new(AtomicBool::new(false));
         let reader = {
             let stop = stop.clone();
+            let fx = fx.clone();
             std::thread::Builder::new()
                 .name("player-audio-reader".into())
-                .spawn(move || read_audio(stdout, tx, stop))
+                .spawn(move || read_audio(stdout, tx, stop, fx))
                 .context("spawn audio reader")?
         };
         let stderr = stderr.map(|stderr| {
@@ -253,7 +258,8 @@ impl Drop for Session {
     }
 }
 
-fn read_audio(mut stdout: ChildStdout, tx: SyncSender<Vec<u8>>, stop: Arc<AtomicBool>) {
+fn read_audio(mut stdout: ChildStdout, tx: SyncSender<Vec<u8>>, stop: Arc<AtomicBool>, fx: SharedFx) {
+    let mut processor = AudioFx::new(audiofx::read(&fx));
     let mut buffer = vec![0u8; CHUNK_BYTES];
     loop {
         if stop.load(Ordering::SeqCst) {
@@ -261,6 +267,18 @@ fn read_audio(mut stdout: ChildStdout, tx: SyncSender<Vec<u8>>, stop: Arc<Atomic
         }
         if stdout.read_exact(&mut buffer).is_err() {
             return;
+        }
+        let settings = audiofx::read(&fx);
+        if settings != *processor.settings() {
+            processor.update(settings);
+        }
+        let mut samples: Vec<i16> = buffer
+            .chunks_exact(2)
+            .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        processor.process(&mut samples);
+        for (pair, sample) in buffer.chunks_exact_mut(2).zip(samples) {
+            pair.copy_from_slice(&sample.to_le_bytes());
         }
         let mut chunk = buffer.clone();
         loop {
@@ -289,6 +307,7 @@ fn audio_thread(
     start_ms: u64,
     mut speed: f64,
     mut volume: u8,
+    fx: SharedFx,
 ) {
     let format = windows::Win32::Media::Audio::WAVEFORMATEX {
         wFormatTag: WAVE_FORMAT_PCM as u16,
@@ -355,7 +374,7 @@ fn audio_thread(
         }
     }
 
-    let mut session = match Session::spawn(&url, &headers, remote, start_ms, speed) {
+    let mut session = match Session::spawn(&url, &headers, remote, start_ms, speed, fx.clone()) {
         Ok(session) => Some(session),
         Err(error) => {
             log::line(&format!("audio session failed: {error:#}"));
@@ -419,6 +438,7 @@ fn audio_thread(
                     paused,
                     handle,
                     &mut wave_headers,
+                    &fx,
                 );
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -534,6 +554,7 @@ fn restart_session(
     paused: bool,
     handle: HWAVEOUT,
     headers_out: &mut [WAVEHDR],
+    fx: &SharedFx,
 ) {
     drop(session.take());
     unsafe {
@@ -551,7 +572,7 @@ fn restart_session(
             let _ = waveOutPause(handle);
         }
     }
-    match Session::spawn(url, headers, remote, *base_ms, speed) {
+    match Session::spawn(url, headers, remote, *base_ms, speed, fx.clone()) {
         Ok(new_session) => *session = Some(new_session),
         Err(error) => {
             log::line(&format!(
