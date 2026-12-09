@@ -770,6 +770,10 @@ struct Engine {
 
     // Custom chrome / right strip.
     chrome_shown: bool,
+    /// True when the toolbar was opened by a click on the picture. A pinned
+    /// toolbar stays until the next picture click; a merely shown one still
+    /// auto-hides after the idle interval.
+    chrome_pinned: bool,
     last_mouse_activity: Instant,
     pointer: Option<(f32, f32)>,
     sidebar_open: bool,
@@ -1561,6 +1565,7 @@ impl Engine {
             mini_hint_until: None,
             quit: false,
             chrome_shown: true,
+            chrome_pinned: false,
             last_mouse_activity: Instant::now(),
             pointer: None,
             sidebar_open: false,
@@ -5797,6 +5802,7 @@ impl Engine {
                 .store(self.position_ms, Ordering::SeqCst);
 
             if self.chrome_shown
+                && !self.chrome_pinned
                 && !self.dragging
                 && self.popup_drag.is_none()
                 && !self.sidebar_open
@@ -5805,6 +5811,7 @@ impl Engine {
                 && self.last_mouse_activity.elapsed() >= Duration::from_secs(2)
             {
                 self.chrome_shown = false;
+                self.chrome_pinned = false;
                 log::line(&format!(
                     "chrome hidden idle_ms={}",
                     self.last_mouse_activity.elapsed().as_millis()
@@ -7601,12 +7608,17 @@ impl Engine {
                     self.ui_dirty = true;
                 }
                 if !self.danmaku_popup && self.dm_menu.is_none() {
-                    self.chrome_shown = false;
+                    if !self.chrome_pinned {
+                        self.chrome_shown = false;
+                        self.chrome_pinned = false;
+                    }
                     self.ui_dirty = true;
                 }
             }
             InputEvent::MouseMove { x, y } => {
-                self.note_activity();
+                if self.chrome_shown {
+                    self.last_mouse_activity = Instant::now();
+                }
                 self.pointer = Some((x as f32, y as f32));
                 if let Some(drag) = self.audio_fx_drag {
                     self.drag_audio_fx(drag, x as f32, y as f32);
@@ -7942,7 +7954,9 @@ impl Engine {
             }
             return;
         }
-        self.note_activity();
+        if self.chrome_shown {
+            self.last_mouse_activity = Instant::now();
+        }
         self.sidebar_drag_arm = None;
         let layout = self.overlay.layout;
         let px = x as f32;
@@ -8166,6 +8180,24 @@ impl Engine {
                 hit.dmid, hit.mid_hash, hit.text
             ));
             self.dm_long = Some((press, hit));
+            return;
+        }
+        // A clean picture click owns the toolbar now: hidden -> show and pin
+        // it, shown -> hide it. Mouse movement no longer reveals the chrome.
+        // When it is hidden, the invisible toolbar area counts as picture too,
+        // so clicking the bottom strip also brings the controls back.
+        let picture_click = self.is_picture_click(&layout, px, py)
+            || (!self.chrome_shown
+                && layout.stage.contains(px, py)
+                && (self.fullscreen || !layout.top_bar.contains(px, py))
+                && !(self.sidebar_open && layout.sidebar.contains(px, py)));
+        if picture_click {
+            let show = !self.chrome_shown;
+            self.chrome_shown = show;
+            self.chrome_pinned = show;
+            self.last_mouse_activity = Instant::now();
+            self.ui_dirty = true;
+            log::line(&format!("chrome click shown={}", u8::from(show)));
             return;
         }
         if !self.fullscreen && !self.external {
@@ -11060,6 +11092,7 @@ impl Engine {
             self.hide_sidebar_window();
             self.danmaku_popup = false;
             self.chrome_shown = false;
+            self.chrome_pinned = false;
             self.overlay
                 .set_chrome_state(self.sidebar_open, self.fullscreen, false);
             self.client = window::client_size(self.hwnd);
@@ -12162,6 +12195,7 @@ impl Engine {
                 QaKind::ChromeHide => {
                     log::line("qa chrome hidden");
                     self.chrome_shown = false;
+                    self.chrome_pinned = false;
                     self.pointer = None;
                     self.ui_dirty = true;
                 }
