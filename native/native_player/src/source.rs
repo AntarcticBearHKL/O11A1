@@ -451,7 +451,12 @@ fn resolve_bilibili(bvid: &str, config: &PlayerConfig) -> Result<ResolvedSource>
         // 10.3 Mbit/s and AV1 is 9.8 Mbit/s. At 4K that difference is the
         // difference between a cache that keeps up and one that does not.
         let requested_codec = config.quality_codecid.unwrap_or(0);
-        let track = if let Some(height) = config.quality_height {
+        // A durl-only response has one muxed stream and no qn/height matrix;
+        // pick it directly instead of asking the DASH selectors for 1080P.
+        let durl_only = tracks.iter().all(|track| track.codecid == 0);
+        let track = if durl_only {
+            tracks.first().copied()
+        } else if let Some(height) = config.quality_height {
             preferred_height_track(&tracks, height, requested_codec, Some((&bvid_owned, cid)))
         } else {
             let requested_qn = config.quality_qn.unwrap_or(80);
@@ -467,8 +472,6 @@ fn resolve_bilibili(bvid: &str, config: &PlayerConfig) -> Result<ResolvedSource>
                 .or_else(|| tracks.first().copied())
         }
         .ok_or_else(|| anyhow!("playurl returned no supported video tracks"))?;
-        let hw_decoder = hwdecode::decoder_for_codecid(track.codecid)
-            .ok_or_else(|| anyhow!("codec {} has no GPU decoder", track.codecid))?;
         let audio_index = match config.audio_index {
             Some(index) if index < info.audio_tracks.len() => index,
             _ => best_audio_index(&info),
@@ -510,6 +513,9 @@ fn resolve_bilibili(bvid: &str, config: &PlayerConfig) -> Result<ResolvedSource>
         let mut source_height = track.height;
         let mut fps = track.frame_rate;
         let mut duration_ms = duration_ms;
+        // A durl-only response has no codec metadata; the same probe that
+        // fills the missing size also names the muxed stream's codec.
+        let mut probed_codec = String::new();
         if source_width == 0 || source_height == 0 {
             if let Some(probe) = ffprobe(&video_url, &headers, true) {
                 source_width = probe.width;
@@ -520,18 +526,20 @@ fn resolve_bilibili(bvid: &str, config: &PlayerConfig) -> Result<ResolvedSource>
                 if duration_ms == 0 {
                     duration_ms = probe.duration_ms;
                 }
+                probed_codec = probe.codec_name;
             }
         }
         if !(fps.is_finite() && fps > 1.0) {
             fps = 30.0;
         }
+        let (hw_decoder, resolved_codecid) = decoder_for_track(track, &probed_codec)?;
         // The duration is only final after `playurl`; re-check the hint with
         // the real duration so a finished video is not resumed into its end.
         let resume_ms =
             remote_resume_ms.and_then(|position| crate::watch::usable_resume(position, duration_ms));
         let cap = decode_cap_for();
         let (width, height) = fit_capped(source_width, source_height, cap.0, cap.1);
-        let video_tracks = video_track_infos(&tracks);
+        let video_tracks = video_track_infos(&tracks, resolved_codecid);
         let audio_tracks = audio_track_infos(&info);
         let quality_tiers = quality_tier_infos(&bvid_owned, cid);
         log::line(&format!(
@@ -540,7 +548,7 @@ fn resolve_bilibili(bvid: &str, config: &PlayerConfig) -> Result<ResolvedSource>
             u8::from(logged_in),
             title,
             track.id,
-            o11a1::bilibili::codec_label(track.codecid),
+            o11a1::bilibili::codec_label(resolved_codecid),
             hw_decoder,
             source_width,
             source_height,
@@ -577,13 +585,13 @@ fn resolve_bilibili(bvid: &str, config: &PlayerConfig) -> Result<ResolvedSource>
                 height,
                 fps,
                 qn: track.id,
-                codecid: track.codecid,
+                codecid: resolved_codecid,
                 audio_index,
                 qn_label: o11a1::bilibili::qn_label(track.id).to_string(),
                 audio_label: audio
                     .map(|track| audio_menu_label(track.id, track.bandwidth, track.vip))
                     .unwrap_or_else(|| "无音轨".to_string()),
-                codec: o11a1::bilibili::codec_label(track.codecid).to_string(),
+                codec: o11a1::bilibili::codec_label(resolved_codecid).to_string(),
                 hw_decoder: hw_decoder.to_string(),
                 video_tracks,
                 audio_tracks,
@@ -820,7 +828,10 @@ fn supported_tracks(info: &o11a1::bilibili::PlayInfo) -> Vec<&o11a1::bilibili::V
     hwdecode::prewarm(info.video_tracks.iter().map(|track| track.codecid));
     info.video_tracks
         .iter()
-        .filter(|track| hwdecode::supports_codecid(track.codecid))
+        // `codecid == 0` is the single muxed durl MP4/FLV some videos still
+        // return (no DASH). It is probed after its URL is chosen instead of
+        // being rejected as an unknown GPU codec.
+        .filter(|track| track.codecid == 0 || hwdecode::supports_codecid(track.codecid))
         .collect()
 }
 
@@ -840,20 +851,84 @@ fn unsupported_codec_summary(info: &o11a1::bilibili::PlayInfo) -> String {
     }
 }
 
-fn video_track_infos(tracks: &[&o11a1::bilibili::VideoTrack]) -> Vec<VideoTrackInfo> {
+/// Bilibili DASH `codecid` for an ffprobe `codec_name`; `0` when unknown.
+fn codecid_for_codec_name(name: &str) -> i64 {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "h264" | "avc" | "avc1" => 7,
+        "hevc" | "h265" => 12,
+        "av1" | "av01" => 13,
+        "vp9" => 14,
+        _ => 0,
+    }
+}
+
+/// `AVC` / `HEVC` / `AV1` / `VP9` for a durl probe result.
+fn codec_name_label(name: &str) -> &'static str {
+    match codecid_for_codec_name(name) {
+        7 => "AVC",
+        12 => "HEVC",
+        13 => "AV1",
+        14 => "VP9",
+        _ => "未知",
+    }
+}
+
+/// The GPU decoder and effective DASH codecid for one selected track. A
+/// durl-only response reports `codecid = 0`, so its real codec comes from the
+/// ffprobe pass (`probed_codec`) instead of the track list.
+fn decoder_for_track(
+    track: &o11a1::bilibili::VideoTrack,
+    probed_codec: &str,
+) -> Result<(&'static str, i64)> {
+    if track.codecid == 0 {
+        let decoder = hwdecode::decoder_for_codec_name(probed_codec).ok_or_else(|| {
+            anyhow!(
+                "无法识别该视频的直链编码（{}），无法启用 GPU 硬解",
+                if probed_codec.trim().is_empty() {
+                    "探测失败"
+                } else {
+                    probed_codec
+                }
+            )
+        })?;
+        if !hwdecode::supports(decoder) {
+            bail!(
+                "该视频的 {} 直链流在当前 GPU 上无法硬解",
+                codec_name_label(probed_codec)
+            );
+        }
+        Ok((decoder, codecid_for_codec_name(probed_codec)))
+    } else {
+        let decoder = hwdecode::decoder_for_codecid(track.codecid)
+            .ok_or_else(|| anyhow!("codec {} has no GPU decoder", track.codecid))?;
+        Ok((decoder, track.codecid))
+    }
+}
+
+fn video_track_infos(
+    tracks: &[&o11a1::bilibili::VideoTrack],
+    durl_codecid: i64,
+) -> Vec<VideoTrackInfo> {
     tracks
         .iter()
-        .map(|track| VideoTrackInfo {
-            qn: track.id,
-            codecid: track.codecid,
-            width: track.width,
-            height: track.height,
-            frame_rate: track.frame_rate,
-            label: format!(
-                "{} · {}",
-                o11a1::bilibili::qn_label(track.id),
-                o11a1::bilibili::codec_label(track.codecid)
-            ),
+        .map(|track| {
+            let codecid = if track.codecid == 0 && durl_codecid != 0 {
+                durl_codecid
+            } else {
+                track.codecid
+            };
+            VideoTrackInfo {
+                qn: track.id,
+                codecid,
+                width: track.width,
+                height: track.height,
+                frame_rate: track.frame_rate,
+                label: format!(
+                    "{} · {}",
+                    o11a1::bilibili::qn_label(track.id),
+                    o11a1::bilibili::codec_label(codecid)
+                ),
+            }
         })
         .collect()
 }
@@ -947,27 +1022,33 @@ pub fn resolve_track_switch(
     // GPU-only: the menu only ever shows supported rows, but the response is
     // re-resolved here, so filter again before choosing.
     let tracks = supported_tracks(&info);
-    let track = tracks
-        .iter()
-        .filter(|track| {
-            track.id == wanted_qn && (wanted_codecid == 0 || track.codecid == wanted_codecid)
-        })
-        .max_by_key(|track| track.bandwidth)
-        .or_else(|| {
-            // 音轨-only switch: keep the exact current representation.
-            tracks
-                .iter()
-                .filter(|track| track.id == current_qn && track.codecid == current_codecid)
-                .max_by_key(|track| track.bandwidth)
-        })
-        .copied()
-        .ok_or_else(|| {
-            anyhow!(
-                "该画质不可用或没有 GPU 硬解（{} · {}）",
-                o11a1::bilibili::qn_label(wanted_qn),
-                o11a1::bilibili::codec_label(wanted_codecid)
-            )
-        })?;
+    // A durl-only response has one muxed stream at `qn = 0`; every quality
+    // switch and audio switch resolves to that same stream.
+    let track = if tracks.iter().all(|track| track.codecid == 0) {
+        tracks.first().copied()
+    } else {
+        tracks
+            .iter()
+            .filter(|track| {
+                track.id == wanted_qn && (wanted_codecid == 0 || track.codecid == wanted_codecid)
+            })
+            .max_by_key(|track| track.bandwidth)
+            .or_else(|| {
+                // 音轨-only switch: keep the exact current representation.
+                tracks
+                    .iter()
+                    .filter(|track| track.id == current_qn && track.codecid == current_codecid)
+                    .max_by_key(|track| track.bandwidth)
+            })
+            .copied()
+    }
+    .ok_or_else(|| {
+        anyhow!(
+            "该画质不可用或没有 GPU 硬解（{} · {}）",
+            o11a1::bilibili::qn_label(wanted_qn),
+            o11a1::bilibili::codec_label(wanted_codecid)
+        )
+    })?;
     let audio_index = match request.audio_index {
         Some(index) if index < info.audio_tracks.len() => index,
         Some(_) => bail!("该音轨不可用（可能需要大会员）"),
@@ -978,6 +1059,7 @@ pub fn resolve_track_switch(
     let mut source_height = track.height;
     let mut fps = track.frame_rate;
     let headers = session.media_headers();
+    let mut probed_codec = String::new();
     if source_width == 0 || source_height == 0 {
         if let Some(probe) = ffprobe(&track.url, &headers, true) {
             source_width = probe.width;
@@ -985,11 +1067,13 @@ pub fn resolve_track_switch(
             if fps <= 0.0 || !fps.is_finite() {
                 fps = probe.fps;
             }
+            probed_codec = probe.codec_name;
         }
     }
     if !(fps.is_finite() && fps > 1.0) {
         fps = 30.0;
     }
+    let (hw_decoder, resolved_codecid) = decoder_for_track(track, &probed_codec)?;
     let cap = decode_cap_for();
     let (width, height) = fit_capped(source_width, source_height, cap.0, cap.1);
     let duration_ms = if info.duration > 0 {
@@ -1016,17 +1100,15 @@ pub fn resolve_track_switch(
         height,
         fps,
         qn: track.id,
-        codecid: track.codecid,
+        codecid: resolved_codecid,
         audio_index,
         qn_label: o11a1::bilibili::qn_label(track.id).to_string(),
         audio_label: audio
             .map(|track| audio_menu_label(track.id, track.bandwidth, track.vip))
             .unwrap_or_else(|| "无音轨".to_string()),
-        codec: o11a1::bilibili::codec_label(track.codecid).to_string(),
-        hw_decoder: hwdecode::decoder_for_codecid(track.codecid)
-            .unwrap_or_default()
-            .to_string(),
-        video_tracks: video_track_infos(&tracks),
+        codec: o11a1::bilibili::codec_label(resolved_codecid).to_string(),
+        hw_decoder: hw_decoder.to_string(),
+        video_tracks: video_track_infos(&tracks, resolved_codecid),
         audio_tracks: audio_track_infos(&info),
         quality_tiers: quality_tier_infos(bvid, cid),
         remote: true,
