@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { call } from '../api';
 import { useApp } from '../context';
-import type { FeedVideo } from '../types';
+import type { FeedVideo, FeedStat } from '../types';
 import { ErrorBox, SkeletonGrid, VideoGrid, prewarmFeedPreviews } from '../components/Common';
 import { takePreloadedFeed } from '../preload';
 import { fetchFreshFeed, takeFreshFeed, warmFreshFeeds } from '../feedCache';
@@ -150,6 +150,9 @@ export default function Home() {
   const [hasMore, setHasMore] = useState(true);
   const [error, setError] = useState('');
   const [moreError, setMoreError] = useState('');
+  const [stats, setStats] = useState<Record<string, FeedStat>>({});
+  const statsRequested = useRef<Set<string>>(new Set());
+  const impressionCounted = useRef<Set<string>>(new Set());
   const feedRef = useRef<HTMLDivElement>(null);
 
   const blocksRef = useRef<FeedBlock[]>(blocks);
@@ -170,6 +173,36 @@ export default function Home() {
   const applyCover = useCallback((items: FeedVideo[]) => {
     if (items[0]?.pic) rememberCover(items[0].pic);
   }, []);
+
+  /// Merge authoritative counter rows from the engine into the debug map.
+  const mergeStats = useCallback((rows: FeedStat[]) => {
+    if (!Array.isArray(rows) || !rows.length) return;
+    setStats((previous) => {
+      const next = { ...previous };
+      for (const row of rows) {
+        if (!row?.bvid) continue;
+        next[row.bvid] = row;
+      }
+      return next;
+    });
+  }, []);
+
+  /// One impression per card per feed visit. The engine persists the total;
+  /// this set only keeps a scroll back and forth from counting twice.
+  const recordImpression = useCallback((bvid: string) => {
+    setStats((previous) => {
+      const current = previous[bvid] || { bvid, impressions: 0, plays: 0 };
+      return {
+        ...previous,
+        [bvid]: { ...current, impressions: Number(current.impressions || 0) + 1 },
+      };
+    });
+    call<FeedStat>('feed.stats.impression', { bvid })
+      .then((row) => mergeStats([row]))
+      .catch(() => {
+        impressionCounted.current.delete(bvid);
+      });
+  }, [mergeStats]);
 
   const allowsItem = useCallback((item: FeedVideo) => (
     feedAllows(item, settings, watchedRef.current)
@@ -364,6 +397,8 @@ export default function Home() {
     generation.current += 1;
     loadingToken.current += 1;
     loadingRef.current = false;
+    impressionCounted.current.clear();
+    statsRequested.current.clear();
     const nextSeen = new Set<string>();
     const clean = dedupe(batch.filter(allowsItem), nextSeen);
     const split = splitFullRows(clean, Math.max(1, columnsRef.current || 4), 0);
@@ -490,6 +525,52 @@ export default function Home() {
     };
   }, [onScroll, blocks.length > 0]);
 
+  // Home only: pull the persisted 展示/点击 counters for every card currently
+  // mounted. New blocks ask once; resetStream clears the requested set so a
+  // refreshed feed re-reads the authoritative totals.
+  useEffect(() => {
+    const bvids = Array.from(new Set(
+      blocks.flatMap((block) => block.items.map((item) => String(item.bvid || '').trim())),
+    )).filter((bvid) => bvid && !statsRequested.current.has(bvid));
+    if (!bvids.length) return;
+    for (const bvid of bvids) statsRequested.current.add(bvid);
+    let alive = true;
+    call<FeedStat[]>('feed.stats.get', { bvids })
+      .then((rows) => {
+        if (alive) mergeStats(rows);
+      })
+      .catch(() => {
+        if (alive) {
+          for (const bvid of bvids) statsRequested.current.delete(bvid);
+        }
+      });
+    return () => { alive = false; };
+  }, [blocks, mergeStats]);
+
+  // Home only: a card that reaches the visible half of the feed counts once.
+  // The observer is scoped to the page's own scroll container, not the whole
+  // document, so a block that is merely mounted below the fold stays uncounted
+  // until the user actually scrolls it into view.
+  useEffect(() => {
+    const feed = feedRef.current;
+    const scroll = feed?.closest('.page') as HTMLElement | null;
+    if (!feed || !scroll || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting || entry.intersectionRatio < 0.5) continue;
+        const card = entry.target as HTMLElement;
+        const bvid = String(card.dataset.feedKey || '').split(':')[0].trim();
+        if (!bvid || impressionCounted.current.has(bvid)) continue;
+        impressionCounted.current.add(bvid);
+        recordImpression(bvid);
+      }
+    }, { root: scroll, threshold: 0.5 });
+    for (const card of Array.from(feed.querySelectorAll<HTMLElement>('.video-card[data-feed-key]'))) {
+      observer.observe(card);
+    }
+    return () => observer.disconnect();
+  }, [blocks, recordImpression]);
+
   // The first scroll of a freshly mounted feed can pay a one-frame
   // layerisation/backdrop-filter cost. Set a small offset and reset it in the
   // same task: no frame is painted between the two writes, but the compositor
@@ -539,15 +620,36 @@ export default function Home() {
     void loadPage(false);
   }, [loadPage]);
 
-  const play = (item: FeedVideo, newWindow = false) => launch({
-    bvid: item.bvid,
-    cid: item.cid,
-    aid: item.aid,
-    title: item.title,
-    cover: item.pic,
-    owner: item.owner,
-    duration: item.duration,
-  }, newWindow).catch((error) => toast(error.message, true));
+  const play = (item: FeedVideo, newWindow = false) => {
+    const bvid = String(item.bvid || '').trim();
+    if (bvid) {
+      // A click on a mounted card is also a view of that card even if the
+      // observer had not fired yet (keyboard Enter, a very fast click).
+      if (!impressionCounted.current.has(bvid)) {
+        impressionCounted.current.add(bvid);
+        recordImpression(bvid);
+      }
+      setStats((previous) => {
+        const current = previous[bvid] || { bvid, impressions: 0, plays: 0 };
+        return {
+          ...previous,
+          [bvid]: { ...current, plays: Number(current.plays || 0) + 1 },
+        };
+      });
+      call<FeedStat>('feed.stats.play', { bvid })
+        .then((row) => mergeStats([row]))
+        .catch(() => {});
+    }
+    launch({
+      bvid: item.bvid,
+      cid: item.cid,
+      aid: item.aid,
+      title: item.title,
+      cover: item.pic,
+      owner: item.owner,
+      duration: item.duration,
+    }, newWindow).catch((error) => toast(error.message, true));
+  };
 
   return (
     <>
@@ -560,7 +662,12 @@ export default function Home() {
               className={`feed-block${block.id === 0 ? ' feed-block-initial' : ''}`}
               key={block.id}
             >
-              <VideoGrid items={block.items} onPlay={play} />
+              <VideoGrid
+                items={block.items}
+                onPlay={play}
+                stats={stats}
+                showStats
+              />
             </div>
           ))}
           {loadingMore ? (

@@ -26,6 +26,7 @@ use std::io::Write;
 pub mod accounts;
 pub mod bilibili;
 pub mod danmaku;
+pub mod feed_stats;
 pub mod fish;
 pub mod fishwatch;
 pub mod models_dl;

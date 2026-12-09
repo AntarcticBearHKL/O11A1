@@ -1630,6 +1630,18 @@ input[type='number'] { font-variant-numeric: tabular-nums; }
   flex: 1 1 auto;
 }
 .video-card .video-title { flex: 0 0 auto; }
+/* Debug-only home-feed counters: 展示 = entered the visible range once,
+   点击 = opened (duration ignored). */
+.video-stat-debug {
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, var(--text) 52%, transparent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .video-title {
   font-size: 14px;
   font-weight: 500;

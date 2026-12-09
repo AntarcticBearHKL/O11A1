@@ -135,6 +135,18 @@ export interface CardPage {
   items: VideoCard[];
 }
 
+/// One row of the home-feed exposure ledger (`feed_stats.db`).
+export interface FeedStat {
+  bvid: string;
+  /// Times the card entered the home feed's visible range.
+  impressions: number;
+  /// Times the card was opened (duration does not matter).
+  plays: number;
+  first_at?: number;
+  last_impression_at?: number;
+  last_play_at?: number;
+}
+
 export interface VideoPart {
   cid: number;
   page: number;

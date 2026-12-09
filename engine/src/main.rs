@@ -846,6 +846,30 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
         // ---- watch ledger --------------------------------------------------
         "watch.bvids" => Ok(json!(native_player::watch::watched_bvids())),
 
+        // ---- home feed exposure ledger -------------------------------------
+        "feed.stats.impression" => {
+            let bvid = text(&params, "bvid");
+            rv(o11a1::feed_stats::record_impression(&bvid).map_err(e)?)
+        }
+        "feed.stats.play" => {
+            let bvid = text(&params, "bvid");
+            rv(o11a1::feed_stats::record_play(&bvid).map_err(e)?)
+        }
+        "feed.stats.get" => {
+            let bvids: Vec<String> = params
+                .get("bvids")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            rv(o11a1::feed_stats::stats(&bvids).map_err(e)?)
+        }
+
         // ---- video ---------------------------------------------------------
         "video.detail" => {
             let session = app.session().await?;
