@@ -1,6 +1,9 @@
 node_modules/
 dist/
 engine-target/
+engine/target/
+qa-home/
+qa-userdata/
 release/
 runtime/ffmpeg/
 runtime/o11a1-engine.exe
