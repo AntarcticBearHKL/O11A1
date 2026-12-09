@@ -1,6 +1,6 @@
 {
   "name": "o11a1-electron",
-  "version": "0.9.94",
+  "version": "0.9.95",
   "private": true,
   "description": "O11A1 Electron UI + Rust video engine",
   "author": "O11A1",
@@ -38,6 +38,13 @@
     "directories": {
       "output": "release"
     },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "AntarcticBearHKL",
+        "repo": "O11A1"
+      }
+    ],
     "files": [
       "dist/**/*",
       "electron/**/*",
