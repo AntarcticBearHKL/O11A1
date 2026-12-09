@@ -2069,6 +2069,7 @@ impl Overlay {
                     gdi_text::GdiText::new(
                         player_font_family_gdi(400),
                         player_font_family_gdi(500),
+                        player_font_family_gdi(600),
                         player_font_family_gdi(700),
                     )
                 },
@@ -9286,28 +9287,30 @@ impl Overlay {
     }
 }
 
-/// DirectWrite exposes the three bundled files as one family with Regular /
-/// Medium / Bold styles, so it always asks for `Chill Round Gothic` and lets
-/// the requested weight select the face.
+/// DirectWrite exposes the bundled files as one family
+/// (`Alibaba PuHuiTi 3.0`) with 55 R / 65 M / 75 SB / 85 B faces, so it
+/// always asks for that family and lets the requested weight select the face.
 pub(crate) fn player_font_family() -> PCWSTR {
-    if chill_loaded() {
-        w!("Chill Round Gothic")
+    if player_font_loaded() {
+        w!("Alibaba PuHuiTi 3.0")
     } else {
         w!("Microsoft YaHei UI")
     }
 }
 
-/// GDI instead exposes the bundled weights as separate families. Ask for the
-/// exact file so 600/700px text is the real Medium/Bold face, not synthetic
-/// bold drawn from Regular.
+/// GDI exposes the bundled weights as separate families. The official 85 Bold
+/// file carries the legacy family name `55 Regular` (its style is Bold), so the
+/// bold slot asks for that family and the 700 weight selects the real Bold face.
 pub(crate) fn player_font_family_gdi(weight: u16) -> PCWSTR {
-    if chill_loaded() {
-        if weight >= 600 {
-            w!("Chill Round Gothic Bold")
+    if player_font_loaded() {
+        if weight >= 700 {
+            w!("Alibaba PuHuiTi 3.0 55 Regular")
+        } else if weight >= 600 {
+            w!("Alibaba PuHuiTi 3.0 75 SemiBold")
         } else if weight >= 500 {
-            w!("Chill Round Gothic Medium")
+            w!("Alibaba PuHuiTi 3.0 65 Medium")
         } else {
-            w!("Chill Round Gothic")
+            w!("Alibaba PuHuiTi 3.0 55 Regular")
         }
     } else {
         w!("Microsoft YaHei UI")
@@ -9318,15 +9321,15 @@ pub(crate) fn player_font_family_gdi(weight: u16) -> PCWSTR {
 /// controls share one voice. Kept separate from `player_font_family` so a
 /// future design can give danmaku its own face without touching the UI.
 pub(crate) fn danmaku_font_family() -> PCWSTR {
-    if chill_loaded() {
-        w!("Chill Round Gothic")
+    if player_font_loaded() {
+        w!("Alibaba PuHuiTi 3.0")
     } else {
         w!("Microsoft YaHei UI")
     }
 }
 
 pub(crate) fn player_font_available() -> bool {
-    chill_loaded()
+    player_font_loaded()
 }
 
 fn font_dirs() -> Vec<std::path::PathBuf> {
@@ -9370,13 +9373,14 @@ fn loaded_font_files() -> &'static OnceLock<Vec<std::path::PathBuf>> {
     &LOADED_FONTS
 }
 
-fn chill_loaded() -> bool {
+fn player_font_loaded() -> bool {
     static LOADED: OnceLock<bool> = OnceLock::new();
     *LOADED.get_or_init(|| {
         let files = [
-            "ChillRoundGothic_Regular.ttf",
-            "ChillRoundGothic_Medium.ttf",
-            "ChillRoundGothic_Bold.ttf",
+            "AlibabaPuHuiTi-3-55-Regular.ttf",
+            "AlibabaPuHuiTi-3-65-Medium.ttf",
+            "AlibabaPuHuiTi-3-75-SemiBold.ttf",
+            "AlibabaPuHuiTi-3-85-Bold.ttf",
         ];
         for dir in font_dirs() {
             let mut paths = Vec::new();
@@ -9450,8 +9454,8 @@ fn text_format(
     size: f32,
     weight: DWRITE_FONT_WEIGHT,
 ) -> Result<IDWriteTextFormat> {
-    // One rounded family everywhere; DirectWrite selects its Medium/Bold
-    // styles from the requested weight.
+    // One family everywhere; DirectWrite selects its 55 R / 65 M / 75 SB /
+    // 85 B faces from the requested weight.
     let family = player_font_family();
     unsafe {
         let format = dwrite.CreateTextFormat(
@@ -10095,23 +10099,25 @@ mod font_probe_tests {
     #[test]
     fn dwrite_sees_bundled_family_names() {
         unsafe {
-            let _ = chill_loaded();
+            assert!(player_font_loaded(), "bundled font files did not load");
             let dwrite: IDWriteFactory =
                 DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).expect("dwrite");
             let mut collection: Option<IDWriteFontCollection> = None;
             let _ = dwrite.GetSystemFontCollection(&mut collection, false);
             let collection = collection.expect("collection");
             for name in [
-                "Chill Round Gothic",
-                "Chill Round Gothic Medium",
-                "Chill Round Gothic Bold",
+                "Alibaba PuHuiTi 3.0",
+                "Alibaba PuHuiTi 3.0 55 Regular",
+                "Alibaba PuHuiTi 3.0 65 Medium",
+                "Alibaba PuHuiTi 3.0 75 SemiBold",
+                "Alibaba PuHuiTi 3.0 85 Bold",
             ] {
                 let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
                 let mut index = 0u32;
                 let mut exists = BOOL(0);
                 let _ = collection.FindFamilyName(PCWSTR(wide.as_ptr()), &mut index, &mut exists);
                 println!("{name}: exists={} index={index}", exists.as_bool());
-                if name == "Chill Round Gothic" {
+                if name == "Alibaba PuHuiTi 3.0" {
                     assert!(exists.as_bool(), "DirectWrite cannot see the bundled family");
                 }
             }

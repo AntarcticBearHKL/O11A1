@@ -118,7 +118,7 @@ engine 打开一个 `native_player` 独立窗口：
 - 右键进度条打开**精准定位面板**：工具条本身向上展开到 760×112，关闭时缩回；没有标题和关闭按钮（再次右键或 Esc 关闭），卡片宽高、内容透明度和刻度带用 440ms smootherstep 同步驱动。左右内边距 14px、上下 12px，只有两行：第一行满宽进度填充 + 弹幕密度热力图；第二行满宽绝对时间标尺。标尺每 5 秒一根蓝色长齿并带时间标签，每秒中线占标尺高度 2/3，每半秒短线占 1/3，长齿顶部不再画横线；0 之前和总时长之后统一画全高灰色长线，不显示标签；中心固定基准窗 + 一条 2px 红色瞄准线。刻度时间由 `position`（拖动时是 `drag_preview`）加 `tuner_offset` 换算成 `view_ms`，`tuner_index_range` 按固定 500ms 步长求可见索引，因此播放时标尺以 12px/s 连续滚动、标签始终贴着自己的刻度；拖出滚轮控件时立即按松开处理并提交 seek。滚轮只改预览：`nudge_time` 更新 `drag_preview` 并重置 280ms 空闲计时，`poll_pending_wheel_seek` 在最后一个 notch 后只发一次 `seek`；拖动刻度用 `tuner_drag` 记住按下位置和起始时间，整个拖动过程只更新 `drag_preview` 与 `tuner_offset`，`LeftUp` 或指针离开滚轮控件时才调用一次 `seek`；不足 12px 的抖动不累计。`drag_preview` 仍由 `clamp_position` 夹在视频总时长内。A/B 循环时 `poll_ab_prefetch` 从进入 A–B 就用 `VideoDecoder::spawn` 预热下一次 A，不再等 B 前 1.2s，也删掉了 1.6s 最短循环限制。≤2s（且不超过 256MB）的 A–B 由 `cache_ab_frame` 在第一遍播放时缓存解码帧，`start_ab_cache_loop` 之后直接从 `AbCache` 回放，`fill_next` 也从缓存取帧，所以短循环不再启动解码器或重新加载；>2s 或缓存超限时由 `enforce_ab_loop` 在边界换入预热 decoder。音频仍走 `AudioCommand::Seek`。向左拖动 / 向下滚轮为前进。
 - 图标按 Rust Slint 的 16px path 重画（不是字体图标），36×36 格、10px 圆角、8px/组内间距、
   12px/组间间距、10px 两侧分割线空气。
-- 右侧侧栏是 360px 全高车道：窗口化时是视频窗口右侧的独立 top-level 窗口（与播放器相同的 16px GDI 圆角），跟随玩家移动 / 缩放，鼠标和滚轮事件按玩家 client 宽度偏移后转发；全屏时才在画面内覆盖右侧 360px 视频。两种模式都不扩展窗口、不改变视频矩形，底部工具条保持整窗居中，内部覆盖时右上角关闭按钮隐藏。车道铺首页暖纸 + 三组径向光晕 + 3px 点阵，左缘一条 1px 发丝线。顶部五等分 12.5px tab（选中项为滑动墨色胶囊，首页底栏同款动效；选中与未选中项共用 Chill Round Gothic 的 GDI 字族、行高和垂直居中），**没有自己的关闭按钮**；左键点击画面或顶部 tab 都不会关闭（tab 只切换内容）；右键画面任意位置或侧栏任意位置、同一工具条按钮或 Esc 关闭；画面右键在精准定位 / 弹幕菜单 / 工具条浮层之后才处理，先关浮层再关车道。拖动车道空白处调用窗口拖动。视频右上角只保留一枚暖纸关闭按钮。五个 tab：信息 / 选集 / 评论 / 性能 / 设置；各分区标题在 52px 头部槽内居中，选集 / 性能 / 设置行与评论、历史、排序、内联菜单文字均按行框垂直居中。 打开 / 关闭直接在当前客户区重排：UI 交换链按显示器尺寸一次性分配，车道、视频和弹幕图层保持原矩形，不移动窗口、不触发 `ResizeBuffers`。弹幕层使用整个 `layout.stage`；视频层下方另有一张 1/8 尺寸的模糊副本交换链，按 cover 变换铺满窗口，主画面仍按源比例居中。
+- 右侧侧栏是 360px 全高车道：窗口化时是视频窗口右侧的独立 top-level 窗口（与播放器相同的 16px GDI 圆角），跟随玩家移动 / 缩放，鼠标和滚轮事件按玩家 client 宽度偏移后转发；全屏时才在画面内覆盖右侧 360px 视频。两种模式都不扩展窗口、不改变视频矩形，底部工具条保持整窗居中，内部覆盖时右上角关闭按钮隐藏。车道铺首页暖纸 + 三组径向光晕 + 3px 点阵，左缘一条 1px 发丝线。顶部五等分 12.5px tab（选中项为滑动墨色胶囊，首页底栏同款动效；选中与未选中项共用 Alibaba PuHuiTi 3.0 的 GDI 字族、行高和垂直居中），**没有自己的关闭按钮**；左键点击画面或顶部 tab 都不会关闭（tab 只切换内容）；右键画面任意位置或侧栏任意位置、同一工具条按钮或 Esc 关闭；画面右键在精准定位 / 弹幕菜单 / 工具条浮层之后才处理，先关浮层再关车道。拖动车道空白处调用窗口拖动。视频右上角只保留一枚暖纸关闭按钮。五个 tab：信息 / 选集 / 评论 / 性能 / 设置；各分区标题在 52px 头部槽内居中，选集 / 性能 / 设置行与评论、历史、排序、内联菜单文字均按行框垂直居中。 打开 / 关闭直接在当前客户区重排：UI 交换链按显示器尺寸一次性分配，车道、视频和弹幕图层保持原矩形，不移动窗口、不触发 `ResizeBuffers`。弹幕层使用整个 `layout.stage`；视频层下方另有一张 1/8 尺寸的模糊副本交换链，按 cover 变换铺满窗口，主画面仍按源比例居中。
 - 侧栏标签行 36px，内容从 48px 基线开始；所有侧栏正文、标签、section 标题统一 12.5px（用字重和颜色分级）。信息面板是一条可滚动的纵向信息流：自适应宽幅封面、16px 半粗标题、UP 图标与名称、三等分指标、视频 ID 复制行、互动胶囊与 13.5px/1.55 行高简介；性能面板使用固定两列表格。
 - 评论区：头部在 `sidebar_content.top` 的 48px 槽内，作为列表第一块随评论流滚动（绘制和排序命中都叠加 `-scroll`）；左侧「评论 / 共 N 条」，右侧 116×28 的「最热 / 最新」两段式控件，墨色胶囊按 `comments_sort_mix` 在 28px 控件内滑动（约 200ms 时间常数），列表在新页到达时以 0→1 的 220ms 上移淡入。排序只用点赞（API `mode=3`）和发送时间（`mode=2`）；旧页在新页返回前保留，响应里带回请求的 `hot`，与当前排序不符就直接丢弃，排序期间再次点击只置 `comments_reload_pending`，避免乱序覆盖。每行高度由 `ensure_comment_layout` 在 generation / 宽度 / 缩放变化时重新测量：GDI `wrap` 用与光栅化相同的字体和宽度把正文拆成单行，缓存行 top/height、回复行和可点击链接；绘制直接用这些行，所以高度和文字永不裁切。行版式：36px 圆形头像、13.5px 半粗用户名、11.5px 相对时间、右上赞数、14px / 21px 正文，行首 14px / 行尾 14px 留白，底部 1px 分隔线；hover 只覆盖顶层评论块（上 10px、下 8px、左右 6px 内边距，10px 圆角），不覆盖回复和链接。回复在正文下缩进 12px，不画灰底气泡：20px 头像、12px 作者、13px / 18.5px 正文、赞数/时间、左侧 2px 线程竖线；默认折叠、不显示任何回复，展开后按页加载，收起后不保留预览；链接按 `rpid` 命中。评论页不设加载按钮：`poll_comments_autoload` 在滚动目标距底部 220px 内，或首屏未填满时请求下一页；测量缓存未跟上当前 generation 时不会误判。楼中楼通过 `comment_replies` 按 20 条一页拉取，按 rpid 去重合并。头像 URL 从顶层和预览回复一起收集，交给独立线程下载，避免 CDN 请求阻塞排序/分页。
 - 插帧挡位是用户的持久选择：`interp_mode` 负责启停，`interp_hz` 选 0（自动，跟随窗口所在显示器）/ 60 / 90 / 120；播放器设置页的插帧行像画质一样展开 关闭 / 自动 / 60 / 90 / 120 内联菜单，高于窗口所在显示器刷新率的固定挡位不会出现，键盘 I 也只在可用挡位间循环。`set_interp_hz` 对合法目标原样接受，菜单层负责拒绝超屏挡位；掉帧统计不会改写模式或挡位。pacer 每轮最多一个 tick，迟到重置网格、不补帧；上屏仍由 DWM / 显示器节奏决定。 原生菜单与设置页的选择由 `select_interp_level` / `select_enhance` 写回 `settings.json` 并自增 `SharedState.settings_revision`；engine 轮询到 revision 后重新读取文件、把新值推给其他已开窗口并广播 `settings.changed`；每次 `player.open` 和 `apply_switched_source` / `apply_deferred_source` 都调用 `reload_player_prefs` 重新应用文件中的插帧与增强。
@@ -213,7 +213,7 @@ FFmpeg (独立进程, NVDEC)
 - Electron：弹幕开关、设置面板、输入框、历史日期列表、右键菜单的 UI 外壳。
 - 输入框在 Electron 底栏（视频矩形外），提交后 IPC 给 Rust，Rust 立刻上屏并发送。
 - 右键/长按命中由 Rust 做（它知道每条弹幕的屏幕矩形）。独立原生播放器的弹幕菜单也由 Rust 绘制：右键按下打开菜单并记录起点，拖动超过 5px 后松开即执行指针下的菜单项，举报原因子菜单同理；普通右键单击仍保留菜单供后续点击。
-- 弹幕字体用 Chill Round Gothic；字体以 FR_NOT_ENUM 注册后 GDI 与 DirectWrite 都能解析，和 Electron UI 的 Chromium 文本共享同一套字体文件，光栅化器不同。
+- 弹幕字体用 Alibaba PuHuiTi 3.0；字体以 FR_NOT_ENUM 注册后 GDI 与 DirectWrite 都能解析，和 Electron UI 的 Chromium 文本共享同一套字体文件，光栅化器不同。
 
 如果你以后要 Electron 画弹幕（CSS/emoji/富文本），再引入**透明覆盖窗口**：
 
@@ -268,18 +268,18 @@ FFmpeg (独立进程, NVDEC)
 
 ## 8. 文本 / 字体
 
-- 全应用统一使用 **Chill Round Gothic（寒蝉圆黑体）** 400 / 500 / 700。Electron UI 通过
+- 全应用统一使用 **Alibaba PuHuiTi 3.0（阿里巴巴普惠体 3.0）** 55 / 65 / 75 / 85 四个字重；400/500/600/700 分别对应 55 Regular、65 Medium、75 SemiBold、85 Bold。Electron UI 通过
   `@font-face` 从 `dist/fonts` 加载；原生播放器用 `AddFontResourceExW` 从
-  `runtime/assets/fonts` 以 `FR_NOT_ENUM` 注册到系统字体表（native player runner 退出时用 `RemoveFontResourceExW` 清理；engine sidecar 内保留到进程结束）；GDI 和 DirectWrite 都解析同一个 family 字符串 `Chill Round Gothic`，因此顶栏、帧号和弹幕不会回退到 YaHei。
+  `runtime/assets/fonts` 以 `FR_NOT_ENUM` 注册到系统字体表（native player runner 退出时用 `RemoveFontResourceExW` 清理；engine sidecar 内保留到进程结束）；GDI 按字重解析 `Alibaba PuHuiTi 3.0 55 Regular` / `65 Medium` / `75 SemiBold` 三个 family，700 使用 55 Regular 家族里的 Bold face（官方 85 Bold 的 legacy family 名就是 55 Regular）；DirectWrite 解析共同的 `Alibaba PuHuiTi 3.0` 家族并按字重选择，因此顶栏、帧号和弹幕不会回退到 YaHei。
 - Electron UI 文本由 Chromium 渲染（Windows 上是 DirectWrite/Skia），原生播放器 UI 和弹幕走
   Rust 的 GDI/DirectWrite 管线。两侧字体轮廓和字重一致，光栅化器不同；不再为两套 UI 维护
   两套字体。
-- 字体是思源黑体 SC 的圆角化版本，覆盖常用简体与「巽」等少见字；弹幕通过
+- 字体是 Alibaba PuHuiTi 3.0，覆盖常用简体与「巽」等少见字；弹幕通过
   `danmaku_font_family()` 使用同一字族，不再打包 Chiron 回退。
 - 字体文件在 `public/fonts`（renderer 源）、`runtime/assets/fonts`（原生播放器）各一份；
-  `assets/fonts` 只保留开发用副本和 OFL 许可证，打包时用 `!assets/fonts/*.ttf` 排除，避免
+  `assets/fonts` 只保留开发用副本和授权说明，打包时用 `!assets/fonts/*.ttf` 排除，避免
   asar 里再存第三份。
-- 播放器右上角的 Debug FPS 胶囊使用同一 Chill Round Gothic 圆体 10.5px，默认关闭，由侧栏性能 tab 的开关控制（`PlayerState.stats`），分五行显示画面 FPS / 弹幕 FPS / 读取 bps / 码率 bps / 缓冲秒数 / UI FPS；弹幕值取自独立弹幕层最近 1 秒的实际绘制帧数，没有可见弹幕时为 0。UI FPS 取自 `Overlay::presents()`，统计整个覆盖层（工具栏、侧栏、HUD、浮层和动画）成功 Present 的次数。整个覆盖层使用 `next_ui_draw` 绝对截止时间网格按显示器刷新率绘制，并让 `Present(1, 0)` 与合成器同拍；固定网格消除了 1–2ms 定时抖动把 120Hz 拖成 ~104Hz 的问题。侧栏信息页的简介掩码按完整文本高度测量，滚动只改变 y 并由车道裁剪，不再因为视口高度变化而每帧重新栅格化整段文字。全屏 / 窗口尺寸变化走 `reflow`，保留 active 弹幕并按新 band 重新投影，不清空重来。
+- 播放器右上角的 Debug FPS 胶囊使用同一 Alibaba PuHuiTi 3.0 字体 10.5px，默认关闭，由侧栏性能 tab 的开关控制（`PlayerState.stats`），分五行显示画面 FPS / 弹幕 FPS / 读取 bps / 码率 bps / 缓冲秒数 / UI FPS；弹幕值取自独立弹幕层最近 1 秒的实际绘制帧数，没有可见弹幕时为 0。UI FPS 取自 `Overlay::presents()`，统计整个覆盖层（工具栏、侧栏、HUD、浮层和动画）成功 Present 的次数。整个覆盖层使用 `next_ui_draw` 绝对截止时间网格按显示器刷新率绘制，并让 `Present(1, 0)` 与合成器同拍；固定网格消除了 1–2ms 定时抖动把 120Hz 拖成 ~104Hz 的问题。侧栏信息页的简介掩码按完整文本高度测量，滚动只改变 y 并由车道裁剪，不再因为视口高度变化而每帧重新栅格化整段文字。全屏 / 窗口尺寸变化走 `reflow`，保留 active 弹幕并按新 band 重新投影，不清空重来。
 - 缺少字体文件时：renderer 退回 `Microsoft YaHei UI` / `Segoe UI`；原生播放器退回系统字体，
   文字照常绘制。
 

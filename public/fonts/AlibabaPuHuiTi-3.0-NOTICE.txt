@@ -1,0 +1,12 @@
+Alibaba PuHuiTi 3.0 (阿里巴巴普惠体 3.0)
+
+Files bundled:
+  AlibabaPuHuiTi-3-55-Regular.ttf  (400)
+  AlibabaPuHuiTi-3-65-Medium.ttf   (500)
+  AlibabaPuHuiTi-3-75-SemiBold.ttf (600)
+  AlibabaPuHuiTi-3-85-Bold.ttf     (700)
+
+Upstream: https://fonts.alibabagroup.com/
+License: Alibaba Design's free commercial-use font; see the official page for
+the current terms. The font files are bundled unmodified. Confirm the license
+before redistributing the app.

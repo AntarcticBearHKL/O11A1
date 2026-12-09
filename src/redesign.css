@@ -48,7 +48,7 @@
   --wallpaper-blur: 0px;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   --spring: cubic-bezier(0.34, 1.45, 0.64, 1);
-  --font-ui: 'Chill Round Gothic', 'Microsoft YaHei UI', 'Segoe UI', sans-serif;
+  --font-ui: 'Alibaba PuHuiTi 3.0', 'Microsoft YaHei UI', 'Segoe UI', sans-serif;
   --wallpaper:
     radial-gradient(1100px 760px at 6% -12%, rgba(255, 196, 150, 0.30), transparent 62%),
     radial-gradient(980px 700px at 104% 4%, rgba(149, 177, 255, 0.24), transparent 62%),
@@ -679,7 +679,7 @@ em { font-style: normal; }
 .search-dock.open input {
   flex: 1 1 auto;
   width: auto;
-  /* Chromium clips Chill Round Gothic's descenders when the input uses a
+  /* Chromium clips the bundled face's descenders when the input uses a
      percentage height inside the flex row (`height: 100%`). A fixed 40px
      height (the dock's 42px border-box minus its 1px borders) keeps the
      glyph box intact; 40px line-height centers the single line. */

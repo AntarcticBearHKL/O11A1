@@ -1,18 +1,24 @@
 @font-face {
-  font-family: 'Chill Round Gothic';
-  src: url('/fonts/ChillRoundGothic_Regular.ttf') format('truetype');
+  font-family: 'Alibaba PuHuiTi 3.0';
+  src: url('/fonts/AlibabaPuHuiTi-3-55-Regular.ttf') format('truetype');
   font-weight: 400;
   font-display: swap;
 }
 @font-face {
-  font-family: 'Chill Round Gothic';
-  src: url('/fonts/ChillRoundGothic_Medium.ttf') format('truetype');
+  font-family: 'Alibaba PuHuiTi 3.0';
+  src: url('/fonts/AlibabaPuHuiTi-3-65-Medium.ttf') format('truetype');
   font-weight: 500;
   font-display: swap;
 }
 @font-face {
-  font-family: 'Chill Round Gothic';
-  src: url('/fonts/ChillRoundGothic_Bold.ttf') format('truetype');
+  font-family: 'Alibaba PuHuiTi 3.0';
+  src: url('/fonts/AlibabaPuHuiTi-3-75-SemiBold.ttf') format('truetype');
+  font-weight: 600;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Alibaba PuHuiTi 3.0';
+  src: url('/fonts/AlibabaPuHuiTi-3-85-Bold.ttf') format('truetype');
   font-weight: 700;
   font-display: swap;
 }
@@ -72,7 +78,7 @@
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
 body {
-  font-family: var(--font-ui, 'Chill Round Gothic', 'Microsoft YaHei UI', sans-serif);
+  font-family: var(--font-ui, 'Alibaba PuHuiTi 3.0', 'Microsoft YaHei UI', sans-serif);
   background: var(--bg);
   color: var(--text);
   overflow: hidden;
