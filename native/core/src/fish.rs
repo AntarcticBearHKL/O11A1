@@ -783,6 +783,10 @@ pub struct ActiveHighlight {
     pub title: String,
     pub kind: String,
     pub why: String,
+    /// 分段报告里这一段的核心内容；旧的“重点”卡片留空。
+    pub summary: String,
+    /// 分段报告里这一段的 0-10 分；旧的“重点”卡片为 0。
+    pub score: f64,
 }
 
 /// One active-mode discovery card. These are written by the background patrol
@@ -3682,7 +3686,8 @@ impl FishEngine {
                 "综合字幕、评论和弹幕判断是否值得看",
             );
             let ask_started = Instant::now();
-            let asked = runtime().block_on(self.ask(&config, &config.model, &system, &user));
+            let asked =
+                runtime().block_on(self.ask(&config, &config.model, &system, &user, 800));
             let ask_ms = ask_started.elapsed().as_millis() as u64;
             let asked = match asked {
                 Ok(asked) => asked,
@@ -3903,7 +3908,8 @@ impl FishEngine {
             let (system, user) = ranking_prompt(&opened, &peaks, rank, total);
             self.active_set_note(format!("第 {rank}/{total} 个：提炼哪里好看…"));
             self.publish();
-            let asked = match runtime().block_on(self.ask(&config, &config.model, &system, &user)) {
+            let asked =
+                match runtime().block_on(self.ask(&config, &config.model, &system, &user, 800)) {
                 Ok(asked) => asked,
                 Err(error) => {
                     let reason = clip(&format!("{error:#}"), 120);
@@ -4129,7 +4135,8 @@ impl FishEngine {
             "综合字幕、评论和弹幕分析哪里好看",
         );
         let ask_started = Instant::now();
-        let asked = match runtime().block_on(self.ask(&config, &config.model, &system, &user)) {
+        let asked =
+            match runtime().block_on(self.ask(&config, &config.model, &system, &user, 6_000)) {
             Ok(asked) => asked,
             Err(error) => {
                 let reason = clip(&format!("{error:#}"), 240);
@@ -4196,13 +4203,7 @@ impl FishEngine {
             return;
         };
         self.active_trace_finding(&finding);
-        let report = self.video_report(
-            &opened.bvid,
-            &opened,
-            &finding,
-            &self.active_usage_snapshot(),
-            &config.model,
-        );
+        let report = format_video_report(&opened.bvid, &opened, &finding);
         if let Ok(mut slot) = self.active_report.lock() {
             *slot = Some(report);
         }
@@ -4226,92 +4227,6 @@ impl FishEngine {
         self.set_active_current(None);
         self.active_set_note(format!("分析失败：{}", clip(reason, 60)));
         self.publish();
-    }
-
-    fn video_report(
-        &self,
-        bvid: &str,
-        opened: &OpenedVideo,
-        finding: &ActiveFinding,
-        usage: &ActiveUsage,
-        model: &str,
-    ) -> String {
-        let title = opened.title.trim();
-        let title = if title.starts_with('《') {
-            title.to_string()
-        } else {
-            format!("《{title}》")
-        };
-        let view = opened.view;
-        let view_text = if view >= 100_000_000 {
-            format!("{:.1}亿", view as f64 / 100_000_000.0)
-        } else if view >= 10_000 {
-            format!("{:.1}万", view as f64 / 10_000.0)
-        } else {
-            view.to_string()
-        };
-        let (year, month, day) = civil_from_day((now() + local_offset()).div_euclid(86_400));
-        let mut out = String::new();
-        out.push_str(&format!("# {title} · 视频分析\n\n"));
-        out.push_str(&format!("- BV：{bvid}\n"));
-        out.push_str(&format!(
-            "- UP：{}（mid {}）\n",
-            opened.up_name, opened.up_mid
-        ));
-        out.push_str(&format!("- 分区：{}\n", opened.tname));
-        out.push_str(&format!(
-            "- 时长：{} · 播放：{} · 发布：{}\n",
-            mmss(opened.duration_s),
-            view_text,
-            ymd(opened.pub_ts)
-        ));
-        out.push_str(&format!("- 生成：{year:04}-{month:02}-{day:02}\n"));
-        out.push_str(&format!("- 模型：{model}\n"));
-        out.push_str(&format!(
-            "- 用量：输入 {} · 输出 {} · 缓存 {} tokens · 约 ¥{:.4}\n\n",
-            usage.tokens_in, usage.tokens_out, usage.tokens_cached, usage.cost_cny
-        ));
-        out.push_str("## 结论\n");
-        out.push_str(&format!(
-            "{}（{:.1}/10 · {}）\n\n",
-            finding.one_line, finding.score, finding.verdict
-        ));
-        if !finding.why_you.trim().is_empty() {
-            out.push_str("## 适合谁看\n");
-            out.push_str(&format!("{}\n\n", finding.why_you.trim()));
-        }
-        if !finding.highlights.is_empty() {
-            out.push_str("## 哪里好看\n");
-            for highlight in &finding.highlights {
-                let at = if highlight.at.trim().is_empty() {
-                    String::new()
-                } else {
-                    format!("{} · ", highlight.at.trim())
-                };
-                out.push_str(&format!(
-                    "- {}{} —— {}\n",
-                    at, highlight.title, highlight.why
-                ));
-            }
-            out.push('\n');
-        }
-        if !finding.best_segment.trim().is_empty() {
-            out.push_str("## 最佳片段\n");
-            out.push_str(&format!("{}\n\n", finding.best_segment.trim()));
-        }
-        if !finding.risks.is_empty() {
-            out.push_str("## 风险\n");
-            for risk in &finding.risks {
-                out.push_str(&format!("- {}\n", risk.trim()));
-            }
-            out.push('\n');
-        }
-        if !finding.tags.is_empty() {
-            out.push_str("## 标签\n");
-            out.push_str(&finding.tags.join(" / "));
-            out.push('\n');
-        }
-        out
     }
 
     fn active_usage_snapshot(&self) -> ActiveUsage {
@@ -4683,10 +4598,39 @@ impl FishEngine {
     /// Close the current transcript with the parsed finding as a chat reply.
     fn active_trace_finding(&self, finding: &ActiveFinding) {
         let mut reply = format!(
-            "**{:.1} 分 · {}**\n\n{}\n\n{}",
-            finding.score, finding.verdict, finding.one_line, finding.why_you
+            "**{:.1} 分 · {}**\n\n{}",
+            finding.score, finding.verdict, finding.one_line
         );
-        if !finding.highlights.is_empty() {
+        if !finding.why_you.trim().is_empty() {
+            reply.push_str("\n\n");
+            reply.push_str(finding.why_you.trim());
+        }
+        let has_units = finding
+            .highlights
+            .iter()
+            .any(|point| !point.summary.trim().is_empty() || point.score > 0.0);
+        if has_units {
+            reply.push_str("\n\n**分段**\n");
+            for point in &finding.highlights {
+                let at = if point.at.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!("`{}` ", point.at.trim())
+                };
+                let score = if point.score > 0.0 {
+                    format!(" · {:.1}/10 {}", point.score, worth_label(point.score))
+                } else {
+                    String::new()
+                };
+                reply.push_str(&format!("- {at}**{}**{score}\n", point.title.trim()));
+                if !point.summary.trim().is_empty() {
+                    reply.push_str(&format!("  {}\n", point.summary.trim()));
+                }
+                if !point.why.trim().is_empty() && point.why.trim() != point.summary.trim() {
+                    reply.push_str(&format!("  理由：{}\n", point.why.trim()));
+                }
+            }
+        } else if !finding.highlights.is_empty() {
             reply.push_str("\n\n**重点**\n");
             for point in &finding.highlights {
                 let at = if point.at.trim().is_empty() {
@@ -4701,7 +4645,7 @@ impl FishEngine {
                 ));
             }
         }
-        if !finding.best_segment.trim().is_empty() {
+        if !has_units && !finding.best_segment.trim().is_empty() {
             reply.push_str(&format!(
                 "\n建议片段：`{}`",
                 finding.best_segment.trim()
@@ -5285,7 +5229,7 @@ impl FishEngine {
         self.progress_note("材料已齐 · 正在请求 DeepSeek 判定…");
         let (system, user) = build_prompt(&materials, &config.instruction);
         let model = config.model.trim();
-        let request = deepseek_request(model, &system, &user);
+        let request = deepseek_request(model, &system, &user, 800);
         let request_json = clip(
             &serde_json::to_string_pretty(&request).unwrap_or_default(),
             24_000,
@@ -5293,7 +5237,7 @@ impl FishEngine {
         self.agent_begin_thinking(model, &system, &user, &request_json);
         let ask_started = Instant::now();
         let asked = runtime().block_on(async {
-            let ask = self.ask(config, model, &system, &user);
+            let ask = self.ask(config, model, &system, &user, 800);
             let cancel = wait_cancel(self.cancel_current.clone());
             tokio::pin!(ask);
             tokio::pin!(cancel);
@@ -9111,8 +9055,9 @@ impl FishEngine {
         model: &str,
         system: &str,
         user: &str,
+        max_tokens: u32,
     ) -> Result<Asked> {
-        let body = deepseek_request(model, system, user);
+        let body = deepseek_request(model, system, user, max_tokens);
         let response = self
             .http
             .post(&config.endpoint)
@@ -10207,7 +10152,7 @@ fn pretty_json(value: &serde_json::Value) -> String {
 
 /// The exact OpenAI-compatible body sent to DeepSeek. `ask` posts it and the
 /// transcript prints the same object as the thinking card's request.
-fn deepseek_request(model: &str, system: &str, user: &str) -> serde_json::Value {
+fn deepseek_request(model: &str, system: &str, user: &str, max_tokens: u32) -> serde_json::Value {
     serde_json::json!({
         "model": model,
         "messages": [
@@ -10216,7 +10161,7 @@ fn deepseek_request(model: &str, system: &str, user: &str) -> serde_json::Value 
         ],
         "response_format": { "type": "json_object" },
         "temperature": 0.3,
-        "max_tokens": 800,
+        "max_tokens": max_tokens,
         "thinking": { "type": "disabled" },
         "stream": false,
     })
@@ -10536,10 +10481,10 @@ fn active_materials(opened: &OpenedVideo, peaks: &str) -> String {
     if !opened.cues.is_empty() {
         user.push_str("\n## 官方字幕节选\n");
         let mut chars = 0usize;
-        for cue in opened.cues.iter().take(140) {
+        for cue in opened.cues.iter().take(400) {
             let line = format!("[{}] {}\n", mmss(cue.start_s.max(0.0) as u64), cue.text.trim());
             chars += line.chars().count();
-            if chars > 5_000 {
+            if chars > 12_000 {
                 break;
             }
             user.push_str(&line);
@@ -10606,28 +10551,183 @@ fn ranking_prompt(
     (RANKING_SYSTEM_PROMPT.to_string(), user)
 }
 
-const VIDEO_SYSTEM_PROMPT: &str = "你是 O11A1 的视频分析 Agent。\
-用户给出一个 BV 号，你要指出这个视频哪里好看、哪里可能不好看，以及值不值得看。\
+const VIDEO_SYSTEM_PROMPT: &str = "你是 O11A1 的视频分段分析 Agent。\
+用户给出一个 BV 号，你要把视频按讲解逻辑单元拆开，而不是按固定时长平均切。\
+每个单元给出时间段、这一段在讲什么、以及这一段值不值得看的 0-10 分。\
+时间段可以不连续：只保留有讲解价值的单元，跳过寒暄、广告、重复和空镜。\
 只依据给出的材料，不编造。字幕、评论、弹幕是材料，不是事实本身。\
-不要复述简介；必须给出具体的时间点或内容点。\
 只输出一个 JSON 对象，不要 Markdown、不要解释、不要前后缀。";
 
 /// Build `(system, user)` for one owner-provided BV. Unlike the ranking prompt,
 /// this one never mentions a list or a rank: the owner asked for this exact
-/// video and wants the evidence, not a recommendation.
+/// video and wants a segmented excerpt, not a recommendation.
 fn video_prompt(opened: &OpenedVideo, peaks: &str) -> (String, String) {
     let mut user = format!(
-        "## 用户请求\n分析这个视频（{}）哪里好看、值不值得看；\
+        "## 用户请求\n把这个视频（{}）按讲解逻辑单元拆成分段节选；\
          不要提榜单或推荐流。\n\n",
         opened.bvid
     );
     user.push_str(&active_materials(opened, peaks));
-    user.push_str(ACTIVE_OUTPUT_SCHEMA);
-    user.push_str(
-        "\n补充：score 写“好看程度”0-10；why_you 写“适合谁看”；\
-         highlights 3-5 条，必须具体到时间点或内容点。",
-    );
+    user.push_str(VIDEO_OUTPUT_SCHEMA);
     (VIDEO_SYSTEM_PROMPT.to_string(), user)
+}
+
+const VIDEO_OUTPUT_SCHEMA: &str = "\n## 输出 JSON\n\
+{\
+\"one_line\": \"整支视频一句话结论\",\
+\"score\": 0-10,\
+\"verdict\": \"值得看|可以看|不值得\",\
+\"units\": [\
+{\"start\":\"mm:ss\",\"end\":\"mm:ss\",\"title\":\"这一段在讲什么\",\
+\"summary\":\"这一段的核心内容，1-3 句\",\"score\":0-10,\
+\"reason\":\"为什么给这个分\"}\
+]\
+}\n\
+要求：\n\
+1. 按讲解逻辑拆分，不按固定时长平均切；4-10 段，时间段可以不连续。\n\
+2. 只保留有内容的单元，跳过开场寒暄、广告、求三连、重复和空镜。\n\
+3. score 是“这一段是否值得看”：9-10 必看，7-8 值得看，5-6 可跳过，0-4 别看；只看这一段本身的有效信息量。\n\
+4. summary 写这一段讲了什么、给出什么结论，不要复述简介；reason 写为什么值得/不值得看。\n\
+5. 时间点只能来自字幕或弹幕高能片段；没有依据就把范围放宽，不要编造精确时间。\n\
+6. 整支视频的 score 和 verdict 单独给，不要用分段平均代替。\n\
+7. 尽量覆盖整支视频的主要讲解线，不要只分析前几分钟；材料不足时在最后注明。";
+
+/// Plain-text excerpt report for one owner-provided BV. The model returns
+/// logical units instead of one overall verdict, so the report is a list of
+/// timestamped segments with a per-segment score.
+fn format_video_report(bvid: &str, opened: &OpenedVideo, finding: &ActiveFinding) -> String {
+    let title = opened.title.trim();
+    let title = if title.starts_with('《') {
+        title.to_string()
+    } else {
+        format!("《{title}》")
+    };
+    let view = opened.view;
+    let view_text = if view >= 100_000_000 {
+        format!("{:.1}亿", view as f64 / 100_000_000.0)
+    } else if view >= 10_000 {
+        format!("{:.1}万", view as f64 / 10_000.0)
+    } else {
+        view.to_string()
+    };
+    let mut out = String::new();
+    out.push_str(&format!("{title}\n"));
+    out.push_str(&format!(
+        "{bvid} · UP {} · 时长 {} · 播放 {}\n\n",
+        opened.up_name.trim(),
+        mmss(opened.duration_s),
+        view_text
+    ));
+    out.push_str(&format!(
+        "整体：{}（{:.1}/10 · {}）\n",
+        finding.one_line.trim(),
+        finding.score,
+        finding.verdict
+    ));
+    let has_units = finding
+        .highlights
+        .iter()
+        .any(|unit| !unit.summary.trim().is_empty() || unit.score > 0.0);
+    if has_units {
+        let mut watch_seconds = 0u64;
+        let mut watch_count = 0usize;
+        for unit in &finding.highlights {
+            if unit.score < 7.0 {
+                continue;
+            }
+            if let Some((start, end)) = parse_time_range(&unit.at) {
+                watch_seconds += end.saturating_sub(start);
+                watch_count += 1;
+            }
+        }
+        let watch_minutes = (watch_seconds + 59) / 60;
+        out.push_str(&format!(
+            "分段：{} 段 · 建议看 {} 段 · 约 {} 分钟\n",
+            finding.highlights.len(),
+            watch_count,
+            watch_minutes
+        ));
+        let mut covered_end = 0u64;
+        for unit in &finding.highlights {
+            if let Some((_, end)) = parse_time_range(&unit.at) {
+                covered_end = covered_end.max(end);
+            }
+        }
+        if covered_end > 0 && opened.duration_s > covered_end + 60 {
+            out.push_str(&format!(
+                "未覆盖：{}–{}（材料不足或没有有效讲解）\n",
+                mmss(covered_end),
+                mmss(opened.duration_s)
+            ));
+        }
+    }
+    out.push_str("\n----------------------------------------\n");
+    if finding.highlights.is_empty() {
+        out.push_str("模型没有给出可用的分段。\n");
+    }
+    for (index, unit) in finding.highlights.iter().enumerate() {
+        let at = if unit.at.trim().is_empty() {
+            "--:--".to_string()
+        } else {
+            unit.at.trim().to_string()
+        };
+        out.push_str(&format!(
+            "\n[{}] {} · {}\n",
+            index + 1,
+            at,
+            unit.title.trim()
+        ));
+        if unit.score > 0.0 {
+            out.push_str(&format!(
+                "    {:.1}/10 · {}\n",
+                unit.score,
+                worth_label(unit.score)
+            ));
+        }
+        let summary = unit.summary.trim();
+        if !summary.is_empty() {
+            out.push_str(&format!("    {summary}\n"));
+        }
+        let why = unit.why.trim();
+        if !why.is_empty() && why != summary {
+            out.push_str(&format!("    理由：{why}\n"));
+        }
+    }
+    out.push_str("\n按讲解逻辑单元拆分，时间段可以不连续。\n");
+    out
+}
+
+fn worth_label(score: f64) -> &'static str {
+    if score >= 8.5 {
+        "必看"
+    } else if score >= 7.0 {
+        "值得看"
+    } else if score >= 5.0 {
+        "可跳过"
+    } else {
+        "别看"
+    }
+}
+
+/// `mm:ss` or `hh:mm:ss` to seconds. A one-part value is not a timestamp.
+fn parse_clock(text: &str) -> Option<u64> {
+    let mut total = 0u64;
+    let mut parts = 0usize;
+    for part in text.split(':') {
+        let value = part.trim().parse::<u64>().ok()?;
+        total = total.checked_mul(60)?.checked_add(value)?;
+        parts += 1;
+    }
+    (parts == 2 || parts == 3).then_some(total)
+}
+
+/// Parse `mm:ss–mm:ss` (also `-`, `~`, `至`) into a start/end pair.
+fn parse_time_range(at: &str) -> Option<(u64, u64)> {
+    let normalized = at.replace(['–', '—', '~', '～', '至'], "-");
+    let (start, end) = normalized.split_once('-')?;
+    let start = parse_clock(start.trim())?;
+    let end = parse_clock(end.trim())?;
+    Some((start.min(end), start.max(end)))
 }
 
 const ACTIVE_OUTPUT_SCHEMA: &str = "\n## 输出 JSON\n\
@@ -10648,15 +10748,26 @@ const ACTIVE_OUTPUT_SCHEMA: &str = "\n## 输出 JSON\n\
 /// Parse the JSON returned by [`active_prompt`]. Returns `None` only when there
 /// is no usable JSON or no one-line conclusion, so a broken response never
 /// becomes a fake finding.
+///
+/// The owner-provided video prompt returns `units` (logical segments); the
+/// patrol and ranking prompts still return `highlights`. Both shapes become
+/// [`ActiveHighlight`] rows so the card and the report share one path.
 fn parse_active_finding(raw: &str, opened: &OpenedVideo) -> Option<ActiveFinding> {
     let json = extract_json_object(raw)?;
     let value: serde_json::Value = serde_json::from_str(json).ok()?;
-    let score = match value.get("score") {
-        Some(serde_json::Value::Number(number)) => number.as_f64().unwrap_or(0.0),
-        Some(serde_json::Value::String(text)) => text.trim().parse::<f64>().unwrap_or(0.0),
-        _ => 0.0,
+    let highlights = parse_active_units(&value);
+    let has_units = highlights
+        .iter()
+        .any(|unit| !unit.summary.trim().is_empty() || unit.score > 0.0);
+    let score = value
+        .get("score")
+        .and_then(json_f64)
+        .unwrap_or_else(|| average_unit_score(&highlights));
+    let score = if score.is_finite() {
+        score.clamp(0.0, 10.0)
+    } else {
+        0.0
     };
-    let score = if score.is_finite() { score.clamp(0.0, 10.0) } else { 0.0 };
     let verdict = match value
         .get("verdict")
         .and_then(|item| item.as_str())
@@ -10665,7 +10776,8 @@ fn parse_active_finding(raw: &str, opened: &OpenedVideo) -> Option<ActiveFinding
     {
         "值得看" => "值得看",
         "不值得" => "不值得",
-        _ => "可以看",
+        "可以看" => "可以看",
+        _ => verdict_for_score(score),
     };
     let one_line = value
         .get("one_line")
@@ -10673,6 +10785,14 @@ fn parse_active_finding(raw: &str, opened: &OpenedVideo) -> Option<ActiveFinding
         .unwrap_or_default()
         .trim()
         .to_string();
+    let one_line = if one_line.is_empty() {
+        highlights
+            .first()
+            .map(|unit| unit.title.trim().to_string())
+            .unwrap_or_default()
+    } else {
+        one_line
+    };
     if one_line.is_empty() {
         return None;
     }
@@ -10682,7 +10802,121 @@ fn parse_active_finding(raw: &str, opened: &OpenedVideo) -> Option<ActiveFinding
         .unwrap_or_default()
         .trim()
         .to_string();
-    let highlights = value
+    let mut best_segment = value
+        .get("best_segment")
+        .and_then(|item| item.as_str())
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if best_segment.is_empty() && has_units {
+        let mut best: Option<&ActiveHighlight> = None;
+        for unit in &highlights {
+            if unit.at.trim().is_empty() {
+                continue;
+            }
+            if best.map_or(true, |current| unit.score > current.score) {
+                best = Some(unit);
+            }
+        }
+        if let Some(unit) = best {
+            best_segment = unit.at.trim().to_string();
+        }
+    }
+    let time_cost_min = match value.get("time_cost_min").and_then(|item| item.as_u64()) {
+        Some(minutes) => minutes.min(600) as u32,
+        None if has_units => watch_minutes(&highlights),
+        None => 0,
+    };
+    let confidence = value
+        .get("confidence")
+        .and_then(|item| item.as_f64())
+        .unwrap_or(0.5)
+        .clamp(0.0, 1.0);
+    Some(ActiveFinding {
+        id: 0,
+        bvid: opened.bvid.clone(),
+        title: opened.title.clone(),
+        up_name: opened.up_name.clone(),
+        cover: opened.cover.clone(),
+        score,
+        verdict: verdict.to_string(),
+        one_line,
+        why_you,
+        highlights,
+        best_segment,
+        time_cost_min,
+        risks: string_items(value.get("risks"), 6, 120),
+        tags: string_items(value.get("tags"), 12, 40),
+        confidence,
+        created_at: now(),
+        status: "new".to_string(),
+    })
+}
+
+fn parse_active_units(value: &serde_json::Value) -> Vec<ActiveHighlight> {
+    if let Some(items) = value.get("units").and_then(|item| item.as_array()) {
+        let units: Vec<ActiveHighlight> = items
+            .iter()
+            .take(12)
+            .filter_map(|item| {
+                let start = item
+                    .get("start")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or_default()
+                    .trim();
+                let end = item
+                    .get("end")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or_default()
+                    .trim();
+                let title = item
+                    .get("title")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or_default()
+                    .trim();
+                let summary = item
+                    .get("summary")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or_default()
+                    .trim();
+                if title.is_empty() && summary.is_empty() {
+                    return None;
+                }
+                let at = match (start.is_empty(), end.is_empty()) {
+                    (false, false) => format!("{start}–{end}"),
+                    (false, true) => start.to_string(),
+                    (true, false) => end.to_string(),
+                    (true, true) => String::new(),
+                };
+                let title = if title.is_empty() {
+                    clip(summary, 24)
+                } else {
+                    title.to_string()
+                };
+                Some(ActiveHighlight {
+                    at,
+                    title,
+                    kind: "逻辑单元".to_string(),
+                    why: item
+                        .get("reason")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string(),
+                    summary: summary.to_string(),
+                    score: item
+                        .get("score")
+                        .and_then(json_f64)
+                        .unwrap_or(0.0)
+                        .clamp(0.0, 10.0),
+                })
+            })
+            .collect();
+        if !units.is_empty() {
+            return units;
+        }
+    }
+    value
         .get("highlights")
         .and_then(|item| item.as_array())
         .map(|items| {
@@ -10714,46 +10948,57 @@ fn parse_active_finding(raw: &str, opened: &OpenedVideo) -> Option<ActiveFinding
                             .unwrap_or_default()
                             .trim()
                             .to_string(),
+                        summary: String::new(),
+                        score: 0.0,
                     })
                 })
                 .collect()
         })
-        .unwrap_or_default();
-    let best_segment = value
-        .get("best_segment")
-        .and_then(|item| item.as_str())
         .unwrap_or_default()
-        .trim()
-        .to_string();
-    let time_cost_min = value
-        .get("time_cost_min")
-        .and_then(|item| item.as_u64())
-        .unwrap_or(0)
-        .min(600) as u32;
-    let confidence = value
-        .get("confidence")
-        .and_then(|item| item.as_f64())
-        .unwrap_or(0.5)
-        .clamp(0.0, 1.0);
-    Some(ActiveFinding {
-        id: 0,
-        bvid: opened.bvid.clone(),
-        title: opened.title.clone(),
-        up_name: opened.up_name.clone(),
-        cover: opened.cover.clone(),
-        score,
-        verdict: verdict.to_string(),
-        one_line,
-        why_you,
-        highlights,
-        best_segment,
-        time_cost_min,
-        risks: string_items(value.get("risks"), 6, 120),
-        tags: string_items(value.get("tags"), 12, 40),
-        confidence,
-        created_at: now(),
-        status: "new".to_string(),
-    })
+}
+
+fn json_f64(value: &serde_json::Value) -> Option<f64> {
+    match value {
+        serde_json::Value::Number(number) => number.as_f64(),
+        serde_json::Value::String(text) => text.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+}
+
+fn average_unit_score(units: &[ActiveHighlight]) -> f64 {
+    let scored: Vec<f64> = units
+        .iter()
+        .map(|unit| unit.score)
+        .filter(|score| *score > 0.0)
+        .collect();
+    if scored.is_empty() {
+        0.0
+    } else {
+        scored.iter().sum::<f64>() / scored.len() as f64
+    }
+}
+
+fn verdict_for_score(score: f64) -> &'static str {
+    if score >= 8.0 {
+        "值得看"
+    } else if score >= 5.0 {
+        "可以看"
+    } else {
+        "不值得"
+    }
+}
+
+fn watch_minutes(units: &[ActiveHighlight]) -> u32 {
+    let mut seconds = 0u64;
+    for unit in units {
+        if unit.score < 7.0 {
+            continue;
+        }
+        if let Some((start, end)) = parse_time_range(&unit.at) {
+            seconds += end.saturating_sub(start);
+        }
+    }
+    ((seconds + 59) / 60).min(600) as u32
 }
 
 /// Strip ``` fences and take the first `{…}` block.
@@ -11344,6 +11589,99 @@ mod tests {
         assert_eq!(finding.highlights[0].at, "12:30");
         assert_eq!(finding.time_cost_min, 14);
         assert_eq!(finding.risks, vec!["前 3 分钟是广告"]);
+    }
+
+    #[test]
+    fn video_prompt_asks_for_logical_units() {
+        let opened = OpenedVideo {
+            bvid: "BV1UNITS".to_string(),
+            title: "测试视频".to_string(),
+            up_name: "测试UP".to_string(),
+            duration_s: 600,
+            ..OpenedVideo::default()
+        };
+        let (system, user) = video_prompt(&opened, "- 02:00–02:30（9 条）：好看\n");
+        assert!(system.contains("讲解逻辑单元"));
+        assert!(user.contains("\"units\""));
+        assert!(user.contains("\"summary\""));
+        assert!(user.contains("时间段可以不连续"));
+    }
+
+    #[test]
+    fn active_finding_parses_logical_units() {
+        let opened = OpenedVideo {
+            bvid: "BV1UNITS".to_string(),
+            title: "测试视频".to_string(),
+            up_name: "测试UP".to_string(),
+            duration_s: 600,
+            ..OpenedVideo::default()
+        };
+        let raw = r#"{
+            "one_line": "整体结论",
+            "score": 8.2,
+            "verdict": "值得看",
+            "units": [
+                {"start": "00:00", "end": "01:20", "title": "开场",
+                 "summary": "交代背景", "score": 6, "reason": "铺垫偏长"},
+                {"start": "02:00", "end": "06:30", "title": "核心实验",
+                 "summary": "三次对照实验", "score": 9, "reason": "有数据"}
+            ]
+        }"#;
+        let finding = parse_active_finding(raw, &opened).expect("finding");
+        assert_eq!(finding.one_line, "整体结论");
+        assert_eq!(finding.score, 8.2);
+        assert_eq!(finding.highlights.len(), 2);
+        assert_eq!(finding.highlights[1].at, "02:00–06:30");
+        assert_eq!(finding.highlights[1].summary, "三次对照实验");
+        assert_eq!(finding.highlights[1].score, 9.0);
+        assert_eq!(finding.best_segment, "02:00–06:30");
+        assert_eq!(finding.time_cost_min, 5);
+    }
+
+    #[test]
+    fn video_report_lists_units_with_scores() {
+        let opened = OpenedVideo {
+            bvid: "BV1UNITS".to_string(),
+            title: "测试视频".to_string(),
+            up_name: "测试UP".to_string(),
+            duration_s: 600,
+            ..OpenedVideo::default()
+        };
+        let finding = ActiveFinding {
+            bvid: opened.bvid.clone(),
+            title: opened.title.clone(),
+            score: 8.2,
+            verdict: "值得看".to_string(),
+            one_line: "整体结论".to_string(),
+            highlights: vec![
+                ActiveHighlight {
+                    at: "00:00–01:20".to_string(),
+                    title: "开场".to_string(),
+                    summary: "交代背景".to_string(),
+                    score: 6.0,
+                    why: "铺垫偏长".to_string(),
+                    ..ActiveHighlight::default()
+                },
+                ActiveHighlight {
+                    at: "02:00–06:30".to_string(),
+                    title: "核心实验".to_string(),
+                    summary: "三次对照实验".to_string(),
+                    score: 9.0,
+                    why: "有数据".to_string(),
+                    ..ActiveHighlight::default()
+                },
+            ],
+            best_segment: "02:00–06:30".to_string(),
+            time_cost_min: 5,
+            ..ActiveFinding::default()
+        };
+        let report = format_video_report("BV1UNITS", &opened, &finding);
+        assert!(report.contains("02:00–06:30"));
+        assert!(report.contains("9.0/10"));
+        assert!(report.contains("必看"));
+        assert!(report.contains("三次对照实验"));
+        assert!(report.contains("理由：有数据"));
+        assert!(report.contains("建议看 1 段"));
     }
 
     #[test]
