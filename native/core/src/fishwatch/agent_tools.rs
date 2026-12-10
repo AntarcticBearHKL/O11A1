@@ -1,4 +1,4 @@
-//! The tool surface of the continuous 养鱼 agent.
+﻿//! The tool surface of the continuous 养鱼 agent.
 //!
 //! This is deliberately separate from the six fixed watch-plan steps in
 //! [`super::tool`]: the agent now chooses its own video, reads the full comment
@@ -69,6 +69,12 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
             label: "分段切片",
             description: "按间隔抽帧并固定填满 30 帧（6×5）；结束时间自动推导，只有片尾不足才截断。",
             timeout_s: 600,
+        },
+        AgentToolSpec {
+            name: "make_montage",
+            label: "生产混剪",
+            description: "把同一视频的多个时间段剪成一条混剪，段间 0.3 秒交叉淡化；后台生成到赛博湖泊，不阻塞对话。",
+            timeout_s: 30,
         },
         AgentToolSpec {
             name: "video_peaks",
@@ -243,6 +249,7 @@ pub fn tool_label(name: &str) -> &'static str {
         "danmaku" => "弹幕",
         "comments" => "评论",
         "watch_clip" => "分段切片",
+        "make_montage" => "生产混剪",
         "rate_video" => "点评打分",
         "search_videos" => "搜索视频",
         "search_users" => "搜索 UP",
@@ -450,6 +457,7 @@ pub fn active_tool_definitions() -> serde_json::Value {
         "video_peaks",
         "search_in_video",
         "watch_clip",
+        "make_montage",
     ];
     if let Some(items) = tools.as_array_mut() {
         items.retain(|tool| {
@@ -519,6 +527,37 @@ fn submit_report_tool() -> serde_json::Value {
 /// its fixed four-step surface.
 fn extra_chat_tools() -> serde_json::Value {
     serde_json::json!([
+        {
+            "type": "function",
+            "function": {
+                "name": "make_montage",
+                "description": "把同一个视频的多个时间段剪成一条混剪，段间默认 0.3 秒交叉淡化；后台生成到赛博湖泊，不阻塞对话。省略 bvid 时用当前打开的视频。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "bvid": { "type": "string", "description": "省略时用当前打开的视频" },
+                        "title": { "type": "string", "description": "混剪标题，省略时用视频标题 + 值得看混剪" },
+                        "transition_s": { "type": "number", "minimum": 0.1, "maximum": 0.5, "description": "段间交叉淡化秒数，默认 0.3" },
+                        "segments": {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": 6,
+                            "description": "按播放顺序排列的时间段，单段至少 1 秒，总长最多 90 秒",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "start_s": { "type": "number", "minimum": 0 },
+                                    "end_s": { "type": "number", "minimum": 1 },
+                                    "title": { "type": "string" }
+                                },
+                                "required": ["start_s", "end_s"]
+                            }
+                        }
+                    },
+                    "required": ["segments"]
+                }
+            }
+        },
         {
             "type": "function",
             "function": {
@@ -1498,6 +1537,7 @@ mod tests {
         let chat = names(&chat_tool_definitions());
         let watch = names(&tool_definitions());
         for name in [
+            "make_montage",
             "subtitles",
             "danmaku",
             "comments",
@@ -1537,8 +1577,9 @@ mod tests {
             assert!(!chat.iter().any(|item| item == removed), "chat schema kept {removed}");
         }
         assert!(watch.iter().any(|item| item == "rate_video"), "watch schema lost rate_video");
-        assert_eq!(chat.len(), 34);
+        assert_eq!(chat.len(), 35);
         assert_eq!(tool_label("web_search"), "网页搜索");
+        assert_eq!(tool_label("make_montage"), "生产混剪");
         assert_eq!(tool_label("video_peaks"), "高能时刻");
         assert_eq!(tool_label("history"), "历史");
         assert_eq!(tool_label("favorites"), "收藏夹");

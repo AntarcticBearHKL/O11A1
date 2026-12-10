@@ -58,6 +58,7 @@ use crate::fishwatch::agent::{AgentImageView, AgentReplyView, AgentStepView, Age
 use crate::fishwatch::agent_tools::{self, Candidate, OpenedVideo};
 use crate::fishwatch::evidence::{Evidence, StepRecord};
 use crate::fishwatch::frames::lab::{self, MovieSource};
+use crate::fishwatch::montage;
 use crate::fishwatch::steps::StepId;
 use crate::fishwatch::transcript::ConclusionGate;
 use crate::fishwatch::{
@@ -442,6 +443,8 @@ pub struct FishSnapshot {
     pub active_cost_cny: f64,
     /// Markdown report from the last one-shot 热门分析 run.
     pub active_report: Option<String>,
+    /// 赛博湖泊 montage worker: progress and the last finished entry.
+    pub montage: montage::MontageStatus,
 }
 
 /// Model usage accumulated across every video the patrol has judged in this
@@ -2136,6 +2139,7 @@ impl FishEngine {
                 .lock()
                 .ok()
                 .and_then(|report| report.clone()),
+            montage: montage::status(),
             ..FishSnapshot::default()
         };
         let Ok(db) = self.db.lock() else {
@@ -3372,6 +3376,25 @@ impl FishEngine {
         Ok(())
     }
 
+    /// Start one 赛博湖泊 montage. The worker is global: only one montage runs
+    /// at a time, and the UI reads its state from [`FishSnapshot::montage`].
+    pub fn montage_start(&self, session: Arc<Session>, request: montage::MontageRequest) -> Result<()> {
+        let config = self.config()?;
+        montage::start(session, config.watch.ffmpeg.clone(), request)
+    }
+
+    pub fn montage_cancel(&self) {
+        montage::cancel();
+    }
+
+    pub fn montage_list(&self) -> Vec<montage::MontageEntry> {
+        montage::list()
+    }
+
+    pub fn montage_delete(&self, id: &str) -> Result<()> {
+        montage::delete(id)
+    }
+
     /// Ask the patrol loop to stop after the current step.
     pub fn active_stop(&self) {
         self.active_cancel.store(true, Ordering::SeqCst);
@@ -4317,6 +4340,25 @@ impl FishEngine {
             &report,
             state,
         );
+        if state == "done" {
+            if let Some(request) = montage_request_from_highlights(&opened, &finding) {
+                match montage::start(
+                    session.clone(),
+                    config.watch.ffmpeg.clone(),
+                    request,
+                ) {
+                    Ok(()) => {
+                        crate::debug_log(&format!("active montage start bvid={}", opened.bvid));
+                    }
+                    Err(error) => {
+                        crate::debug_log(&format!(
+                            "active montage skipped bvid={} reason={error:#}",
+                            opened.bvid
+                        ));
+                    }
+                }
+            }
+        }
         if let Ok(mut slot) = self.active_report.lock() {
             *slot = Some(report);
         }
@@ -6751,6 +6793,7 @@ impl FishEngine {
             "danmaku" => self.tool_danmaku(session, state, &args),
             "comments" => self.tool_comments(session, state, &args),
             "watch_clip" => self.tool_watch_clip(config, session, state, &args),
+            "make_montage" => self.tool_make_montage(session, state, &args),
             "rate_video" => self.tool_rate_video(state, &args),
             "search_videos" => self.tool_search_videos(session, &args),
             "search_users" => self.tool_search_users(session, &args),
@@ -7177,6 +7220,69 @@ impl FishEngine {
         Ok(plain_tool_outcome(
             output,
             format!("评论 · {} 条 · 共 {} 条", count, total),
+        ))
+    }
+
+    fn tool_make_montage(
+        &self,
+        session: &Arc<Session>,
+        state: &mut AgentRunState,
+        args: &serde_json::Value,
+    ) -> Result<AgentToolOutcome> {
+        let mut bvid = args
+            .get("bvid")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if bvid.is_empty() {
+            if let Some(opened) = state.opened.as_ref() {
+                bvid = opened.bvid.clone();
+            }
+        }
+        if bvid.is_empty() {
+            bail!("make_montage 需要 bvid 或当前打开的视频");
+        }
+        let segments_value = args
+            .get("segments")
+            .cloned()
+            .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+        let segments: Vec<montage::MontageSegment> =
+            serde_json::from_value(segments_value).context("segments 格式不正确")?;
+        if segments.is_empty() {
+            bail!("segments 至少需要一段");
+        }
+        let title = args
+            .get("title")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let transition_s = args
+            .get("transition_s")
+            .and_then(|value| value.as_f64())
+            .unwrap_or(montage::TRANSITION_S);
+        let cid = state
+            .opened
+            .as_ref()
+            .filter(|opened| opened.bvid == bvid)
+            .map(|opened| opened.cid);
+        let config = self.config()?;
+        let request = montage::MontageRequest {
+            bvid: bvid.clone(),
+            cid,
+            title,
+            segments,
+            transition_s,
+        };
+        montage::start(session.clone(), config.watch.ffmpeg.clone(), request)?;
+        Ok(plain_tool_outcome(
+            serde_json::json!({
+                "bvid": bvid,
+                "status": "running",
+                "message": "后台正在生成混剪，完成后会出现在赛博湖泊。",
+            }),
+            "已开始生产赛博混剪".to_string(),
         ))
     }
 
@@ -11763,6 +11869,58 @@ fn parse_active_units(value: &serde_json::Value) -> Vec<ActiveHighlight> {
         .unwrap_or_default()
 }
 
+/// Select the worth-watching units from a fast analysis and turn them into a
+/// 赛博湖泊 request. Segments keep their original time order; only units with
+/// an explicit range and a score of 7+ qualify.
+fn montage_request_from_highlights(
+    opened: &OpenedVideo,
+    finding: &ActiveFinding,
+) -> Option<montage::MontageRequest> {
+    let mut ranges: Vec<(f64, f64, String, f64)> = finding
+        .highlights
+        .iter()
+        .filter_map(|unit| {
+            if unit.score < 7.0 {
+                return None;
+            }
+            let (start, end) = parse_time_range(&unit.at)?;
+            if end <= start {
+                return None;
+            }
+            Some((
+                start as f64,
+                end as f64,
+                unit.title.clone(),
+                unit.score,
+            ))
+        })
+        .collect();
+    if ranges.is_empty() {
+        return None;
+    }
+    ranges.sort_by(|a, b| b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal));
+    ranges.truncate(montage::MAX_SEGMENTS);
+    ranges.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let segments: Vec<montage::MontageSegment> = ranges
+        .into_iter()
+        .map(|(start, end, title, _)| montage::MontageSegment {
+            start_s: start,
+            end_s: end,
+            title,
+        })
+        .collect();
+    if segments.is_empty() {
+        return None;
+    }
+    Some(montage::MontageRequest {
+        bvid: opened.bvid.clone(),
+        cid: Some(opened.cid),
+        title: format!("{} · 值得看混剪", opened.title.trim()),
+        segments,
+        transition_s: montage::TRANSITION_S,
+    })
+}
+
 fn parse_active_dimensions(value: &serde_json::Value) -> Vec<ActiveDimension> {
     let Some(items) = value.get("dimensions").and_then(|item| item.as_array()) else {
         return Vec::new();
@@ -12157,7 +12315,7 @@ async fn wait_cancel(flag: Arc<AtomicBool>) {
     }
 }
 
-fn runtime() -> &'static tokio::runtime::Runtime {
+pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()

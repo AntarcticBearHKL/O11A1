@@ -9869,6 +9869,7 @@ impl Engine {
         let (video_url, audio_url) = clip::source_urls(&self.source);
         let request = clip::ClipRequest {
             title: self.source.title.clone(),
+            bvid: self.source.bvid.clone(),
             video_url,
             audio_url,
             headers: self.source.headers.clone(),
@@ -9886,9 +9887,9 @@ impl Engine {
                 self.clip_end_ms = end;
                 self.clip_saved.clear();
                 self.clip_status = if self.clip_mode == ClipMode::Gif {
-                    "正在生成 GIF…".to_string()
+                    "正在生产赛博琥珀（GIF）…".to_string()
                 } else {
-                    "正在生成视频…".to_string()
+                    "正在生产赛博琥珀（MP4）…".to_string()
                 };
                 self.ui_dirty = true;
             }
@@ -9920,13 +9921,14 @@ impl Engine {
                         self.hwnd,
                         &temp,
                         &self.source.title,
+                        self.source.bvid.as_deref(),
                         self.clip_start_ms,
                         self.clip_end_ms,
                         self.clip_mode,
                     ) {
                         Ok(Some(path)) => {
                             self.clip_saved = path.display().to_string();
-                            self.clip_status = "已保存".to_string();
+                            self.clip_status = "赛博琥珀已保存".to_string();
                             log::line(&format!("clip saved path={}", path.display()));
                         }
                         Ok(None) => {

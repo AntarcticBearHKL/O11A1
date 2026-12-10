@@ -42,6 +42,7 @@ impl ClipMode {
 
 pub struct ClipRequest {
     pub title: String,
+    pub bvid: Option<String>,
     pub video_url: String,
     pub audio_url: Option<String>,
     pub headers: Vec<(String, String)>,
@@ -455,6 +456,7 @@ pub fn save_temp(
     hwnd: HWND,
     temp: &Path,
     title: &str,
+    bvid: Option<&str>,
     start_ms: u64,
     end_ms: u64,
     mode: ClipMode,
@@ -476,6 +478,21 @@ pub fn save_temp(
     };
     std::fs::copy(temp, &path)
         .with_context(|| format!("保存到 {} 失败", path.display()))?;
+    if !path.starts_with(o11a1::fishwatch::montage::amber_dir()) {
+        match o11a1::fishwatch::montage::record_amber(
+            &path,
+            title,
+            bvid,
+            start_ms as f64 / 1000.0,
+            end_ms as f64 / 1000.0,
+        ) {
+            Ok(lake) => crate::log::line(&format!(
+                "clip amber added to lake path={}",
+                lake.display()
+            )),
+            Err(error) => crate::log::line(&format!("clip amber lake copy failed err={error:#}")),
+        }
+    }
     let _ = std::fs::remove_file(temp);
     Ok(Some(path))
 }
@@ -553,7 +570,7 @@ fn save_dialog(hwnd: HWND, default_name: &str, mode: ClipMode) -> Option<PathBuf
     .encode_utf16()
     .collect();
     let extension: Vec<u16> = format!("{}\0", mode.extension()).encode_utf16().collect();
-    let title: Vec<u16> = "保存赛博松树导出\0".encode_utf16().collect();
+    let title: Vec<u16> = "保存赛博琥珀\0".encode_utf16().collect();
     let mut file: Vec<u16> = vec![0; 1024];
     for (index, value) in default_name.encode_utf16().take(file.len() - 1).enumerate() {
         file[index] = value;

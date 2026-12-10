@@ -6281,7 +6281,7 @@ impl Overlay {
             0,
         );
         self.text_box(
-            "截一段视频，或按帧率导出 GIF",
+            "剪一段视频，生产赛博琥珀（MP4 / GIF）",
             Rect {
                 left: geom.panel.left,
                 top: geom.panel.top + 24.0 * s,
@@ -6406,9 +6406,9 @@ impl Overlay {
         );
         self.text_centered(
             if model.clip_exporting {
-                "取消导出"
+                "取消生产"
             } else {
-                "开始导出"
+                "生产赛博琥珀"
             },
             export_rect,
             &self.comment_body_format,
@@ -6441,11 +6441,11 @@ impl Overlay {
             bottom: geom.panel.bottom,
         };
         let status = if !model.clip_saved.is_empty() {
-            format!("已保存：{}", model.clip_saved)
+            format!("赛博琥珀已保存：{}", model.clip_saved)
         } else if !model.clip_status.is_empty() {
             model.clip_status.clone()
         } else {
-            "先填开始和截至位置，再点开始导出。".to_string()
+            "先选开始和截至位置，再生产赛博琥珀。".to_string()
         };
         self.text_box(
             &status,

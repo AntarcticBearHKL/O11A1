@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+﻿import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { call, formatCount } from '../api';
 import { AgentTrace } from '../components/AgentTrace';
 import { IconList } from '../components/Icons';
@@ -180,9 +180,11 @@ function FindingCard({
 function ActiveLoopPane({
   snapshot,
   onRefresh,
+  onOpenLake,
 }: {
   snapshot: any;
   onRefresh: () => void;
+  onOpenLake: () => void;
 }) {
   const [tick, setTick] = useState(0);
   const [lastTick, setLastTick] = useState('');
@@ -206,6 +208,10 @@ function ActiveLoopPane({
   const running = Boolean(snapshot?.active_running);
   const note = String(snapshot?.active_note || '');
   const report = String(snapshot?.active_report || '');
+  const montage = snapshot?.montage || {};
+  const montageLive = Boolean(montage?.running);
+  const activeBvid = String(snapshot?.active_agent?.bvid || '');
+  const montageMatches = !activeBvid || !montage?.job?.bvid || montage.job.bvid === activeBvid;
   const activeMode = String(snapshot?.active_mode || '');
   const fastMode = activeMode === 'fast';
   const agent = (snapshot?.active_agent || null) as FishAgent | null;
@@ -486,6 +492,35 @@ function ActiveLoopPane({
             <pre>{report}</pre>
           </div>
         ) : null}
+        {montageLive || (montage?.job && montageMatches) || (montage?.error && montageMatches) ? (
+          <div className="agent-active-montage">
+            <div className="agent-active-montage-head">
+              <span>{montageLive ? '正在生产值得看混剪' : montage?.error ? '混剪生成失败' : '值得看混剪已生成'}</span>
+              <span>{montageLive ? `${Math.round(Number(montage?.progress || 0))}%` : ''}</span>
+            </div>
+            {montageLive ? (
+              <>
+                <div className="agent-active-montage-bar">
+                  <i style={{ width: `${Math.max(2, Math.min(100, Number(montage?.progress || 0)))}%` }} />
+                </div>
+                <div className="agent-active-montage-foot">
+                  <span>{montage?.note || '准备素材…'}</span>
+                </div>
+              </>
+            ) : montage?.error ? (
+              <div className="agent-active-montage-foot">
+                <span>{montage.error}</span>
+              </div>
+            ) : (
+              <div className="agent-active-montage-foot">
+                <span>
+                  {montage.job?.title || '赛博湖泊混剪'} · {lakeClock(Number(montage.job?.duration_s || 0))}
+                </span>
+                <button type="button" onClick={onOpenLake}>去赛博湖泊</button>
+              </div>
+            )}
+          </div>
+        ) : null}
       </section>
     </main>
   );
@@ -750,9 +785,9 @@ function AgentChat() {
   const [switchingChat, setSwitchingChat] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState('');
   const [panel, setPanel] = useState<'tools' | 'inbox' | 'memory' | 'trace' | null>(null);
-  const [mode, setMode] = useState<'active' | 'chat' | 'watch'>(() => {
+  const [mode, setMode] = useState<'active' | 'chat' | 'watch' | 'lake'>(() => {
     const saved = localStorage.getItem('o11a1:agent-mode');
-    return saved === 'active' || saved === 'watch' ? saved : 'chat';
+    return saved === 'active' || saved === 'watch' || saved === 'lake' ? saved : 'chat';
   });
   const [watchStarting, setWatchStarting] = useState(false);
   const [watchError, setWatchError] = useState('');
@@ -828,13 +863,20 @@ function AgentChat() {
 
   useEffect(() => {
     const activeJob = Boolean(state?.snapshot?.active_running);
+    const montageJob = Boolean(state?.snapshot?.montage?.running);
     const running =
       state?.snapshot?.state === 'Running' ||
       state?.snapshot?.state === 'Waiting' ||
-      activeJob;
+      activeJob ||
+      montageJob;
     const timer = setInterval(() => load(true), running ? 1000 : 3000);
     return () => clearInterval(timer);
-  }, [load, state?.snapshot?.state, state?.snapshot?.active_running]);
+  }, [
+    load,
+    state?.snapshot?.state,
+    state?.snapshot?.active_running,
+    state?.snapshot?.montage?.running,
+  ]);
 
   // No unconditional active.stop: the 主动 tab can now own a legitimate
   // ranking job. A stale patrol from an old build dies with its process.
@@ -956,7 +998,7 @@ function AgentChat() {
     }
   };
 
-  const switchMode = (next: 'active' | 'chat' | 'watch') => {
+  const switchMode = (next: 'active' | 'chat' | 'watch' | 'lake') => {
     setMode(next);
     try {
       localStorage.setItem('o11a1:agent-mode', next);
@@ -1110,6 +1152,15 @@ function AgentChat() {
                 onClick={() => switchMode('watch')}
               >
                 一起看
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'lake'}
+                className={mode === 'lake' ? 'on' : ''}
+                onClick={() => switchMode('lake')}
+              >
+                赛博湖泊
               </button>
             </div>
             {mode === 'chat' && tokensTotal > 0 ? (
@@ -1346,8 +1397,14 @@ function AgentChat() {
               onExtend={(positionS) => void extendWatch(positionS)}
               onOpenChat={() => switchMode('chat')}
             />
+          ) : mode === 'lake' ? (
+            <LakePane snapshot={snapshot} onRefresh={() => void load(true)} />
           ) : (
-            <ActiveLoopPane snapshot={snapshot} onRefresh={() => void load(true)} />
+            <ActiveLoopPane
+              snapshot={snapshot}
+              onRefresh={() => void load(true)}
+              onOpenLake={() => switchMode('lake')}
+            />
           )}
 
         </div>
@@ -1382,6 +1439,326 @@ function AgentChat() {
         {toast ? <div className={`toast ${toast.error ? 'toast-error' : ''}`}>{toast.text}</div> : null}
       </div>
     </>
+  );
+}
+
+type LakeSegmentDraft = { start: string; end: string; title: string };
+
+function lakeClock(value: number): string {
+  const total = Math.max(0, Math.round(Number(value) || 0));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  return h > 0
+    ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+    : `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function lakeParse(value: string): number | null {
+  const text = value.trim();
+  if (!text) return null;
+  if (/^\d+(?:\.\d+)?$/.test(text)) return Number(text);
+  const parts = text.split(':').map((part) => Number(part));
+  if (parts.some((part) => !Number.isFinite(part) || part < 0)) return null;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return null;
+}
+
+/// 养鱼 › 赛博湖泊: one place for single-range ambers and multi-range montages.
+function LakePane({ snapshot, onRefresh }: { snapshot: any; onRefresh: () => void }) {
+  const { show } = useToast();
+  const [entries, setEntries] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [bvid, setBvid] = useState('');
+  const [title, setTitle] = useState('');
+  const [segments, setSegments] = useState<LakeSegmentDraft[]>([
+    { start: '00:00', end: '00:15', title: '' },
+  ]);
+  const [makeBusy, setMakeBusy] = useState(false);
+  const [deleteId, setDeleteId] = useState('');
+  const montage = snapshot?.montage || {};
+  const running = Boolean(montage?.running);
+  const lastJobId = String(montage?.job?.id || '');
+
+  const load = useCallback(async (quiet = false) => {
+    if (!quiet) setLoading(true);
+    try {
+      const data = await call<any[]>('fish.agent.lake.list');
+      setEntries(Array.isArray(data) ? data : []);
+      setError('');
+    } catch (reason: any) {
+      if (!quiet) setError(reason?.message || String(reason));
+    } finally {
+      if (!quiet) setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  useEffect(() => {
+    if (!running && lastJobId) void load(true);
+  }, [running, lastJobId, load]);
+
+  const addSegment = () => {
+    const last = segments[segments.length - 1];
+    const start = lakeParse(last?.end || '') ?? 0;
+    setSegments((current) => [
+      ...current,
+      { start: lakeClock(start), end: lakeClock(start + 10), title: '' },
+    ]);
+  };
+
+  const updateSegment = (index: number, key: keyof LakeSegmentDraft, value: string) => {
+    setSegments((current) =>
+      current.map((row, rowIndex) => (rowIndex === index ? { ...row, [key]: value } : row)),
+    );
+  };
+
+  const removeSegment = (index: number) => {
+    setSegments((current) => {
+      if (current.length <= 1) return current;
+      return current.filter((_, rowIndex) => rowIndex !== index);
+    });
+  };
+
+  const make = async () => {
+    if (makeBusy) return;
+    const id = bvid.trim();
+    if (!/^BV[0-9A-Za-z]{10}$/.test(id)) {
+      setError('请输入有效的 BV 号');
+      return;
+    }
+    const rows = [];
+    for (let index = 0; index < segments.length; index += 1) {
+      const start = lakeParse(segments[index].start);
+      const end = lakeParse(segments[index].end);
+      if (start === null || end === null || end <= start) {
+        setError(`第 ${index + 1} 段的时间范围不正确`);
+        return;
+      }
+      rows.push({ start_s: start, end_s: end, title: segments[index].title.trim() });
+    }
+    setMakeBusy(true);
+    setError('');
+    try {
+      await call('fish.agent.lake.make', {
+        bvid: id,
+        title: title.trim(),
+        segments: rows,
+        transition_s: 0.3,
+      });
+      show('已开始生产赛博混剪');
+      onRefresh();
+    } catch (reason: any) {
+      setError(reason?.message || String(reason));
+    } finally {
+      setMakeBusy(false);
+    }
+  };
+
+  const cancel = async () => {
+    try {
+      await call('fish.agent.lake.cancel');
+      onRefresh();
+    } catch (reason: any) {
+      show(reason?.message || String(reason), true);
+    }
+  };
+
+  const play = (entry: any) => {
+    if (!entry?.path) return;
+    void window.o11a1.player
+      .launch({ url: entry.path, title: entry.title || '赛博湖泊混剪' }, true)
+      .catch((reason: any) => show(reason?.message || String(reason), true));
+  };
+
+  const reveal = (entry: any) => {
+    try {
+      (window as any).o11a1?.shell?.openPath?.(entry.path);
+    } catch {
+      /* shell bridge is optional in preview */
+    }
+  };
+
+  const remove = async (entry: any) => {
+    if (deleteId !== entry.id) {
+      setDeleteId(entry.id);
+      window.setTimeout(() => setDeleteId((current) => (current === entry.id ? '' : current)), 3000);
+      return;
+    }
+    try {
+      await call('fish.agent.lake.delete', { id: entry.id });
+      setDeleteId('');
+      await load(true);
+      onRefresh();
+    } catch (reason: any) {
+      show(reason?.message || String(reason), true);
+    }
+  };
+
+  return (
+    <main className="agent-lake">
+      <section className="agent-lake-head">
+        <div>
+          <h2>赛博湖泊</h2>
+          <p>收藏单段赛博琥珀，把同一视频里值得看的几段拼成一条新的混剪。</p>
+        </div>
+        <span className="agent-lake-count">{entries.length} 条</span>
+      </section>
+
+      {running ? (
+        <section className="agent-lake-job">
+          <div className="agent-lake-job-head">
+            <span>正在生产混剪</span>
+            <span>{Math.round(Number(montage?.progress || 0))}%</span>
+          </div>
+          <div className="agent-lake-progress">
+            <i style={{ width: `${Math.max(2, Math.min(100, Number(montage?.progress || 0)))}%` }} />
+          </div>
+          <div className="agent-lake-job-foot">
+            <span>{montage?.note || '准备素材…'}</span>
+            <button type="button" onClick={() => void cancel()}>取消</button>
+          </div>
+        </section>
+      ) : null}
+
+      {montage?.error ? <div className="agent-lake-error">{montage.error}</div> : null}
+      {error ? <div className="agent-lake-error">{error}</div> : null}
+
+      <section className="agent-lake-builder">
+        <div className="agent-lake-section-head">
+          <span>新建混剪</span>
+          <span>最多 6 段 · 总长 90 秒</span>
+        </div>
+        <div className="agent-lake-fields">
+          <label>
+            <span>视频 BV</span>
+            <input
+              className="input"
+              value={bvid}
+              placeholder="BV1..."
+              onChange={(event) => setBvid(event.target.value)}
+            />
+          </label>
+          <label>
+            <span>标题（可选）</span>
+            <input
+              className="input"
+              value={title}
+              placeholder="例如：这支视频最好看的 5 分钟"
+              onChange={(event) => setTitle(event.target.value)}
+            />
+          </label>
+        </div>
+        <div className="agent-lake-segments">
+          {segments.map((segment, index) => (
+            <div className="agent-lake-segment" key={`segment-${index}`}>
+              <b>{index + 1}</b>
+              <input
+                className="input agent-lake-time"
+                value={segment.start}
+                placeholder="00:00"
+                title="开始时间，支持 mm:ss / hh:mm:ss / 秒"
+                onChange={(event) => updateSegment(index, 'start', event.target.value)}
+              />
+              <span>→</span>
+              <input
+                className="input agent-lake-time"
+                value={segment.end}
+                placeholder="00:15"
+                title="结束时间，支持 mm:ss / hh:mm:ss / 秒"
+                onChange={(event) => updateSegment(index, 'end', event.target.value)}
+              />
+              <input
+                className="input agent-lake-segment-title"
+                value={segment.title}
+                placeholder="这一段讲什么（可选）"
+                onChange={(event) => updateSegment(index, 'title', event.target.value)}
+              />
+              <button
+                type="button"
+                className="agent-lake-remove"
+                title="删除这一段"
+                onClick={() => removeSegment(index)}
+                disabled={segments.length <= 1}
+              >
+                <TrashIcon />
+              </button>
+            </div>
+          ))}
+        </div>
+        <div className="agent-lake-builder-foot">
+          <button type="button" className="agent-lake-add" onClick={addSegment} disabled={segments.length >= 6}>
+            + 添加片段
+          </button>
+          <span className="agent-lake-transition">过渡：0.3 秒交叉淡化（画面 + 声音）</span>
+          <button
+            type="button"
+            className="agent-lake-make"
+            onClick={() => void make()}
+            disabled={makeBusy || running}
+          >
+            {makeBusy ? '提交中…' : running ? '正在生成…' : '生产混剪'}
+          </button>
+        </div>
+      </section>
+
+      <section className="agent-lake-list">
+        <div className="agent-lake-section-head">
+          <span>湖泊里的琥珀</span>
+          <span>{loading ? '读取中…' : `${entries.length} 条`}</span>
+        </div>
+        {entries.length ? (
+          <div className="agent-lake-cards">
+            {entries.map((entry) => (
+              <article className="agent-lake-card" key={entry.id}>
+                <div className="agent-lake-card-top">
+                  <span className={`agent-lake-kind ${entry.kind === 'amber' ? 'amber' : ''}`}>
+                    {entry.kind === 'amber' ? '单段' : '混剪'}
+                  </span>
+                  <span>{lakeClock(Number(entry.duration_s || 0))}</span>
+                  {entry.bvid ? <span>{entry.bvid}</span> : null}
+                </div>
+                <h3>{entry.title || '未命名赛博琥珀'}</h3>
+                <div className="agent-lake-card-segments">
+                  {(Array.isArray(entry.segments) ? entry.segments : []).slice(0, 4).map((segment: any, index: number) => (
+                    <span key={`${entry.id}-${index}`}>
+                      {lakeClock(Number(segment.start_s || 0))}–{lakeClock(Number(segment.end_s || 0))}
+                      {segment.title ? ` · ${segment.title}` : ''}
+                    </span>
+                  ))}
+                  {Array.isArray(entry.segments) && entry.segments.length > 4 ? (
+                    <span>+{entry.segments.length - 4} 段</span>
+                  ) : null}
+                </div>
+                <div className="agent-lake-card-actions">
+                  <button type="button" className="agent-lake-play" onClick={() => play(entry)}>
+                    播放
+                  </button>
+                  <button type="button" onClick={() => reveal(entry)}>定位文件</button>
+                  <button
+                    type="button"
+                    className={`agent-lake-delete${deleteId === entry.id ? ' confirm' : ''}`}
+                    onClick={() => void remove(entry)}
+                  >
+                    {deleteId === entry.id ? '确认删除' : <TrashIcon />}
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <div className="agent-lake-empty">
+            <p>湖泊还是空的。</p>
+            <p>在播放器里生产一段赛博琥珀，或在上面的新建混剪里填几段时间。</p>
+          </div>
+        )}
+      </section>
+    </main>
   );
 }
 

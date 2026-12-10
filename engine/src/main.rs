@@ -1602,6 +1602,49 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             engine.active_video_start(session, &bvid, &mode).map_err(e)?;
             Ok(json!({ "snapshot": engine.snapshot() }))
         }
+        "fish.agent.lake.list" => {
+            let engine = fish_engine(app).await?;
+            rv(engine.montage_list())
+        }
+        "fish.agent.lake.status" => {
+            let engine = fish_engine(app).await?;
+            rv(engine.snapshot().montage)
+        }
+        "fish.agent.lake.make" => {
+            let session = app.session().await?;
+            let engine = fish_engine(app).await?;
+            let segments: Vec<o11a1::fishwatch::montage::MontageSegment> =
+                serde_json::from_value(
+                    params
+                        .get("segments")
+                        .cloned()
+                        .unwrap_or_else(|| Value::Array(Vec::new())),
+                )
+                .map_err(|error| format!("segments 格式不正确：{error}"))?;
+            let request = o11a1::fishwatch::montage::MontageRequest {
+                bvid: text(&params, "bvid"),
+                cid: params.get("cid").and_then(Value::as_u64),
+                title: text(&params, "title"),
+                segments,
+                transition_s: params
+                    .get("transition_s")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(o11a1::fishwatch::montage::TRANSITION_S),
+            };
+            engine.montage_start(session, request).map_err(e)?;
+            Ok(json!({ "snapshot": engine.snapshot() }))
+        }
+        "fish.agent.lake.cancel" => {
+            let engine = fish_engine(app).await?;
+            engine.montage_cancel();
+            Ok(json!({ "snapshot": engine.snapshot() }))
+        }
+        "fish.agent.lake.delete" => {
+            let engine = fish_engine(app).await?;
+            let id = text(&params, "id");
+            engine.montage_delete(&id).map_err(e)?;
+            Ok(json!({ "snapshot": engine.snapshot() }))
+        }
         "fish.agent.active.history" => {
             let engine = fish_engine(app).await?;
             let limit = params
