@@ -187,8 +187,15 @@ function ActiveLoopPane({
   const [tick, setTick] = useState(0);
   const [lastTick, setLastTick] = useState('');
   const [bvid, setBvid] = useState(() => localStorage.getItem('o11a1:agent-bv') || '');
+  const [mode, setMode] = useState<'fast' | 'agent'>(() =>
+    localStorage.getItem('o11a1:active-mode') === 'agent' ? 'agent' : 'fast',
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [history, setHistory] = useState<any[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const wasRunning = useRef(false);
   useEffect(() => {
     const timer = window.setInterval(() => {
       setTick((value) => value + 1);
@@ -199,11 +206,54 @@ function ActiveLoopPane({
   const running = Boolean(snapshot?.active_running);
   const note = String(snapshot?.active_note || '');
   const report = String(snapshot?.active_report || '');
+  const activeMode = String(snapshot?.active_mode || '');
+  const fastMode = activeMode === 'fast';
   const agent = (snapshot?.active_agent || null) as FishAgent | null;
   const current = Array.isArray(snapshot?.active_current) ? snapshot.active_current : null;
   const tokensIn = Number(agent?.tokens_in || 0);
   const tokensOut = Number(agent?.tokens_out || 0);
   const cost = Number(agent?.cost_cny || 0);
+
+  const loadHistory = useCallback(async () => {
+    try {
+      const rows = await call<any[]>('fish.agent.active.history', { limit: 40 });
+      setHistory(Array.isArray(rows) ? rows : []);
+    } catch {
+      /* engine may still be booting */
+    }
+  }, []);
+  useEffect(() => {
+    void loadHistory();
+  }, [loadHistory]);
+  useEffect(() => {
+    if (wasRunning.current && !running) void loadHistory();
+    wasRunning.current = running;
+  }, [running, loadHistory]);
+
+  const chooseMode = (next: 'fast' | 'agent') => {
+    if (running) return;
+    setMode(next);
+    localStorage.setItem('o11a1:active-mode', next);
+  };
+
+  const loadRun = async (run: any) => {
+    if (running || historyBusy) return;
+    setHistoryBusy(true);
+    setError('');
+    try {
+      await call('fish.agent.active.history.load', { id: Number(run.id) });
+      if (run.mode === 'fast' || run.mode === 'agent') chooseMode(run.mode);
+      if (run.bvid) {
+        setBvid(run.bvid);
+        localStorage.setItem('o11a1:agent-bv', run.bvid);
+      }
+      onRefresh();
+    } catch (reason: any) {
+      setError(reason?.message || String(reason));
+    } finally {
+      setHistoryBusy(false);
+    }
+  };
 
   const start = async () => {
     if (running || busy) return;
@@ -218,7 +268,7 @@ function ActiveLoopPane({
       const id = matched[0];
       setBvid(id);
       localStorage.setItem('o11a1:agent-bv', id);
-      await call('fish.agent.active.video.start', { bvid: id });
+      await call('fish.agent.active.video.start', { bvid: id, mode });
       onRefresh();
     } catch (reason: any) {
       setError(reason?.message || String(reason));
@@ -291,7 +341,7 @@ function ActiveLoopPane({
             disabled={running || busy}
             onClick={() => void start()}
           >
-            {running ? '分析中…' : '分析这个视频'}
+            {running ? '分析中…' : mode === 'fast' ? '快速分析' : '进阶分析'}
           </button>
           {running ? (
             <button
@@ -304,6 +354,29 @@ function ActiveLoopPane({
             </button>
           ) : null}
         </div>
+        <div className="agent-active-modes">
+          <button
+            type="button"
+            className={mode === 'fast' ? 'on' : ''}
+            disabled={running}
+            onClick={() => chooseMode('fast')}
+          >
+            快速分析
+          </button>
+          <button
+            type="button"
+            className={mode === 'agent' ? 'on' : ''}
+            disabled={running}
+            onClick={() => chooseMode('agent')}
+          >
+            进阶分析
+          </button>
+          <span className="agent-active-mode-note">
+            {mode === 'fast'
+              ? '一次模型调用：字幕 / 评论 / 弹幕合并，直接出时间推荐列表；信息不够返回空列表。'
+              : 'Agent 自己调用工具看细节，适合长视频、纯画面或需要反复查证据的视频。'}
+          </span>
+        </div>
         {error ? <div className="agent-active-error">{error}</div> : null}
         {running || report ? (
           <div className="agent-active-progress">
@@ -313,6 +386,62 @@ function ActiveLoopPane({
                 《{String(current[1] || current[0])}》
               </span>
             ) : null}
+          </div>
+        ) : null}
+      </section>
+      <section className="agent-active-history">
+        <button
+          type="button"
+          className="agent-active-history-toggle"
+          onClick={() => {
+            if (!historyOpen) void loadHistory();
+            setHistoryOpen((value) => !value);
+          }}
+        >
+          <span>历史记录</span>
+          <span className="agent-active-history-count">{history.length}</span>
+          <span className="agent-active-history-chevron">{historyOpen ? '收起' : '展开'}</span>
+        </button>
+        {historyOpen ? (
+          <div className="agent-active-history-list">
+            {history.length ? (
+              history.map((run) => {
+                const status =
+                  run.state === 'empty'
+                    ? '材料不足'
+                    : run.state === 'error'
+                      ? '分析失败'
+                      : String(run.verdict || '');
+                return (
+                  <button
+                    type="button"
+                    key={run.id}
+                    className={`agent-active-history-item ${run.state === 'empty' ? 'empty' : ''}`}
+                    disabled={running || historyBusy}
+                    onClick={() => void loadRun(run)}
+                  >
+                    <span className={`agent-active-history-mode ${run.mode === 'agent' ? 'agent' : 'fast'}`}>
+                      {run.mode === 'agent' ? '进阶' : '快速'}
+                    </span>
+                    <span className="agent-active-history-title">{run.title || run.bvid}</span>
+                    <span className="agent-active-history-meta">
+                      {run.bvid}
+                      {run.created_at
+                        ? ` · ${new Date(run.created_at * 1000).toLocaleString('zh-CN', {
+                            month: 'numeric',
+                            day: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}`
+                        : ''}
+                      {status ? ` · ${status}` : ''}
+                    </span>
+                  </button>
+                );
+              })
+            ) : (
+              <div className="agent-active-history-empty">还没有分析记录。</div>
+            )}
           </div>
         ) : null}
       </section>
@@ -332,8 +461,7 @@ function ActiveLoopPane({
                 agent={agent}
                 systemPrompt={agent.system_prompt}
                 userPrompt={agent.user_prompt}
-                promptsOpen
-                userPromptOpen
+                foldAll
                 startAtTop
                 full
                 rawTools
@@ -342,14 +470,14 @@ function ActiveLoopPane({
           </div>
         ) : (
           <div className="agent-active-empty">
-            <p>{running ? '正在读取视频…' : '输入一个 BV 号，点「分析这个视频」。'}</p>
+            <p>{running ? '正在读取视频…' : '输入一个 BV 号，选择快速或进阶分析。'}</p>
             <p>
-              Agent 会自己决定调用哪些工具：视频信息、字幕、评论、弹幕、高能片段或画面片段；
-              最后按讲解逻辑单元给出分段节选，每段带时间范围、内容总结和是否值得看的评分。不会自动播放。
+              快速分析：一次模型调用，把字幕、评论、弹幕合并成时间推荐列表；信息不够返回空列表。
+              进阶分析：Agent 自己调用工具看细节，适合长视频、纯画面或需要反复查证据的视频。不会自动播放。
             </p>
           </div>
         )}
-        {report ? (
+        {report && !fastMode ? (
           <div className="agent-active-report">
             <div className="agent-active-report-head">
               <span>{running ? '最终报告（实时更新）' : '最终报告'}</span>

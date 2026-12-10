@@ -477,8 +477,19 @@ fn submit_report_tool() -> serde_json::Value {
                     "type": "object",
                     "properties": {
                         "one_line": { "type": "string", "description": "整支视频一句话结论。" },
-                        "score": { "type": "number", "minimum": 0, "maximum": 10 },
                         "verdict": { "type": "string", "enum": ["值得看", "可以看", "不值得"] },
+                        "dimensions": {
+                            "type": "array",
+                            "description": "整支视频的分维度评分；不要给总分。至少包含知识性、乐趣、信息密度、实用性、可信度。",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "name": { "type": "string" },
+                                    "score": { "type": "number", "minimum": 0, "maximum": 10 }
+                                },
+                                "required": ["name", "score"]
+                            }
+                        },
                         "units": {
                             "type": "array",
                             "description": "按讲解逻辑单元拆分的分段；每段给时间范围、核心内容、评分和理由。",
@@ -496,7 +507,7 @@ fn submit_report_tool() -> serde_json::Value {
                             }
                         }
                     },
-                    "required": ["one_line", "score", "verdict", "units"]
+                    "required": ["one_line", "verdict", "dimensions", "units"]
                 }
             }
         }

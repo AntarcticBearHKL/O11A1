@@ -268,6 +268,127 @@
 .agent-active-bv input:disabled { opacity: 0.5; }
 .agent-active-config .agent-active-start { margin-left: auto; }
 .agent-active-error { margin-top: 10px; color: var(--danger); font-size: 11px; }
+.agent-active-modes {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+.agent-active-modes button {
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-faint);
+  font: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.agent-active-modes button.on {
+  border-color: var(--line-strong);
+  color: var(--text);
+  background: color-mix(in srgb, var(--card) 65%, transparent);
+}
+.agent-active-modes button:disabled { opacity: 0.45; cursor: default; }
+.agent-active-mode-note {
+  flex: 1;
+  min-width: 220px;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+.agent-active-history {
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.agent-active-history-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+.agent-active-history-count {
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--text-faint);
+  font-size: 10px;
+}
+.agent-active-history-chevron {
+  margin-left: auto;
+  color: var(--text-faint);
+  font-size: 10.5px;
+}
+.agent-active-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 6px;
+  max-height: 220px;
+  overflow: auto;
+}
+.agent-active-history-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 7px 4px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: none;
+  color: var(--text-dim);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.agent-active-history-item:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--card) 50%, transparent);
+}
+.agent-active-history-item:disabled { opacity: 0.5; cursor: default; }
+.agent-active-history-mode {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--text-faint);
+  font-size: 9.5px;
+}
+.agent-active-history-mode.agent {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+  color: var(--text);
+}
+.agent-active-history-title {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+}
+.agent-active-history-meta {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-faint);
+  font-size: 10px;
+}
+.agent-active-history-empty {
+  padding: 10px 0;
+  color: var(--text-faint);
+  font-size: 10.5px;
+}
 .agent-active-progress {
   display: flex;
   align-items: center;

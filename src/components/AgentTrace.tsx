@@ -616,18 +616,21 @@ function AgentStepRow({
   step,
   index,
   rawTools = false,
+  foldAll = false,
 }: {
   step: FishAgentStep;
   index: number;
   rawTools?: boolean;
+  foldAll?: boolean;
 }) {
   const state = STATE_LABEL[step.state] || STATE_LABEL.running;
   const thinking = step.kind === 'thinking';
   const error = step.kind === 'error';
   const thought = String(step.thinking || (thinking ? step.detail : '') || '').trim();
   const errorText = step.thinking || step.detail || '未知错误';
-  // Both thinking and tool rows start folded; only an error row opens itself.
-  const autoOpen = error;
+  // Both thinking and tool rows start folded; only an error row opens itself
+  // unless the caller asks every block to stay folded.
+  const autoOpen = error && !foldAll;
   const [open, setOpen] = useState(autoOpen);
 
   useEffect(() => {
@@ -779,6 +782,7 @@ export function AgentTrace({
   userPromptOpen = promptsOpen,
   rawTools = false,
   startAtTop = false,
+  foldAll = false,
 }: {
   agent: FishAgent | null;
   full?: boolean;
@@ -791,6 +795,9 @@ export function AgentTrace({
   /// Open at the prompt instead of the latest message. Used by the patrol
   /// inspector, where the system prompt is the first thing to read.
   startAtTop?: boolean;
+  /// Keep every row folded, including errors and the latest reply. The active
+  /// page uses this so the owner opens only the evidence they want.
+  foldAll?: boolean;
 }) {
   const threadRef = useRef<HTMLDivElement>(null);
   const stick = useRef(!startAtTop);
@@ -850,14 +857,22 @@ export function AgentTrace({
       >
         {systemText || userText ? (
           <div className="agent-prompts">
-            <PromptBlock title="系统提示词" text={systemText} defaultOpen={promptsOpen} />
-            <PromptBlock title="起始消息" text={userText} defaultOpen={userPromptOpen} />
+            <PromptBlock
+              title="系统提示词"
+              text={systemText}
+              defaultOpen={foldAll ? false : promptsOpen}
+            />
+            <PromptBlock
+              title="起始消息"
+              text={userText}
+              defaultOpen={foldAll ? false : userPromptOpen}
+            />
           </div>
         ) : null}
         {steps.map((step, index) => (
           step.kind === 'user' || step.kind === 'assistant'
-            ? <ChatMessage key={step.id} step={step} index={index} defaultOpen={index === lastAssistant} />
-            : <AgentStepRow key={step.id} step={step} index={index} rawTools={rawTools} />
+            ? <ChatMessage key={step.id} step={step} index={index} defaultOpen={foldAll ? false : index === lastAssistant} />
+            : <AgentStepRow key={step.id} step={step} index={index} rawTools={rawTools} foldAll={foldAll} />
         ))}
         {waiting ? (
           <div className="agent-waiting">

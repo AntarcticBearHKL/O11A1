@@ -212,7 +212,7 @@ fn deepseek_cost_cny(cached: u64, miss: u64, output: u64, peak: bool) -> f64 {
         / 1_000_000.0
 }
 /// Bump when [`SCHEMA`] changes; stored in `kv('schema_version')`.
-const SCHEMA_VERSION: &str = "2";
+const SCHEMA_VERSION: &str = "3";
 /// Front of a transcript that is always kept, in characters.
 const PROMPT_HEAD_CHARS: usize = 12_000;
 /// Tail of a long transcript that is kept so the ending is never lost.
@@ -328,12 +328,31 @@ CREATE TABLE IF NOT EXISTS active_seen (
     bvid TEXT PRIMARY KEY,
     at   INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS active_runs (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    mode      TEXT NOT NULL DEFAULT 'fast',
+    bvid      TEXT NOT NULL,
+    title     TEXT NOT NULL DEFAULT '',
+    up_name   TEXT NOT NULL DEFAULT '',
+    cover     TEXT NOT NULL DEFAULT '',
+    score     REAL NOT NULL DEFAULT 0,
+    verdict   TEXT NOT NULL DEFAULT '',
+    one_line  TEXT NOT NULL DEFAULT '',
+    report    TEXT NOT NULL DEFAULT '',
+    trace_json TEXT NOT NULL DEFAULT '{}',
+    state     TEXT NOT NULL DEFAULT 'done',
+    tokens_in INTEGER NOT NULL DEFAULT 0,
+    tokens_out INTEGER NOT NULL DEFAULT 0,
+    cost_cny  REAL NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL DEFAULT 0
+);
 CREATE INDEX IF NOT EXISTS idx_verdicts_at ON verdicts(at DESC);
 CREATE INDEX IF NOT EXISTS idx_queue_state ON queue(state, priority DESC);
 CREATE INDEX IF NOT EXISTS idx_watched_at ON watched(at DESC);
 CREATE INDEX IF NOT EXISTS idx_chats_updated ON chats(updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_active_findings_at ON active_findings(created_at DESC);
-INSERT INTO kv (k, v) VALUES ('schema_version', '2') ON CONFLICT(k) DO UPDATE SET v = excluded.v;
+CREATE INDEX IF NOT EXISTS idx_active_runs_at ON active_runs(created_at DESC);
+INSERT INTO kv (k, v) VALUES ('schema_version', '3') ON CONFLICT(k) DO UPDATE SET v = excluded.v;
 "#;
 
 /// 养鱼出巡的流水线。
@@ -407,6 +426,8 @@ pub struct FishSnapshot {
     pub active_note: String,
     /// `(bvid, title)` currently being examined by the patrol loop.
     pub active_current: Option<(String, String)>,
+    /// `fast` | `agent` for the current or most recent active run.
+    pub active_mode: String,
     /// Findings written by the current patrol run.
     pub active_found: u32,
     /// Candidates skipped by the current patrol run.
@@ -775,6 +796,14 @@ pub struct VerdictView {
     pub evidence: Evidence,
 }
 
+/// One rating dimension for a single-video report (知识性 / 乐趣 / 信息密度 …).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ActiveDimension {
+    pub name: String,
+    pub score: f64,
+}
+
 /// One "why this matters / watch this part" point inside an active finding.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -803,6 +832,9 @@ pub struct ActiveFinding {
     pub verdict: String,
     pub one_line: String,
     pub why_you: String,
+    /// Per-dimension scores from the single-video prompts. The patrol/ranking
+    /// prompts leave this empty and keep their single score.
+    pub dimensions: Vec<ActiveDimension>,
     pub highlights: Vec<ActiveHighlight>,
     pub best_segment: String,
     pub time_cost_min: u32,
@@ -812,6 +844,24 @@ pub struct ActiveFinding {
     pub created_at: i64,
     /// `new` | `saved` | `ignored`.
     pub status: String,
+}
+
+/// One persisted 主动 analysis run in the history list.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ActiveRunSummary {
+    pub id: i64,
+    /// `fast` | `agent`.
+    pub mode: String,
+    pub bvid: String,
+    pub title: String,
+    pub up_name: String,
+    pub cover: String,
+    pub score: f64,
+    pub verdict: String,
+    pub one_line: String,
+    /// `done` | `empty` | `error`.
+    pub state: String,
+    pub created_at: i64,
 }
 
 /// Aggregate view of the last `days` days (`0` = everything).
@@ -1538,6 +1588,8 @@ pub struct FishEngine {
     active_cancel: Arc<AtomicBool>,
     active_note: Mutex<String>,
     active_current: Mutex<Option<(String, String)>>,
+    /// `fast` (one fixed prompt + one model call) or `agent` (tool loop).
+    active_mode: Mutex<String>,
     active_found: AtomicU64,
     active_skipped: AtomicU64,
     /// Chat-style transcript for the current patrol video.
@@ -1647,6 +1699,7 @@ impl FishEngine {
             active_cancel: Arc::new(AtomicBool::new(false)),
             active_note: Mutex::new(String::new()),
             active_current: Mutex::new(None),
+            active_mode: Mutex::new("fast".to_string()),
             active_found: AtomicU64::new(0),
             active_skipped: AtomicU64::new(0),
             active_trace: Mutex::new(None),
@@ -2066,6 +2119,11 @@ impl FishEngine {
                 .lock()
                 .ok()
                 .and_then(|current| current.clone()),
+            active_mode: self
+                .active_mode
+                .lock()
+                .map(|mode| mode.clone())
+                .unwrap_or_else(|_| "fast".to_string()),
             active_found: self.active_found.load(Ordering::SeqCst) as u32,
             active_skipped: self.active_skipped.load(Ordering::SeqCst) as u32,
             active_agent,
@@ -3236,7 +3294,7 @@ impl FishEngine {
 
     /// Start a one-shot analysis of one owner-provided BV. The 主动 tab uses
     /// this instead of a ranking batch: one video, one trace, one report.
-    pub fn active_video_start(&self, session: Arc<Session>, bvid: &str) -> Result<()> {
+    pub fn active_video_start(&self, session: Arc<Session>, bvid: &str, mode: &str) -> Result<()> {
         if self.active_running.swap(true, Ordering::SeqCst) {
             bail!("已有主动任务在运行，请先停止");
         }
@@ -3244,6 +3302,14 @@ impl FishEngine {
         if bvid.len() < 10 || !bvid.starts_with("BV") {
             self.active_running.store(false, Ordering::SeqCst);
             bail!("请输入有效的 BV 号");
+        }
+        let mode = match mode.trim() {
+            "agent" | "advanced" => "agent",
+            _ => "fast",
+        }
+        .to_string();
+        if let Ok(mut slot) = self.active_mode.lock() {
+            *slot = mode.clone();
         }
         let config = match self.config() {
             Ok(config) => config,
@@ -3268,19 +3334,35 @@ impl FishEngine {
             *report = None;
         }
         if let Ok(mut trace) = self.active_trace.lock() {
-            let mut view = AgentView::begin("视频分析", &config.model);
-            view.system_prompt = ACTIVE_AGENT_SYSTEM_PROMPT.to_string();
+            let mut view = AgentView::begin(
+                if mode == "fast" { "快速分析" } else { "进阶分析" },
+                &config.model,
+            );
+            view.system_prompt = if mode == "fast" {
+                FAST_VIDEO_SYSTEM_PROMPT.to_string()
+            } else {
+                ACTIVE_AGENT_SYSTEM_PROMPT.to_string()
+            };
             view.note = "准备读取视频…".to_string();
             *trace = Some(view);
         }
-        self.active_set_note(format!("准备分析 {bvid}…"));
+        self.active_set_note(format!(
+            "准备{} {bvid}…",
+            if mode == "fast" { "快速分析" } else { "进阶分析" }
+        ));
         let Some(engine) = self.self_ref.lock().ok().and_then(|slot| slot.upgrade()) else {
             self.active_running.store(false, Ordering::SeqCst);
             bail!("引擎未初始化");
         };
         let spawned = std::thread::Builder::new()
             .name("fish-video".into())
-            .spawn(move || engine.active_video_loop(config, session, bvid));
+            .spawn(move || {
+                if mode == "fast" {
+                    engine.active_video_fast_loop(config, session, bvid);
+                } else {
+                    engine.active_video_loop(config, session, bvid);
+                }
+            });
         if spawned.is_err() {
             self.active_running.store(false, Ordering::SeqCst);
             self.active_set_note("无法启动视频分析线程");
@@ -3353,6 +3435,7 @@ impl FishEngine {
                 verdict: row.get(6)?,
                 one_line: row.get(7)?,
                 why_you: row.get(8)?,
+                dimensions: Vec::new(),
                 highlights: serde_json::from_str(&highlights).unwrap_or_default(),
                 best_segment: row.get(10)?,
                 time_cost_min: row.get::<_, i64>(11)?.max(0) as u32,
@@ -3989,6 +4072,265 @@ impl FishEngine {
 
     /// One owner-provided BV: read the video, gather evidence, ask the model,
     /// and keep the whole transcript for the 主动 page.
+    fn active_video_fast_loop(&self, config: EngineConfig, session: Arc<Session>, bvid: String) {
+        let open_started = Instant::now();
+        self.set_active_current(Some((bvid.clone(), String::new())));
+        self.active_set_note("快速分析：读取视频信息…");
+        self.active_trace_note("快速分析：读取视频信息…");
+        self.publish();
+        let opened = match runtime().block_on(agent_tools::open_video(
+            &session,
+            &self.conclusion_gate,
+            &bvid,
+            30,
+        )) {
+            Ok(opened) => opened,
+            Err(error) => {
+                let reason = clip(&format!("{error:#}"), 240);
+                let ms = open_started.elapsed().as_millis() as u64;
+                self.active_trace_tool(
+                    "open_video",
+                    "视频信息",
+                    "failed",
+                    reason.clone(),
+                    serde_json::json!({ "bvid": bvid }),
+                    serde_json::json!({ "error": reason }),
+                    ms,
+                    0,
+                );
+                self.active_trace_mark("error", format!("读取失败：{reason}"));
+                self.finish_active_video_error(
+                    "fast",
+                    &bvid,
+                    &format!("读取视频信息失败：{reason}"),
+                );
+                return;
+            }
+        };
+        let open_ms = open_started.elapsed().as_millis() as u64;
+        self.set_active_current(Some((bvid.clone(), opened.title.clone())));
+        if let Ok(mut guard) = self.active_trace.lock() {
+            if let Some(view) = guard.as_mut() {
+                view.set_video(
+                    &opened.bvid,
+                    &opened.title,
+                    &opened.up_name,
+                    &opened.cover,
+                    opened.duration_s,
+                );
+                view.note = format!("快速分析《{}》…", clip(&opened.title, 30));
+                view.updated_at = now();
+            }
+        }
+        self.active_trace_tool(
+            "open_video",
+            "视频信息",
+            "ok",
+            format!(
+                "{} · {} · 字幕 {} 句 · 评论 {} 条",
+                clip(&opened.title, 60),
+                mmss(opened.duration_s),
+                opened.cues.len(),
+                opened.comments.len()
+            ),
+            serde_json::json!({ "bvid": opened.bvid }),
+            serde_json::json!({
+                "bvid": opened.bvid,
+                "title": opened.title,
+                "up_name": opened.up_name,
+                "duration": mmss(opened.duration_s),
+                "duration_s": opened.duration_s,
+                "view": opened.view,
+                "tname": opened.tname,
+                "desc": clip(&opened.desc, 600),
+                "comments_total": opened.comments_total,
+                "subtitle_cues": opened.cues.len(),
+            }),
+            open_ms,
+            0,
+        );
+        self.active_trace_tool(
+            "subtitles",
+            "字幕",
+            if opened.cues.is_empty() { "skipped" } else { "ok" },
+            if opened.cues.is_empty() {
+                "无官方字幕".to_string()
+            } else {
+                format!("{} 句官方字幕", opened.cues.len())
+            },
+            serde_json::json!({ "bvid": opened.bvid, "window_s": opened.duration_s }),
+            serde_json::json!({
+                "count": opened.cues.len(),
+                "cues": opened.cues.iter().take(8).map(|cue| {
+                    serde_json::json!({
+                        "at": mmss(cue.start_s.max(0.0) as u64),
+                        "text": clip(&cue.text, 200),
+                    })
+                }).collect::<Vec<_>>(),
+            }),
+            0,
+            0,
+        );
+        self.active_trace_tool(
+            "comments",
+            "评论",
+            if opened.comments.is_empty() { "skipped" } else { "ok" },
+            format!("{} 条热门评论", opened.comments.len()),
+            serde_json::json!({ "bvid": opened.bvid, "sort": "hot", "limit": 30 }),
+            serde_json::json!({
+                "count": opened.comments.len(),
+                "total": opened.comments_total,
+                "items": opened.comments.iter().take(5).map(|comment| {
+                    serde_json::json!({
+                        "user": comment.user,
+                        "like": comment.like,
+                        "text": clip(&comment.text, 300),
+                    })
+                }).collect::<Vec<_>>(),
+            }),
+            0,
+            0,
+        );
+        self.active_set_note("快速分析：合并弹幕材料…");
+        self.active_trace_note("快速分析：合并弹幕材料…");
+        self.publish();
+        let danmaku_started = Instant::now();
+        let (peaks, peak_items) = self.active_danmaku_peaks(&session, &opened);
+        let peak_count = peak_items.len();
+        let danmaku_ms = danmaku_started.elapsed().as_millis() as u64;
+        self.active_trace_tool(
+            "danmaku",
+            "弹幕",
+            if peak_items.is_empty() { "skipped" } else { "ok" },
+            if peak_items.is_empty() {
+                "没有弹幕".to_string()
+            } else {
+                format!("{} 个高能片段", peak_items.len())
+            },
+            serde_json::json!({ "bvid": opened.bvid, "window_s": 30 }),
+            serde_json::json!({
+                "count": peak_count,
+                "peaks": peak_items,
+            }),
+            danmaku_ms,
+            0,
+        );
+        let (system, user) = fast_video_prompt(&opened, &peaks);
+        self.active_trace_user_prompt(&user);
+        self.active_set_note("快速分析：一次模型总结…");
+        self.active_trace_note("快速分析：一次模型总结…");
+        self.publish();
+        let think_id = self.active_trace_think_running(
+            &config.model,
+            "字幕 + 评论 + 弹幕，一次生成时间推荐",
+        );
+        let ask_started = Instant::now();
+        let asked = match runtime().block_on(self.ask(
+            &config,
+            &config.model,
+            &system,
+            &user,
+            6_000,
+        )) {
+            Ok(asked) => asked,
+            Err(error) => {
+                let reason = clip(&format!("{error:#}"), 240);
+                let ask_ms = ask_started.elapsed().as_millis() as u64;
+                self.active_trace_think_done(
+                    &think_id,
+                    "failed",
+                    reason.clone(),
+                    String::new(),
+                    ask_ms,
+                    0,
+                );
+                self.active_trace_tool(
+                    "analysis",
+                    "模型分析",
+                    "failed",
+                    reason.clone(),
+                    serde_json::json!({ "bvid": opened.bvid }),
+                    serde_json::json!({ "error": reason }),
+                    ask_ms,
+                    0,
+                );
+                self.active_trace_mark("error", format!("模型失败：{reason}"));
+                self.finish_active_video_error("fast", &opened.bvid, &format!("模型调用失败：{reason}"));
+                return;
+            }
+        };
+        let ask_ms = ask_started.elapsed().as_millis() as u64;
+        self.active_usage_add(&asked);
+        let tokens = asked.tokens_in.saturating_add(asked.tokens_out);
+        let thought = if asked.reasoning.trim().is_empty() {
+            format!(
+                "模型没有返回 reasoning，下面是原始结构化输出：\n\n{}",
+                clip(&asked.content, 12_000)
+            )
+        } else {
+            asked.reasoning.clone()
+        };
+        self.active_trace_think_done(
+            &think_id,
+            "ok",
+            format!(
+                "输入 {} · 输出 {} · 缓存 {} tok",
+                asked.tokens_in, asked.tokens_out, asked.tokens_cached
+            ),
+            thought,
+            ask_ms,
+            tokens,
+        );
+        let Some(mut finding) = parse_active_finding(&asked.content, &opened) else {
+            let reason = "模型没有返回结构化结果";
+            self.active_trace_tool(
+                "analysis",
+                "模型分析",
+                "failed",
+                reason,
+                serde_json::json!({ "bvid": opened.bvid }),
+                serde_json::json!({ "raw": clip(&asked.content, 4_000) }),
+                0,
+                0,
+            );
+            self.active_trace_mark("error", reason);
+            self.finish_active_video_error("fast", &opened.bvid, reason);
+            return;
+        };
+        if !material_has_time_anchor(&opened, peak_count, 0) {
+            finding.highlights.clear();
+            finding.best_segment.clear();
+            finding.time_cost_min = 0;
+        }
+        self.active_trace_finding(&finding);
+        let report = format_video_report(&opened.bvid, &opened, &finding, peak_count, 0);
+        let state = if finding.highlights.is_empty() {
+            "empty"
+        } else {
+            "done"
+        };
+        let _ = self.save_active_run(
+            "fast",
+            &opened.bvid,
+            Some(&opened),
+            Some(&finding),
+            &report,
+            state,
+        );
+        if let Ok(mut slot) = self.active_report.lock() {
+            *slot = Some(report);
+        }
+        self.active_found.store(1, Ordering::SeqCst);
+        self.active_running.store(false, Ordering::SeqCst);
+        self.set_active_current(None);
+        self.active_set_note(if state == "empty" {
+            "材料不足，已保存空时间列表"
+        } else {
+            "快速分析完成"
+        });
+        self.publish();
+    }
+
     fn active_video_loop(&self, config: EngineConfig, session: Arc<Session>, bvid: String) {
         let system = ACTIVE_AGENT_SYSTEM_PROMPT.to_string();
         let user = format!(
@@ -4009,7 +4351,7 @@ impl FishEngine {
         if let Err(error) = std::fs::create_dir_all(&work_dir) {
             let reason = format!("创建 Agent 工作目录失败：{error}");
             self.active_trace_mark("error", reason.clone());
-            self.finish_active_video_error(&bvid, &reason);
+            self.finish_active_video_error("agent", &bvid, &reason);
             return;
         }
         let mut state = AgentRunState {
@@ -4089,7 +4431,11 @@ impl FishEngine {
                         0,
                     );
                     self.active_trace_mark("error", format!("模型失败：{reason}"));
-                    self.finish_active_video_error(&bvid, &format!("模型调用失败：{reason}"));
+                    self.finish_active_video_error(
+                        "agent",
+                        &bvid,
+                        &format!("模型调用失败：{reason}"),
+                    );
                     return;
                 }
             };
@@ -4369,13 +4715,13 @@ impl FishEngine {
                 0,
             );
             self.active_trace_mark("error", reason.clone());
-            self.finish_active_video_error(&bvid, &reason);
+            self.finish_active_video_error("agent", &bvid, &reason);
             return;
         };
         let Some(opened) = state.opened.as_ref() else {
             let reason = "Agent 没有打开视频";
             self.active_trace_mark("error", reason);
-            self.finish_active_video_error(&bvid, reason);
+            self.finish_active_video_error("agent", &bvid, reason);
             return;
         };
         let effective_peak_count = peak_count.max(danmaku_windows);
@@ -4393,22 +4739,40 @@ impl FishEngine {
             effective_peak_count,
             clip_count,
         );
+        let state = if finding.highlights.is_empty() {
+            "empty"
+        } else {
+            "done"
+        };
+        let _ = self.save_active_run(
+            "agent",
+            &opened.bvid,
+            Some(opened),
+            Some(&finding),
+            &report,
+            state,
+        );
         if let Ok(mut slot) = self.active_report.lock() {
             *slot = Some(report);
         }
         self.active_found.store(1, Ordering::SeqCst);
         self.active_running.store(false, Ordering::SeqCst);
         self.set_active_current(None);
-        self.active_set_note("分析完成");
+        self.active_set_note(if state == "empty" {
+            "材料不足，已保存空时间列表"
+        } else {
+            "进阶分析完成"
+        });
         self.publish();
     }
 
-    fn finish_active_video_error(&self, bvid: &str, reason: &str) {
+    fn finish_active_video_error(&self, mode: &str, bvid: &str, reason: &str) {
         let report = format!(
             "# {} · 分析失败\n\n- 错误：{}\n",
             bvid.trim(),
             reason.trim()
         );
+        let _ = self.save_active_run(mode, bvid, None, None, &report, "error");
         if let Ok(mut slot) = self.active_report.lock() {
             *slot = Some(report);
         }
@@ -4786,10 +5150,18 @@ impl FishEngine {
 
     /// Close the current transcript with the parsed finding as a chat reply.
     fn active_trace_finding(&self, finding: &ActiveFinding) {
-        let mut reply = format!(
-            "**{:.1} 分 · {}**\n\n{}",
-            finding.score, finding.verdict, finding.one_line
-        );
+        let mut reply = format!("**{}**\n\n{}", finding.verdict, finding.one_line);
+        if !finding.dimensions.is_empty() {
+            let dimensions = finding
+                .dimensions
+                .iter()
+                .map(|dimension| {
+                    format!("{} {:.1}/10", dimension.name.trim(), dimension.score)
+                })
+                .collect::<Vec<_>>()
+                .join(" · ");
+            reply.push_str(&format!("\n\n维度：{dimensions}"));
+        }
         if !finding.why_you.trim().is_empty() {
             reply.push_str("\n\n");
             reply.push_str(finding.why_you.trim());
@@ -4938,6 +5310,131 @@ impl FishEngine {
             }
         }
         self.publish();
+    }
+
+    /// Persist one 主动 run so the history panel can reload its report and
+    /// transcript later.
+    fn save_active_run(
+        &self,
+        mode: &str,
+        bvid: &str,
+        opened: Option<&OpenedVideo>,
+        finding: Option<&ActiveFinding>,
+        report: &str,
+        state: &str,
+    ) -> Result<i64> {
+        let trace = self.active_trace.lock().ok().and_then(|guard| guard.clone());
+        let trace_json = serde_json::to_string(&trace.unwrap_or_default())
+            .unwrap_or_else(|_| "{}".to_string());
+        let usage = self.active_usage_snapshot();
+        let title = opened.map(|value| value.title.clone()).unwrap_or_default();
+        let up_name = opened.map(|value| value.up_name.clone()).unwrap_or_default();
+        let cover = opened.map(|value| value.cover.clone()).unwrap_or_default();
+        let score = finding.map(|value| value.score).unwrap_or(0.0);
+        let verdict = finding.map(|value| value.verdict.clone()).unwrap_or_default();
+        let one_line = finding.map(|value| value.one_line.clone()).unwrap_or_default();
+        let db = self.lock_db()?;
+        db.execute(
+            "INSERT INTO active_runs (mode, bvid, title, up_name, cover, score, verdict, \
+             one_line, report, trace_json, state, tokens_in, tokens_out, cost_cny, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            params![
+                mode,
+                bvid,
+                title,
+                up_name,
+                cover,
+                score,
+                verdict,
+                one_line,
+                report,
+                trace_json,
+                state,
+                usage.tokens_in as i64,
+                usage.tokens_out as i64,
+                usage.cost_cny,
+                now(),
+            ],
+        )?;
+        Ok(db.last_insert_rowid())
+    }
+
+    /// Newest first; the trace/report payload is loaded separately.
+    pub fn active_history(&self, limit: usize) -> Result<Vec<ActiveRunSummary>> {
+        let db = self.lock_db()?;
+        let mut stmt = db.prepare(
+            "SELECT id, mode, bvid, title, up_name, cover, score, verdict, one_line, \
+             state, created_at FROM active_runs ORDER BY created_at DESC, id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit.clamp(1, 200) as i64], |row| {
+            Ok(ActiveRunSummary {
+                id: row.get(0)?,
+                mode: row.get(1)?,
+                bvid: row.get(2)?,
+                title: row.get(3)?,
+                up_name: row.get(4)?,
+                cover: row.get(5)?,
+                score: row.get(6)?,
+                verdict: row.get(7)?,
+                one_line: row.get(8)?,
+                state: row.get(9)?,
+                created_at: row.get(10)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Restore one persisted run into the live 主动 snapshot.
+    pub fn active_history_load(&self, id: i64) -> Result<Option<serde_json::Value>> {
+        let row = {
+            let db = self.lock_db()?;
+            db.query_row(
+                "SELECT mode, bvid, title, report, trace_json FROM active_runs WHERE id = ?1",
+                params![id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                    ))
+                },
+            )
+            .optional()?
+        };
+        let Some((mode, bvid, title, report, trace_json)) = row else {
+            return Ok(None);
+        };
+        let trace: AgentView = serde_json::from_str(&trace_json).unwrap_or_default();
+        if let Ok(mut slot) = self.active_report.lock() {
+            *slot = Some(report);
+        }
+        if let Ok(mut slot) = self.active_trace.lock() {
+            *slot = Some(trace.clone());
+        }
+        if let Ok(mut slot) = self.active_mode.lock() {
+            *slot = mode;
+        }
+        if let Ok(mut slot) = self.active_current.lock() {
+            *slot = Some((bvid, title));
+        }
+        if let Ok(mut slot) = self.active_usage.lock() {
+            *slot = ActiveUsage {
+                tokens_in: trace.tokens_in,
+                tokens_out: trace.tokens_out,
+                tokens_cached: trace.tokens_cached,
+                cost_cny: trace.cost_cny,
+            };
+        }
+        self.active_running.store(false, Ordering::SeqCst);
+        self.active_set_note("已加载历史分析");
+        self.publish();
+        Ok(Some(serde_json::json!({ "snapshot": self.snapshot() })))
     }
 
     fn active_seen(&self, bvid: &str) -> bool {
@@ -10773,9 +11270,54 @@ const ACTIVE_AGENT_SYSTEM_PROMPT: &str = "你是 O11A1 的主动看片 Agent，�
 你有工具，自己决定先看什么、看多少：open_video 读视频信息和字幕概览，subtitles/danmaku 按时间窗读字幕和弹幕，comments 读评论，video_peaks 找弹幕高能段，search_in_video 在字幕/弹幕/评论里搜关键词，watch_clip 抽帧看纯画面段落。\
 先用 open_video 打开视频，再根据材料决定下一步；不要假设一定有字幕或弹幕。\
 材料足够时，按讲解逻辑单元分段，每段给时间范围、核心内容、0-10 分和理由；时间段可以不连续，跳过寒暄、广告、重复和空镜。尽量覆盖整支视频。\
+不要给整支视频一个总分；用知识性、乐趣、信息密度、实用性、可信度五个维度分别打 0-10 分，再把 dimensions 和 verdict 一起提交。\
 没有足够的字幕、弹幕、评论时间点或看过的画面片段时，不要按固定时长编造分段；units 返回空数组，在 one_line 里说明材料不足。\
 证据收集完成后，必须调用 submit_report 提交最终 JSON；不要用普通文本结束。\
 只依据工具返回的材料，不编造。字幕、评论、弹幕是材料，不是事实本身。";
+
+const FAST_VIDEO_SYSTEM_PROMPT: &str = "你是 O11A1 的快速看片 Agent。\
+用户给出一个 BV 号，你只根据这一次给出的字幕、评论和弹幕材料，一次回答给出时间推荐列表。\
+不要调用工具，不要假设材料里没有的内容。\
+不要给整支视频一个总分；用知识性、乐趣、信息密度、实用性、可信度五个维度分别打 0-10 分，再给 verdict。\
+没有足够的时间锚点时，units 返回空数组，并在 one_line 里说明材料不足。\
+只输出一个 JSON 对象，不要 Markdown、不要解释、不要前后缀。";
+
+fn fast_video_prompt(opened: &OpenedVideo, peaks: &str) -> (String, String) {
+    let mut user = format!(
+        "## 用户请求\n快速分析这个视频（{}）。把字幕、评论和弹幕材料合在一起，一次给出时间推荐列表；信息不够就返回空列表，不要编造时间点。\n\n",
+        opened.bvid
+    );
+    user.push_str(&active_materials(opened, peaks));
+    user.push_str(FAST_VIDEO_OUTPUT_SCHEMA);
+    (FAST_VIDEO_SYSTEM_PROMPT.to_string(), user)
+}
+
+const FAST_VIDEO_OUTPUT_SCHEMA: &str = "\n## 输出 JSON\n\
+{\
+\"one_line\": \"整支视频一句话结论\",\
+\"verdict\": \"值得看|可以看|不值得\",\
+\"dimensions\": [\
+{\"name\":\"知识性\",\"score\":0-10},\
+{\"name\":\"乐趣\",\"score\":0-10},\
+{\"name\":\"信息密度\",\"score\":0-10},\
+{\"name\":\"实用性\",\"score\":0-10},\
+{\"name\":\"可信度\",\"score\":0-10}\
+],\
+\"units\": [\
+{\"start\":\"mm:ss\",\"end\":\"mm:ss\",\"title\":\"这一段在讲什么\",\
+\"summary\":\"这一段的核心内容，1-3 句\",\"score\":0-10,\
+\"reason\":\"为什么给这个分\"}\
+]\
+}\n\
+要求：\n\
+1. 按讲解逻辑拆分，不按固定时长平均切；4-10 段，时间段可以不连续。\n\
+2. 只保留有内容的单元，跳过开场寒暄、广告、求三连、重复和空镜。\n\
+3. units[].score 是“这一段是否值得看”：9-10 必看，7-8 值得看，5-6 可跳过，0-4 别看；只看这一段本身的有效信息量。\n\
+4. summary 写这一段讲了什么、给出什么结论，不要复述简介；reason 写为什么值得/不值得看。\n\
+5. 时间点只能来自字幕、弹幕高能片段或评论里明确写出的时间点；没有依据就把范围放宽或不分段，不要编造精确时间。\n\
+6. 不要给整支视频一个总分；dimensions 按知识性、乐趣、信息密度、实用性、可信度逐项打分，verdict 单独给。\n\
+7. 尽量覆盖整支视频的主要讲解线，不要只分析前几分钟；材料不足时在最后注明。\n\
+8. 如果官方字幕为空、没有弹幕高能片段，也没有带时间点的评论：units 必须返回 []，不要按固定时长切分；one_line 说明“缺少字幕/弹幕，无法可靠分段”。";
 
 /// Plain-text excerpt report for one owner-provided BV. The model returns
 /// logical units instead of one overall verdict, so the report is a list of
@@ -10833,11 +11375,21 @@ fn format_video_report(
         }
     }
     out.push_str(&format!(
-        "整体：{}（{:.1}/10 · {}）\n",
+        "整体：{}（{}）\n",
         finding.one_line.trim(),
-        finding.score,
         finding.verdict
     ));
+    if !finding.dimensions.is_empty() {
+        let dimensions = finding
+            .dimensions
+            .iter()
+            .map(|dimension| {
+                format!("{} {:.1}/10", dimension.name.trim(), dimension.score)
+            })
+            .collect::<Vec<_>>()
+            .join(" · ");
+        out.push_str(&format!("维度：{dimensions}\n"));
+    }
     if !units.is_empty() {
         let mut watch_seconds = 0u64;
         let mut watch_count = 0usize;
@@ -11010,9 +11562,11 @@ fn parse_active_finding(raw: &str, opened: &OpenedVideo) -> Option<ActiveFinding
     let has_units = highlights
         .iter()
         .any(|unit| !unit.summary.trim().is_empty() || unit.score > 0.0);
+    let dimensions = parse_active_dimensions(&value);
     let score = value
         .get("score")
         .and_then(json_f64)
+        .or_else(|| average_dimension_score(&dimensions))
         .unwrap_or_else(|| average_unit_score(&highlights));
     let score = if score.is_finite() {
         score.clamp(0.0, 10.0)
@@ -11093,6 +11647,7 @@ fn parse_active_finding(raw: &str, opened: &OpenedVideo) -> Option<ActiveFinding
         verdict: verdict.to_string(),
         one_line,
         why_you,
+        dimensions,
         highlights,
         best_segment,
         time_cost_min,
@@ -11206,6 +11761,41 @@ fn parse_active_units(value: &serde_json::Value) -> Vec<ActiveHighlight> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn parse_active_dimensions(value: &serde_json::Value) -> Vec<ActiveDimension> {
+    let Some(items) = value.get("dimensions").and_then(|item| item.as_array()) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .take(8)
+        .filter_map(|item| {
+            let name = item
+                .get("name")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default()
+                .trim();
+            if name.is_empty() {
+                return None;
+            }
+            Some(ActiveDimension {
+                name: name.to_string(),
+                score: item
+                    .get("score")
+                    .and_then(json_f64)
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 10.0),
+            })
+        })
+        .collect()
+}
+
+fn average_dimension_score(dimensions: &[ActiveDimension]) -> Option<f64> {
+    if dimensions.is_empty() {
+        return None;
+    }
+    Some(dimensions.iter().map(|dimension| dimension.score).sum::<f64>() / dimensions.len() as f64)
 }
 
 fn json_f64(value: &serde_json::Value) -> Option<f64> {
@@ -11871,6 +12461,88 @@ mod tests {
         assert!(!names.contains(&"dm_send"));
         assert!(ACTIVE_AGENT_SYSTEM_PROMPT.contains("自己决定"));
         assert!(ACTIVE_AGENT_SYSTEM_PROMPT.contains("submit_report"));
+    }
+
+    #[test]
+    fn fast_prompt_asks_for_dimensions_not_a_total() {
+        let opened = OpenedVideo {
+            bvid: "BV1FAST".to_string(),
+            title: "测试视频".to_string(),
+            up_name: "测试UP".to_string(),
+            duration_s: 600,
+            ..OpenedVideo::default()
+        };
+        let (system, user) = fast_video_prompt(&opened, "");
+        assert!(system.contains("不要给整支视频一个总分"));
+        assert!(user.contains("\"dimensions\""));
+        assert!(user.contains("知识性"));
+        assert!(user.contains("信息密度"));
+        assert!(user.contains("可信度"));
+    }
+
+    #[test]
+    fn active_finding_uses_dimension_scores_when_there_is_no_total() {
+        let opened = OpenedVideo {
+            bvid: "BV1DIMS".to_string(),
+            title: "测试视频".to_string(),
+            up_name: "测试UP".to_string(),
+            duration_s: 600,
+            ..OpenedVideo::default()
+        };
+        let raw = r#"{
+            "one_line": "维度评分",
+            "verdict": "值得看",
+            "dimensions": [
+                {"name": "知识性", "score": 8},
+                {"name": "乐趣", "score": 6},
+                {"name": "信息密度", "score": 7}
+            ],
+            "units": []
+        }"#;
+        let finding = parse_active_finding(raw, &opened).expect("finding");
+        assert_eq!(finding.dimensions.len(), 3);
+        assert_eq!(finding.dimensions[0].name, "知识性");
+        assert!((finding.score - 7.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn active_history_round_trips_report_and_trace() {
+        let path = temp_db("active-history");
+        let engine = FishEngine::open_at(&path).expect("open");
+        let mut view = AgentView::begin("快速分析", "test-model");
+        view.system_prompt = "system".to_string();
+        view.user_prompt = "user".to_string();
+        view.push_step(AgentStepView {
+            id: "tool-1".to_string(),
+            kind: "tool".to_string(),
+            title: "视频信息".to_string(),
+            state: "ok".to_string(),
+            tool: "open_video".to_string(),
+            detail: "done".to_string(),
+            ..AgentStepView::default()
+        });
+        view.tokens_in = 12;
+        view.tokens_out = 34;
+        *engine.active_trace.lock().expect("trace") = Some(view);
+        let id = engine
+            .save_active_run("fast", "BV1HIST", None, None, "# report\n", "empty")
+            .expect("save");
+        let rows = engine.active_history(10).expect("history");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, id);
+        assert_eq!(rows[0].mode, "fast");
+        assert_eq!(rows[0].bvid, "BV1HIST");
+        assert_eq!(rows[0].state, "empty");
+        let loaded = engine
+            .active_history_load(id)
+            .expect("load")
+            .expect("row");
+        assert!(loaded.get("snapshot").is_some());
+        assert_eq!(engine.snapshot().active_mode, "fast");
+        assert_eq!(engine.snapshot().active_report.as_deref(), Some("# report\n"));
+        assert_eq!(engine.snapshot().active_tokens_in, 12);
+        drop(engine);
+        cleanup(&path);
     }
 
     #[test]

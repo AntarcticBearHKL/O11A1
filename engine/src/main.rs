@@ -1598,8 +1598,26 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             let session = app.session().await?;
             let engine = fish_engine(app).await?;
             let bvid = text(&params, "bvid");
-            engine.active_video_start(session, &bvid).map_err(e)?;
+            let mode = text(&params, "mode");
+            engine.active_video_start(session, &bvid, &mode).map_err(e)?;
             Ok(json!({ "snapshot": engine.snapshot() }))
+        }
+        "fish.agent.active.history" => {
+            let engine = fish_engine(app).await?;
+            let limit = params
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(30)
+                .clamp(1, 200) as usize;
+            rv(engine.active_history(limit).map_err(e)?)
+        }
+        "fish.agent.active.history.load" => {
+            let engine = fish_engine(app).await?;
+            let id = params.get("id").and_then(Value::as_i64).unwrap_or(0);
+            match engine.active_history_load(id).map_err(e)? {
+                Some(value) => Ok(value),
+                None => Err("历史记录不存在".to_string()),
+            }
         }
         "fish.agent.active.stop" => {
             let engine = fish_engine(app).await?;
