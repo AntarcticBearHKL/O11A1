@@ -6158,6 +6158,7 @@ impl Overlay {
                     if model.audio_only { "开" } else { "关" }.to_string(),
                     true,
                 ),
+                ("音量均衡 / EQ", model.audio_fx.summary(), true),
             ]
         } else {
             vec![
@@ -6168,7 +6169,7 @@ impl Overlay {
                     true,
                 ),
                 ("音轨", model.audio_label.clone(), true),
-                ("音效", model.audio_fx.summary(), true),
+                ("音量均衡 / EQ", model.audio_fx.summary(), true),
                 ("插帧", interp_level_label(model), true),
                 ("画质增强", model.enhance.label().to_string(), true),
                 (
@@ -6280,7 +6281,7 @@ impl Overlay {
 
         // Header: title on the left, a × back button on the right.
         self.text_box(
-            "音效",
+            "音量均衡 / EQ",
             Rect {
                 left: geom.back.left - 180.0 * s,
                 top: geom.back.top,

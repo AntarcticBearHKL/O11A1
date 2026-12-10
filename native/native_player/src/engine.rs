@@ -9736,6 +9736,15 @@ impl Engine {
             match index {
                 1 => self.toggle_ontop(),
                 2 => self.toggle_audio_only(),
+                3 => {
+                    self.audio_fx_open = true;
+                    self.sidebar_scroll = 0.0;
+                    self.ui_dirty = true;
+                    log::line(&format!(
+                        "settings open audio fx summary={}",
+                        self.audio_fx.summary()
+                    ));
+                }
                 _ => {}
             }
             return;
