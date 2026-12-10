@@ -37,9 +37,10 @@ use crate::gpu::{
 use crate::heartbeat::{Beat, Heartbeat};
 use crate::interp::{self, InterpMode};
 use crate::log;
+use crate::clip::{self, ClipEvent, ClipMode, ClipWorker};
 use crate::overlay::{
     cue_card_layout, dm_menu_rect, dm_menu_row, dm_report_rect, dm_report_row, settings_menu_height,
-    AudioRowUi, ChoiceRowUi, CommentEmoteUi, CommentPictureUi, CommentPreviewUi, CommentUi,
+    AudioRowUi, ChoiceRowUi, ClipFocus, CommentEmoteUi, CommentPictureUi, CommentPreviewUi, CommentUi,
     CueLayout, CueUi, DanmakuMenuUi, FavFolderUi, FavPickerUi, ImageData, InfoUi, MediaImageData,
     Overlay, OwnerUi, PageUi, QualityRowUi, Rect, RelatedVideoUi, ReplyUi, SettingsMenu, SidebarTab,
     StoryboardCellUi,
@@ -249,10 +250,6 @@ pub struct SharedState {
     /// settings file. The engine watches it and re-broadcasts the resulting
     /// settings so every UI stays in sync with the native popup.
     pub settings_revision: AtomicU64,
-    /// One-shot request from the toolbar's 赛博松树 button.
-    pub clip_requested: AtomicBool,
-    /// Current source urls/headers for the Electron clip window.
-    pub clip_source: Mutex<Option<crate::ClipSourceInfo>>,
 }
 
 impl SharedState {
@@ -283,12 +280,6 @@ impl SharedState {
         self.loop_mode.store(engine.loop_mode, Ordering::SeqCst);
         self.speed_milli
             .store((engine.speed * 1000.0).round() as u32, Ordering::SeqCst);
-    }
-
-    fn set_clip_source(&self, source: &MediaSource) {
-        if let Ok(mut slot) = self.clip_source.lock() {
-            *slot = Some(crate::ClipSourceInfo::from_source(source));
-        }
     }
 }
 
@@ -630,6 +621,20 @@ struct Engine {
     audio_fx_shared: SharedFx,
     audio_fx_open: bool,
     audio_fx_drag: Option<AudioFxDrag>,
+    /// 赛博松树 panel inside Settings.
+    clip_open: bool,
+    clip_start: String,
+    clip_end: String,
+    clip_fps: String,
+    clip_mode: ClipMode,
+    clip_focus: ClipFocus,
+    clip_exporting: bool,
+    clip_progress: f32,
+    clip_status: String,
+    clip_saved: String,
+    clip_start_ms: u64,
+    clip_end_ms: u64,
+    clip_worker: Option<ClipWorker>,
     /// Requested interpolation grid: 0 follows the display refresh, otherwise
     /// a fixed target in Hz (bounded by `INTERP_MAX_OUT_HZ`).
     interp_hz: u32,
@@ -1124,6 +1129,10 @@ enum QaKind {
     SidebarComments,
     SidebarPerformance,
     SidebarSettings,
+    /// QA only: 赛博松树 panel / export.
+    Clip,
+    ClipExport,
+    ClipGifExport,
     /// QA only: 设置 › 音效 panel with a visible preset curve.
     AudioFx,
     DanmakuPopup,
@@ -1387,7 +1396,6 @@ impl Engine {
         let (dm_action_tx, dm_action_rx) = mpsc::channel();
         let initial_brightness = state.brightness;
         let initial_audio_only = state.audio_only;
-        shared.set_clip_source(&source);
 
         let mut engine = Self {
             source,
@@ -1489,6 +1497,19 @@ impl Engine {
             audio_fx_shared: audiofx::shared(audio_fx),
             audio_fx_open: false,
             audio_fx_drag: None,
+            clip_open: false,
+            clip_start: String::new(),
+            clip_end: String::new(),
+            clip_fps: "12".to_string(),
+            clip_mode: ClipMode::Mp4,
+            clip_focus: ClipFocus::None,
+            clip_exporting: false,
+            clip_progress: 0.0,
+            clip_status: String::new(),
+            clip_saved: String::new(),
+            clip_start_ms: 0,
+            clip_end_ms: 0,
+            clip_worker: None,
             interp_hz: 0,
             interp_out_hz,
             monitor_hz: display_hz,
@@ -2958,6 +2979,10 @@ impl Engine {
                 (height - (viewport - 8.0 * s)).max(0.0)
             }
             SidebarTab::Settings => {
+                if self.clip_open {
+                    let height = crate::overlay::clip_layout(&layout, 0.0).content_height;
+                    return (height - (viewport - 8.0 * s)).max(0.0);
+                }
                 if self.audio_fx_open {
                     let height =
                         crate::overlay::audio_fx_layout(&layout, 0.0).content_height;
@@ -5770,6 +5795,7 @@ impl Engine {
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => {}
             }
+            self.poll_clip();
             self.tick_player_state();
             self.tick_queue_next();
             self.tick_volume_wheel();
@@ -7557,6 +7583,27 @@ impl Engine {
                 self.handle_key(key)
             }
             InputEvent::Char(code) => {
+                if self.clip_open && self.clip_focus != ClipFocus::None {
+                    let Some(ch) = char::from_u32(code as u32) else {
+                        return;
+                    };
+                    let focus = self.clip_focus;
+                    let (field, max) = match focus {
+                        ClipFocus::Start => (&mut self.clip_start, 12),
+                        ClipFocus::End => (&mut self.clip_end, 12),
+                        ClipFocus::Fps => (&mut self.clip_fps, 2),
+                        ClipFocus::None => return,
+                    };
+                    let allowed = match focus {
+                        ClipFocus::Fps => ch.is_ascii_digit(),
+                        _ => ch.is_ascii_digit() || ch == ':',
+                    };
+                    if allowed && field.chars().count() < max {
+                        field.push(ch);
+                        self.ui_dirty = true;
+                    }
+                    return;
+                }
                 let fav_input = self
                     .fav_picker
                     .as_ref()
@@ -8337,10 +8384,7 @@ impl Engine {
             TB_SERIES => self.open_sidebar_tab(SidebarTab::Episodes),
             TB_PERF => self.open_sidebar_tab(SidebarTab::Performance),
             TB_SETTINGS => self.open_sidebar_tab(SidebarTab::Settings),
-            TB_CLIP => {
-                self.shared.clip_requested.store(true, Ordering::SeqCst);
-                log::line("clip window requested");
-            }
+            TB_CLIP => self.open_clip_panel(),
             _ => {}
         }
     }
@@ -8518,6 +8562,10 @@ impl Engine {
         self.settings_menu = None;
         self.audio_fx_open = false;
         self.audio_fx_drag = None;
+        if tab != SidebarTab::Settings {
+            self.clip_open = false;
+            self.clip_focus = ClipFocus::None;
+        }
         self.chrome_shown = true;
         self.last_mouse_activity = Instant::now();
 
@@ -8753,6 +8801,9 @@ impl Engine {
                 }
             }
             SidebarTab::Settings => {
+                if self.clip_open {
+                    return self.handle_clip_click(x, y, layout);
+                }
                 if self.audio_fx_open {
                     return self.handle_audio_fx_click(x, y, layout);
                 }
@@ -9366,7 +9417,6 @@ impl Engine {
             self.had_first_frame = false;
         }
         self.source = new_source;
-        self.shared.set_clip_source(&self.source);
         self.info_scroll_height = -1.0;
         self.events.set_video_aspect(
             self.source.source_width,
@@ -9625,7 +9675,6 @@ impl Engine {
         }
         self.loading = false;
         self.source = source;
-        self.shared.set_clip_source(&self.source);
         self.info_scroll_height = -1.0;
         self.events.set_video_aspect(
             self.source.source_width,
@@ -9748,6 +9797,174 @@ impl Engine {
         self.start_playlist_prefetch();
     }
 
+    fn open_clip_panel(&mut self) {
+        self.set_sidebar(true, SidebarTab::Settings);
+        self.audio_fx_open = false;
+        self.audio_fx_drag = None;
+        self.settings_menu = None;
+        self.clip_open = true;
+        self.clip_focus = ClipFocus::None;
+        if !self.clip_exporting {
+            self.clip_mode = ClipMode::Mp4;
+        }
+        self.clip_start = crate::format::format_time(self.position_now());
+        let end = (self.position_now() + 10_000).min(self.duration_ms.saturating_sub(500));
+        self.clip_end = crate::format::format_time(end);
+        if self.clip_fps.trim().is_empty() {
+            self.clip_fps = "12".to_string();
+        }
+        if !self.clip_exporting {
+            self.clip_status.clear();
+            self.clip_saved.clear();
+            self.clip_progress = 0.0;
+        }
+        self.sidebar_scroll = 0.0;
+        self.ui_dirty = true;
+        log::line("clip panel opened");
+    }
+
+    fn start_clip_export(&mut self) {
+        if self.clip_exporting {
+            if let Some(worker) = self.clip_worker.as_ref() {
+                worker.cancel();
+            }
+            self.clip_exporting = false;
+            self.clip_status = "已取消".to_string();
+            self.ui_dirty = true;
+            return;
+        }
+        if self.source.video_url.trim().is_empty() {
+            self.clip_status = "视频还没有准备好，请等画面出现后再试。".to_string();
+            self.ui_dirty = true;
+            return;
+        }
+        let Some(start) = crate::format::parse_time_ms(&self.clip_start) else {
+            self.clip_status = "开始时间格式不对，用 mm:ss 或秒数。".to_string();
+            self.ui_dirty = true;
+            return;
+        };
+        let Some(end) = crate::format::parse_time_ms(&self.clip_end) else {
+            self.clip_status = "截至时间格式不对，用 mm:ss 或秒数。".to_string();
+            self.ui_dirty = true;
+            return;
+        };
+        if end <= start {
+            self.clip_status = "截至位置必须大于开始位置。".to_string();
+            self.ui_dirty = true;
+            return;
+        }
+        let start = start.min(self.duration_ms.saturating_sub(500).max(1_000));
+        let end = end.min(self.duration_ms.max(1));
+        if end <= start {
+            self.clip_status = "截取范围太短。".to_string();
+            self.ui_dirty = true;
+            return;
+        }
+        let fps = self
+            .clip_fps
+            .trim()
+            .parse::<u32>()
+            .unwrap_or(12)
+            .clamp(1, 30);
+        let (video_url, audio_url) = clip::source_urls(&self.source);
+        let request = clip::ClipRequest {
+            title: self.source.title.clone(),
+            video_url,
+            audio_url,
+            headers: self.source.headers.clone(),
+            start_ms: start,
+            end_ms: end,
+            mode: self.clip_mode,
+            fps,
+        };
+        match clip::start(request) {
+            Ok(worker) => {
+                self.clip_worker = Some(worker);
+                self.clip_exporting = true;
+                self.clip_progress = 0.0;
+                self.clip_start_ms = start;
+                self.clip_end_ms = end;
+                self.clip_saved.clear();
+                self.clip_status = if self.clip_mode == ClipMode::Gif {
+                    "正在生成 GIF…".to_string()
+                } else {
+                    "正在生成视频…".to_string()
+                };
+                self.ui_dirty = true;
+            }
+            Err(error) => {
+                self.clip_status = format!("启动导出失败：{error:#}");
+                self.ui_dirty = true;
+            }
+        }
+    }
+
+    fn poll_clip(&mut self) {
+        let Some(mut worker) = self.clip_worker.take() else {
+            return;
+        };
+        let mut keep = true;
+        loop {
+            match worker.rx.try_recv() {
+                Ok(ClipEvent::Progress(percent)) => {
+                    self.clip_progress = (percent / 100.0).clamp(0.0, 1.0);
+                    self.ui_dirty = true;
+                }
+                Ok(ClipEvent::Done(Ok(temp))) => {
+                    keep = false;
+                    self.clip_exporting = false;
+                    self.clip_progress = 1.0;
+                    self.clip_status = "导出完成，选择保存位置…".to_string();
+                    self.ui_dirty = true;
+                    match clip::save_temp(
+                        self.hwnd,
+                        &temp,
+                        &self.source.title,
+                        self.clip_start_ms,
+                        self.clip_end_ms,
+                        self.clip_mode,
+                    ) {
+                        Ok(Some(path)) => {
+                            self.clip_saved = path.display().to_string();
+                            self.clip_status = "已保存".to_string();
+                            log::line(&format!("clip saved path={}", path.display()));
+                        }
+                        Ok(None) => {
+                            self.clip_status = "已取消保存".to_string();
+                        }
+                        Err(error) => {
+                            self.clip_status = format!("保存失败：{error:#}");
+                        }
+                    }
+                    self.ui_dirty = true;
+                    break;
+                }
+                Ok(ClipEvent::Done(Err(error))) => {
+                    keep = false;
+                    self.clip_exporting = false;
+                    self.clip_status = if error.contains("已取消") {
+                        "已取消".to_string()
+                    } else {
+                        format!("导出失败：{error}")
+                    };
+                    self.ui_dirty = true;
+                    break;
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    keep = false;
+                    self.clip_exporting = false;
+                    self.clip_status = "导出线程已结束".to_string();
+                    self.ui_dirty = true;
+                    break;
+                }
+            }
+        }
+        if keep {
+            self.clip_worker = Some(worker);
+        }
+    }
+
     fn settings_action(&mut self, index: usize) {
         if self.is_live {
             match index {
@@ -9762,6 +9979,7 @@ impl Engine {
                         self.audio_fx.summary()
                     ));
                 }
+                4 => self.open_clip_panel(),
                 _ => {}
             }
             return;
@@ -9855,6 +10073,7 @@ impl Engine {
             }
             6 => self.toggle_ontop(),
             7 => self.toggle_audio_only(),
+            8 => self.open_clip_panel(),
             _ => {}
         }
     }
@@ -9877,6 +10096,61 @@ impl Engine {
             self.audio_fx.preset,
             self.audio_fx.summary()
         ));
+    }
+
+    fn handle_clip_click(
+        &mut self,
+        x: f32,
+        y: f32,
+        layout: &crate::overlay::Layout,
+    ) -> bool {
+        let geom = crate::overlay::clip_layout(layout, self.sidebar_scroll);
+        if geom.back.contains(x, y) {
+            self.clip_open = false;
+            self.clip_focus = ClipFocus::None;
+            self.sidebar_scroll = 0.0;
+            self.ui_dirty = true;
+            return true;
+        }
+        if self.clip_exporting {
+            if geom.export.contains(x, y) {
+                self.start_clip_export();
+                return true;
+            }
+            return geom.panel.contains(x, y);
+        }
+        if geom.start.contains(x, y) {
+            self.clip_focus = ClipFocus::Start;
+            self.ui_dirty = true;
+            return true;
+        }
+        if geom.end.contains(x, y) {
+            self.clip_focus = ClipFocus::End;
+            self.ui_dirty = true;
+            return true;
+        }
+        if self.clip_mode == ClipMode::Gif && geom.fps.contains(x, y) {
+            self.clip_focus = ClipFocus::Fps;
+            self.ui_dirty = true;
+            return true;
+        }
+        if geom.mp4.contains(x, y) {
+            self.clip_mode = ClipMode::Mp4;
+            self.clip_focus = ClipFocus::None;
+            self.ui_dirty = true;
+            return true;
+        }
+        if geom.gif.contains(x, y) {
+            self.clip_mode = ClipMode::Gif;
+            self.clip_focus = ClipFocus::None;
+            self.ui_dirty = true;
+            return true;
+        }
+        if geom.export.contains(x, y) {
+            self.start_clip_export();
+            return true;
+        }
+        geom.panel.contains(x, y)
     }
 
     fn handle_audio_fx_click(
@@ -10307,7 +10581,6 @@ impl Engine {
             self.had_first_frame = false;
         }
         self.source = new_source;
-        self.shared.set_clip_source(&self.source);
         self.events.set_video_aspect(
             self.source.source_width,
             self.source.source_height,
@@ -10780,6 +11053,43 @@ impl Engine {
     }
 
     fn handle_key(&mut self, key: u32) {
+        if self.clip_open && self.clip_focus != ClipFocus::None {
+            match self.clip_focus {
+                ClipFocus::Start => match key {
+                    0x1B => self.clip_focus = ClipFocus::None,
+                    0x0D => self.start_clip_export(),
+                    0x08 => {
+                        self.clip_start.pop();
+                    }
+                    _ => {}
+                },
+                ClipFocus::End => match key {
+                    0x1B => self.clip_focus = ClipFocus::None,
+                    0x0D => self.start_clip_export(),
+                    0x08 => {
+                        self.clip_end.pop();
+                    }
+                    _ => {}
+                },
+                ClipFocus::Fps => match key {
+                    0x1B => self.clip_focus = ClipFocus::None,
+                    0x0D => self.start_clip_export(),
+                    0x08 => {
+                        self.clip_fps.pop();
+                    }
+                    _ => {}
+                },
+                ClipFocus::None => {}
+            }
+            self.ui_dirty = true;
+            return;
+        }
+        if self.clip_open && key == 0x1B {
+            self.clip_open = false;
+            self.sidebar_scroll = 0.0;
+            self.ui_dirty = true;
+            return;
+        }
         if self.comment_preview.is_some() {
             if key == 0x1B {
                 self.close_comment_preview();
@@ -11621,6 +11931,16 @@ impl Engine {
                 Some(AudioFxDrag::Band(index)) => Some(index),
                 _ => None,
             },
+            clip_open: self.clip_open,
+            clip_start: self.clip_start.clone(),
+            clip_end: self.clip_end.clone(),
+            clip_fps: self.clip_fps.clone(),
+            clip_gif: self.clip_mode == ClipMode::Gif,
+            clip_focus: self.clip_focus,
+            clip_exporting: self.clip_exporting,
+            clip_progress: self.clip_progress,
+            clip_status: self.clip_status.clone(),
+            clip_saved: self.clip_saved.clone(),
             speed: self.speed,
             speed_preview: self.speed_preview,
             speed_base: self.speed_base,
@@ -12009,6 +12329,26 @@ impl Engine {
                 QaKind::SidebarSettings => {
                     log::line("qa sidebar settings");
                     self.open_sidebar_tab(SidebarTab::Settings);
+                }
+                QaKind::Clip => {
+                    self.open_clip_panel();
+                    log::line("qa clip panel");
+                }
+                QaKind::ClipExport => {
+                    self.open_clip_panel();
+                    self.clip_start = "00:10".to_string();
+                    self.clip_end = "00:15".to_string();
+                    self.start_clip_export();
+                    log::line("qa clip export");
+                }
+                QaKind::ClipGifExport => {
+                    self.open_clip_panel();
+                    self.clip_mode = ClipMode::Gif;
+                    self.clip_start = "00:10".to_string();
+                    self.clip_end = "00:13".to_string();
+                    self.clip_fps = "8".to_string();
+                    self.start_clip_export();
+                    log::line("qa clip gif export");
                 }
                 QaKind::AudioFx => {
                     self.audio_fx.enabled = true;
@@ -12729,6 +13069,9 @@ fn parse_qa(_duration_ms: u64) -> Vec<QaAction> {
             "comments" | "comment" => QaKind::SidebarComments,
             "performance" | "perf" => QaKind::SidebarPerformance,
             "settings" | "set" => QaKind::SidebarSettings,
+            "clip" => QaKind::Clip,
+            "clipexport" | "clip_export" => QaKind::ClipExport,
+            "clipgif" | "clip_gif" => QaKind::ClipGifExport,
             "audiofx" | "audio_fx" | "eq" => QaKind::AudioFx,
             "dmpopup" | "danmakupopup" => QaKind::DanmakuPopup,
             "dmlive" | "danmakulive" => QaKind::DanmakuLive,

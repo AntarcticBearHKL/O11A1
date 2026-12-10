@@ -284,22 +284,6 @@ impl App {
         (right, long)
     }
 
-    async fn player_clip_requests(&self) -> Vec<Value> {
-        let guard = self.players.lock().await;
-        guard
-            .iter()
-            .filter_map(|(id, player)| {
-                player.take_clip_request().then(|| {
-                    json!({
-                        "id": id,
-                        "position": player.position_ms(),
-                        "duration": player.duration_ms(),
-                    })
-                })
-            })
-            .collect()
-    }
-
     fn emit(&self, event: &str, data: Value) {
         let _ = self.events.send(json!({ "event": event, "data": data }));
     }
@@ -432,9 +416,6 @@ async fn main() -> Result<()> {
             loop {
                 tokio::time::sleep(Duration::from_millis(150)).await;
                 let states = app.player_snapshots().await;
-                for hit in app.player_clip_requests().await {
-                    app.emit("player.clip", hit);
-                }
                 let mut live: std::collections::HashSet<String> = std::collections::HashSet::new();
                 let (right_hits, long_hits) = app.player_danmaku_hits().await;
                 for hit in right_hits {
@@ -2161,17 +2142,6 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 Ok(json!({ "players": app.player_snapshots().await }))
             }
         }
-        "player.clip.source" => {
-            let id = player_id(&params);
-            let guard = app.players.lock().await;
-            let player = guard
-                .get(&id)
-                .ok_or_else(|| "播放器不存在".to_string())?;
-            match player.clip_source() {
-                Some(source) => rv(source),
-                None => Err("视频还没有准备好".to_string()),
-            }
-        }
         "player.command" => player_command(app, params).await,
         "player.rect" => {
             let id = player_id(&params);
@@ -2433,7 +2403,6 @@ async fn player_command(app: &Arc<App>, params: Value) -> Rpc<Value> {
         "audio_only" => player.set_audio_only(value.as_bool().unwrap_or(false)),
         "brightness" => player.set_brightness(value.as_f64().unwrap_or(1.0) as f32),
         "screenshot" => player.screenshot(),
-        "clip" => player.request_clip(),
         "cue" => {
             let text = params.get("text").and_then(Value::as_str).unwrap_or("");
             let cue_id = params

@@ -136,7 +136,7 @@ impl SidebarTab {
 }
 
 /// The 设置 tab's rows, in draw/hit-test order.
-pub const SETTINGS_ROWS: usize = 8;
+pub const SETTINGS_ROWS: usize = 9;
 
 /// Opening-quality choices. `0` means the highest stream the source has.
 pub const DEFAULT_QUALITY_HEIGHTS: [u32; 7] = [0, 2160, 1440, 1080, 720, 480, 360];
@@ -172,6 +172,16 @@ pub enum SettingsMenu {
     Audio,
     Interp,
     Enhance,
+}
+
+/// Focused text box in the 赛博松树 panel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ClipFocus {
+    #[default]
+    None,
+    Start,
+    End,
+    Fps,
 }
 
 /// One playable 画质 row in the open menu.
@@ -1562,6 +1572,105 @@ pub fn audio_fx_layout(layout: &Layout, scroll: f32) -> AudioFxLayout {
     }
 }
 
+pub struct ClipLayout {
+    pub panel: Rect,
+    pub back: Rect,
+    pub start: Rect,
+    pub end: Rect,
+    pub mp4: Rect,
+    pub gif: Rect,
+    pub fps: Rect,
+    pub export: Rect,
+    pub progress: Rect,
+    pub content_height: f32,
+}
+
+/// 赛博松树 panel inside the Settings tab. One column, same width as the
+/// settings list; the two time fields share a row.
+pub fn clip_layout(layout: &Layout, scroll: f32) -> ClipLayout {
+    let s = layout.scale;
+    let content = layout.sidebar_content;
+    let left = content.left + 2.0 * s;
+    let right = content.right - 2.0 * s;
+    let width = (right - left).max(1.0);
+    let origin = content.top - scroll + 4.0 * s;
+    let back = Rect {
+        left: right - 34.0 * s,
+        top: origin,
+        right,
+        bottom: origin + 34.0 * s,
+    };
+    let mut top = origin + 48.0 * s;
+    let field_gap = 8.0 * s;
+    let field_w = ((width - field_gap) * 0.5).max(60.0 * s);
+    let start = Rect {
+        left,
+        top,
+        right: left + field_w,
+        bottom: top + 38.0 * s,
+    };
+    let end = Rect {
+        left: left + field_w + field_gap,
+        top,
+        right,
+        bottom: top + 38.0 * s,
+    };
+    top += 50.0 * s;
+    let mode_gap = 6.0 * s;
+    let mode_w = ((width - mode_gap) * 0.5).max(60.0 * s);
+    let mp4 = Rect {
+        left,
+        top,
+        right: left + mode_w,
+        bottom: top + 32.0 * s,
+    };
+    let gif = Rect {
+        left: left + mode_w + mode_gap,
+        top,
+        right,
+        bottom: top + 32.0 * s,
+    };
+    top += 44.0 * s;
+    let fps = Rect {
+        left,
+        top,
+        right: left + 90.0 * s,
+        bottom: top + 36.0 * s,
+    };
+    top += 48.0 * s;
+    let export = Rect {
+        left,
+        top,
+        right,
+        bottom: top + 38.0 * s,
+    };
+    top += 46.0 * s;
+    let progress = Rect {
+        left,
+        top,
+        right,
+        bottom: top + 3.0 * s,
+    };
+    top += 16.0 * s;
+    ClipLayout {
+        panel: Rect {
+            left,
+            top: origin,
+            right,
+            bottom: top + 20.0 * s,
+        },
+        back,
+        start,
+        end,
+        mp4,
+        gif,
+        fps,
+        export,
+        progress,
+        content_height: top + 20.0 * s - origin,
+    }
+}
+
 /// Inner plot of the EQ card (the region with the grid and draggable nodes).
 pub fn audio_fx_plot(curve: Rect, scale: f32) -> Rect {
     Rect {
@@ -1720,6 +1829,17 @@ pub struct UiModel {
     pub audio_fx_open: bool,
     /// Band index currently dragged in the panel (for the larger node).
     pub audio_fx_drag: Option<usize>,
+    /// The 设置 tab is showing the 赛博松树 panel.
+    pub clip_open: bool,
+    pub clip_start: String,
+    pub clip_end: String,
+    pub clip_fps: String,
+    pub clip_gif: bool,
+    pub clip_focus: ClipFocus,
+    pub clip_exporting: bool,
+    pub clip_progress: f32,
+    pub clip_status: String,
+    pub clip_saved: String,
     pub speed: f32,
     /// Speed shown in the speed panel while dragging/wheeling; equals `speed`
     /// the rest of the time.
@@ -6144,7 +6264,207 @@ impl Overlay {
         );
     }
 
+    unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
+        let s = layout.scale;
+        let geom = clip_layout(layout, model.sidebar_scroll);
+        self.text_centered("‹", geom.back, &self.comment_body_format, &self.text_dim);
+        self.text_box(
+            "赛博松树",
+            Rect {
+                left: geom.panel.left,
+                top: geom.panel.top,
+                right: geom.back.left - 8.0 * s,
+                bottom: geom.panel.top + 24.0 * s,
+            },
+            &self.comment_body_format,
+            &self.text,
+            0,
+        );
+        self.text_box(
+            "截一段视频，或按帧率导出 GIF",
+            Rect {
+                left: geom.panel.left,
+                top: geom.panel.top + 24.0 * s,
+                right: geom.panel.right,
+                bottom: geom.panel.top + 44.0 * s,
+            },
+            &self.comment_meta_format,
+            &self.text_faint,
+            0,
+        );
+        self.popup_input_field(
+            geom.start,
+            if model.clip_start.is_empty() {
+                "开始 00:00"
+            } else {
+                model.clip_start.as_str()
+            },
+            model.clip_start.is_empty(),
+            model.clip_focus == ClipFocus::Start,
+            layout,
+        );
+        self.popup_input_field(
+            geom.end,
+            if model.clip_end.is_empty() {
+                "截至 00:10"
+            } else {
+                model.clip_end.as_str()
+            },
+            model.clip_end.is_empty(),
+            model.clip_focus == ClipFocus::End,
+            layout,
+        );
+        let hot = |rect: Rect| {
+            model
+                .pointer
+                .map(|(x, y)| rect.contains(x, y))
+                .unwrap_or(false)
+        };
+        for (rect, label, on) in [
+            (geom.mp4, "视频 MP4", !model.clip_gif),
+            (geom.gif, "GIF", model.clip_gif),
+        ] {
+            let rounded = D2D1_ROUNDED_RECT {
+                rect: to_d2d(rect),
+                radiusX: 9.0 * s,
+                radiusY: 9.0 * s,
+            };
+            self.d2d.FillRoundedRectangle(&rounded, &self.sidebar_chip);
+            self.d2d.DrawRoundedRectangle(
+                &rounded,
+                if on {
+                    &self.accent_blue
+                } else if hot(rect) {
+                    &self.panel_border
+                } else {
+                    &self.panel_border
+                },
+                if on { 1.4 * s } else { 1.0 * s },
+                None,
+            );
+            self.text_centered(
+                label,
+                rect,
+                &self.comment_body_format,
+                if on { &self.text } else { &self.text_dim },
+            );
+        }
+        if model.clip_gif {
+            self.popup_input_field(
+                geom.fps,
+                if model.clip_fps.is_empty() {
+                    "12"
+                } else {
+                    model.clip_fps.as_str()
+                },
+                model.clip_fps.is_empty(),
+                model.clip_focus == ClipFocus::Fps,
+                layout,
+            );
+            self.text_box(
+                "帧率 · 1–30 fps",
+                Rect {
+                    left: geom.fps.right + 8.0 * s,
+                    top: geom.fps.top,
+                    right: geom.panel.right,
+                    bottom: geom.fps.bottom,
+                },
+                &self.comment_meta_format,
+                &self.text_faint,
+                0,
+            );
+        } else {
+            self.text_box(
+                "MP4 会按精确时间重编码，保留源分辨率",
+                Rect {
+                    left: geom.fps.left,
+                    top: geom.fps.top,
+                    right: geom.panel.right,
+                    bottom: geom.fps.bottom,
+                },
+                &self.comment_meta_format,
+                &self.text_faint,
+                0,
+            );
+        }
+        let export_rect = geom.export;
+        let rounded = D2D1_ROUNDED_RECT {
+            rect: to_d2d(export_rect),
+            radiusX: 10.0 * s,
+            radiusY: 10.0 * s,
+        };
+        self.d2d.FillRoundedRectangle(&rounded, &self.sidebar_chip);
+        self.d2d.DrawRoundedRectangle(
+            &rounded,
+            if hot(export_rect) {
+                &self.accent_blue
+            } else {
+                &self.panel_border
+            },
+            1.2 * s,
+            None,
+        );
+        self.text_centered(
+            if model.clip_exporting {
+                "取消导出"
+            } else {
+                "开始导出"
+            },
+            export_rect,
+            &self.comment_body_format,
+            &self.text,
+        );
+        let track = D2D1_ROUNDED_RECT {
+            rect: to_d2d(geom.progress),
+            radiusX: 2.0 * s,
+            radiusY: 2.0 * s,
+        };
+        self.d2d.FillRoundedRectangle(&track, &self.sidebar_chip);
+        if model.clip_progress > 0.0 {
+            let width = geom.progress.width() * model.clip_progress.clamp(0.0, 1.0);
+            let fill = D2D1_ROUNDED_RECT {
+                rect: to_d2d(Rect {
+                    left: geom.progress.left,
+                    top: geom.progress.top,
+                    right: geom.progress.left + width,
+                    bottom: geom.progress.bottom,
+                }),
+                radiusX: 2.0 * s,
+                radiusY: 2.0 * s,
+            };
+            self.d2d.FillRoundedRectangle(&fill, &self.accent_blue);
+        }
+        let status_rect = Rect {
+            left: geom.panel.left,
+            top: geom.progress.bottom + 7.0 * s,
+            right: geom.panel.right,
+            bottom: geom.panel.bottom,
+        };
+        let status = if !model.clip_saved.is_empty() {
+            format!("已保存：{}", model.clip_saved)
+        } else if !model.clip_status.is_empty() {
+            model.clip_status.clone()
+        } else {
+            "先填开始和截至位置，再点开始导出。".to_string()
+        };
+        self.text_box(
+            &status,
+            status_rect,
+            &self.comment_meta_format,
+            if model.clip_status.contains("失败") || model.clip_status.contains("错误") {
+                &self.danger_soft
+            } else {
+                &self.text_dim
+            },
+            0,
+        );
+    }
+
     unsafe fn draw_settings(&self, model: &UiModel, layout: &Layout) {
+        if model.clip_open {
+            self.draw_clip(model, layout);
+            return;
+        }
         if model.audio_fx_open {
             self.draw_audio_fx(model, layout);
             return;
@@ -6170,6 +6490,7 @@ impl Overlay {
                     true,
                 ),
                 ("音量均衡 / EQ", model.audio_fx.summary(), true),
+                ("赛博松树", "视频切片 / GIF".to_string(), true),
             ]
         } else {
             vec![
@@ -6193,6 +6514,7 @@ impl Overlay {
                     if model.audio_only { "开" } else { "关" }.to_string(),
                     true,
                 ),
+                ("赛博松树", "视频切片 / GIF".to_string(), true),
             ]
         };
         let menu_state = if model.is_live {

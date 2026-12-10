@@ -61,9 +61,6 @@ contextBridge.exposeInMainWorld('o11a1', {
     onDanmaku: (callback) => on('player:danmaku', callback),
     onLongPress: (callback) => on('player:longpress', callback),
   },
-  clip: {
-    request: (playerId) => ipcRenderer.invoke('clip:request', playerId),
-  },
   update: {
     check: () => ipcRenderer.invoke('update:check'),
     open: (url) => ipcRenderer.invoke('update:open', url),
