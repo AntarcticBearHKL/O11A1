@@ -646,6 +646,9 @@ pub struct Layout {
     pub toolbar_buttons: [Rect; 9],
     pub divider1: Rect,
     pub divider2: Rect,
+    /// Danmaku / video-info separator, with the same side padding as the two
+    /// group dividers.
+    pub divider3: Rect,
     /// 播放结束行为 menu (原地暂停 / 循环播放 / 下一首或关闭 / 下一分P).
     pub loop_menu: Rect,
     pub loop_rows: [Rect; 4],
@@ -762,10 +765,10 @@ impl Layout {
         let bar_sep_w = s;
         let bar_sep_pad = 10.0 * s;
         let bar_sep = bar_sep_pad * 2.0 + bar_sep_w;
-        // Compact row: loop, precision, speed | mute, danmaku, info, comments,
+        // Compact row: loop, precision, speed | mute, danmaku | info, comments,
         // series | perf, settings. No play cell (spacebar), no clock column,
         // no volume slider.
-        let bar_content_w = bar_cell * 10.0 + bar_gap * 7.0 + bar_sep * 2.0;
+        let bar_content_w = bar_cell * 10.0 + bar_gap * 6.0 + bar_sep * 3.0;
         let bar_w = (bar_pad_x * 2.0 + bar_content_w).min((ui_w - 8.0 * s).max(320.0 * s));
         let bar_h = bar_pad_y * 2.0 + bar_cell + bar_seek_h + bar_gap;
         let bar_top = (height - 112.0 * s).max(0.0);
@@ -798,7 +801,7 @@ impl Layout {
                 bottom: row_top + bar_cell,
             };
             let gap = match index {
-                TB_SPEED | TB_SERIES => bar_sep,
+                TB_SPEED | TB_DANMAKU | TB_SERIES => bar_sep,
                 _ => bar_gap,
             };
             x += bar_cell + gap;
@@ -813,6 +816,12 @@ impl Layout {
             left: toolbar_buttons[TB_SERIES].right + bar_sep_pad,
             top: divider1.top,
             right: toolbar_buttons[TB_SERIES].right + bar_sep_pad + bar_sep_w,
+            bottom: divider1.bottom,
+        };
+        let divider3 = Rect {
+            left: toolbar_buttons[TB_DANMAKU].right + bar_sep_pad,
+            top: divider1.top,
+            right: toolbar_buttons[TB_DANMAKU].right + bar_sep_pad + bar_sep_w,
             bottom: divider1.bottom,
         };
         let menu_row_h = 34.0 * s;
@@ -1221,6 +1230,7 @@ impl Layout {
             toolbar_buttons,
             divider1,
             divider2,
+            divider3,
             loop_menu,
             loop_rows,
             popup,
@@ -7659,20 +7669,7 @@ impl Overlay {
         // Divider rules between the three groups.
         self.fill(layout.divider1, &self.panel_border);
         self.fill(layout.divider2, &self.panel_border);
-        // A short divider between the danmaku toggle and 视频信息, even though
-        // both actions live in the same toolbar group.
-        let danmaku_info_split = (layout.toolbar_buttons[TB_DANMAKU].right
-            + layout.toolbar_buttons[TB_INFO].left)
-            * 0.5;
-        self.fill(
-            Rect {
-                left: danmaku_info_split - 0.5 * s,
-                top: layout.divider1.top,
-                right: danmaku_info_split + 0.5 * s,
-                bottom: layout.divider1.bottom,
-            },
-            &self.panel_border,
-        );
+        self.fill(layout.divider3, &self.panel_border);
 
         // Storyboard / time bubble above the seek band. The time sits on an
         // opaque warm-paper pill so it stays legible over any video frame.
@@ -11022,9 +11019,9 @@ mod tests {
         assert_eq!(layout.sidebar.right - layout.sidebar.left, 360.0);
         assert_eq!(layout.sidebar.top, 0.0);
         assert_eq!(layout.sidebar.bottom, 600.0);
-        // Pill: 10 | 22 seek | 8 | 36 | 10 = 86 tall, 482 wide at 100%.
+        // Pill: 10 | 22 seek | 8 | 36 | 10 = 86 tall, 495 wide at 100%.
         assert!((layout.panel.height() - 86.0).abs() < 0.01);
-        assert!((layout.panel.width() - 482.0).abs() < 0.01);
+        assert!((layout.panel.width() - 495.0).abs() < 0.01);
         assert!((layout.loop_btn.width() - 36.0).abs() < 0.01);
         assert_eq!(layout.toolbar_buttons.len(), 9);
         // Cell order: precision, speed | mute, danmaku, info, comments, series
@@ -11035,6 +11032,8 @@ mod tests {
         assert!(layout.loop_btn.right <= layout.toolbar_buttons[TB_PRECISION].left);
         assert!(layout.divider1.right <= layout.toolbar_buttons[TB_MUTE].left);
         assert!(layout.divider2.right <= layout.toolbar_buttons[TB_PERF].left);
+        assert!(layout.divider3.left >= layout.toolbar_buttons[TB_DANMAKU].right);
+        assert!(layout.divider3.right <= layout.toolbar_buttons[TB_INFO].left);
         assert!((layout.precision.width() - 760.0).abs() < 0.01);
         assert!((layout.speed_panel.height() - layout.panel.height()).abs() < 0.01);
         assert!((layout.speed_panel.width() - layout.panel.width()).abs() < 0.01);
