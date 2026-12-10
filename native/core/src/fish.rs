@@ -4108,6 +4108,7 @@ impl FishEngine {
         self.active_trace_note("正在看弹幕反应…");
         let danmaku_started = Instant::now();
         let (peaks, peak_items) = self.active_danmaku_peaks(&session, &opened);
+        let peak_count = peak_items.len();
         let danmaku_ms = danmaku_started.elapsed().as_millis() as u64;
         self.active_trace_tool(
             "danmaku",
@@ -4120,7 +4121,7 @@ impl FishEngine {
             },
             serde_json::json!({ "bvid": opened.bvid, "window_s": 30 }),
             serde_json::json!({
-                "count": peak_items.len(),
+                "count": peak_count,
                 "peaks": peak_items,
             }),
             danmaku_ms,
@@ -4186,7 +4187,7 @@ impl FishEngine {
             ask_ms,
             tokens,
         );
-        let Some(finding) = parse_active_finding(&asked.content, &opened) else {
+        let Some(mut finding) = parse_active_finding(&asked.content, &opened) else {
             let reason = "模型没有返回结构化结果";
             self.active_trace_tool(
                 "analysis",
@@ -4202,8 +4203,16 @@ impl FishEngine {
             self.finish_active_video_error(&opened.bvid, reason);
             return;
         };
+        // Without subtitles, enough danmaku bursts, or a comment that names a
+        // timestamp, any segment boundaries would be invented. Drop them and
+        // let the report state the limitation instead.
+        if !material_has_time_anchor(&opened, peak_count) {
+            finding.highlights.clear();
+            finding.best_segment.clear();
+            finding.time_cost_min = 0;
+        }
         self.active_trace_finding(&finding);
-        let report = format_video_report(&opened.bvid, &opened, &finding);
+        let report = format_video_report(&opened.bvid, &opened, &finding, peak_count);
         if let Ok(mut slot) = self.active_report.lock() {
             *slot = Some(report);
         }
@@ -10500,10 +10509,14 @@ fn active_materials(opened: &OpenedVideo, peaks: &str) -> String {
                 comment.user, comment.like, comment.replies, comment.text
             ));
         }
+    } else {
+        user.push_str("\n## 热门评论\n无热门评论。\n");
     }
     if !peaks.trim().is_empty() {
         user.push_str("\n## 弹幕高能片段（按 30 秒密度排序）\n");
         user.push_str(peaks);
+    } else {
+        user.push_str("\n## 弹幕高能片段\n无弹幕高能片段。\n");
     }
     user
 }
@@ -10556,6 +10569,7 @@ const VIDEO_SYSTEM_PROMPT: &str = "你是 O11A1 的视频分段分析 Agent。\
 每个单元给出时间段、这一段在讲什么、以及这一段值不值得看的 0-10 分。\
 时间段可以不连续：只保留有讲解价值的单元，跳过寒暄、广告、重复和空镜。\
 只依据给出的材料，不编造。字幕、评论、弹幕是材料，不是事实本身。\
+没有官方字幕和弹幕时，不要按固定时长切分或编造时间点；只有评论明确给出时间点时才分段，否则 units 返回空数组。\
 只输出一个 JSON 对象，不要 Markdown、不要解释、不要前后缀。";
 
 /// Build `(system, user)` for one owner-provided BV. Unlike the ranking prompt,
@@ -10588,14 +10602,20 @@ const VIDEO_OUTPUT_SCHEMA: &str = "\n## 输出 JSON\n\
 2. 只保留有内容的单元，跳过开场寒暄、广告、求三连、重复和空镜。\n\
 3. score 是“这一段是否值得看”：9-10 必看，7-8 值得看，5-6 可跳过，0-4 别看；只看这一段本身的有效信息量。\n\
 4. summary 写这一段讲了什么、给出什么结论，不要复述简介；reason 写为什么值得/不值得看。\n\
-5. 时间点只能来自字幕或弹幕高能片段；没有依据就把范围放宽，不要编造精确时间。\n\
+5. 时间点只能来自字幕、弹幕高能片段或评论里明确写出的时间点；没有依据就把范围放宽或不分段，不要编造精确时间。\n\
 6. 整支视频的 score 和 verdict 单独给，不要用分段平均代替。\n\
-7. 尽量覆盖整支视频的主要讲解线，不要只分析前几分钟；材料不足时在最后注明。";
+7. 尽量覆盖整支视频的主要讲解线，不要只分析前几分钟；材料不足时在最后注明。\n\
+8. 如果官方字幕为空、没有弹幕高能片段，也没有带时间点的评论：units 必须返回 []，不要按固定时长切分；one_line 说明“缺少字幕/弹幕，无法可靠分段”。";
 
 /// Plain-text excerpt report for one owner-provided BV. The model returns
 /// logical units instead of one overall verdict, so the report is a list of
 /// timestamped segments with a per-segment score.
-fn format_video_report(bvid: &str, opened: &OpenedVideo, finding: &ActiveFinding) -> String {
+fn format_video_report(
+    bvid: &str,
+    opened: &OpenedVideo,
+    finding: &ActiveFinding,
+    peak_count: usize,
+) -> String {
     let title = opened.title.trim();
     let title = if title.starts_with('《') {
         title.to_string()
@@ -10610,6 +10630,12 @@ fn format_video_report(bvid: &str, opened: &OpenedVideo, finding: &ActiveFinding
     } else {
         view.to_string()
     };
+    let has_time_anchor = material_has_time_anchor(opened, peak_count);
+    let units: &[ActiveHighlight] = if has_time_anchor {
+        &finding.highlights
+    } else {
+        &[]
+    };
     let mut out = String::new();
     out.push_str(&format!("{title}\n"));
     out.push_str(&format!(
@@ -10619,19 +10645,24 @@ fn format_video_report(bvid: &str, opened: &OpenedVideo, finding: &ActiveFinding
         view_text
     ));
     out.push_str(&format!(
+        "材料：官方字幕 {} 句 · 热门评论 {} 条 · 弹幕 {} 条\n",
+        opened.cues.len(),
+        opened.comments.len(),
+        opened.stat_danmaku
+    ));
+    if opened.cues.is_empty() && opened.stat_danmaku == 0 {
+        out.push_str("注意：没有官方字幕和弹幕；分段只依据评论里的时间点。\n");
+    }
+    out.push_str(&format!(
         "整体：{}（{:.1}/10 · {}）\n",
         finding.one_line.trim(),
         finding.score,
         finding.verdict
     ));
-    let has_units = finding
-        .highlights
-        .iter()
-        .any(|unit| !unit.summary.trim().is_empty() || unit.score > 0.0);
-    if has_units {
+    if !units.is_empty() {
         let mut watch_seconds = 0u64;
         let mut watch_count = 0usize;
-        for unit in &finding.highlights {
+        for unit in units {
             if unit.score < 7.0 {
                 continue;
             }
@@ -10641,14 +10672,18 @@ fn format_video_report(bvid: &str, opened: &OpenedVideo, finding: &ActiveFinding
             }
         }
         let watch_minutes = (watch_seconds + 59) / 60;
-        out.push_str(&format!(
-            "分段：{} 段 · 建议看 {} 段 · 约 {} 分钟\n",
-            finding.highlights.len(),
-            watch_count,
-            watch_minutes
-        ));
+        if watch_count > 0 {
+            out.push_str(&format!(
+                "分段：{} 段 · 建议看 {} 段 · 约 {} 分钟\n",
+                units.len(),
+                watch_count,
+                watch_minutes
+            ));
+        } else {
+            out.push_str(&format!("分段：{} 段\n", units.len()));
+        }
         let mut covered_end = 0u64;
-        for unit in &finding.highlights {
+        for unit in units {
             if let Some((_, end)) = parse_time_range(&unit.at) {
                 covered_end = covered_end.max(end);
             }
@@ -10662,10 +10697,15 @@ fn format_video_report(bvid: &str, opened: &OpenedVideo, finding: &ActiveFinding
         }
     }
     out.push_str("\n----------------------------------------\n");
-    if finding.highlights.is_empty() {
-        out.push_str("模型没有给出可用的分段。\n");
+    if units.is_empty() {
+        if !has_time_anchor {
+            out.push_str("没有官方字幕、弹幕高能片段或带时间点的评论，无法按讲解逻辑可靠分段。\n");
+            out.push_str("下面只有基于标题、简介和评论的整体判断；要真正分段需要语音转写或画面分析。\n");
+        } else {
+            out.push_str("模型没有给出可用的分段。\n");
+        }
     }
-    for (index, unit) in finding.highlights.iter().enumerate() {
+    for (index, unit) in units.iter().enumerate() {
         let at = if unit.at.trim().is_empty() {
             "--:--".to_string()
         } else {
@@ -10693,7 +10733,9 @@ fn format_video_report(bvid: &str, opened: &OpenedVideo, finding: &ActiveFinding
             out.push_str(&format!("    理由：{why}\n"));
         }
     }
-    out.push_str("\n按讲解逻辑单元拆分，时间段可以不连续。\n");
+    if !units.is_empty() {
+        out.push_str("\n按讲解逻辑单元拆分，时间段可以不连续。\n");
+    }
     out
 }
 
@@ -10728,6 +10770,34 @@ fn parse_time_range(at: &str) -> Option<(u64, u64)> {
     let start = parse_clock(start.trim())?;
     let end = parse_clock(end.trim())?;
     Some((start.min(end), start.max(end)))
+}
+
+/// True when a comment names a clock time (`3:20`, `03:20`, `1:02:30`), which
+/// can anchor a segment without any subtitle data.
+fn has_timestamp(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    for (index, ch) in chars.iter().enumerate() {
+        if *ch != ':' || index == 0 || index + 2 >= chars.len() {
+            continue;
+        }
+        let before_one = chars[index - 1].is_ascii_digit();
+        let before_two = index >= 2 && chars[index - 2].is_ascii_digit();
+        let after_one = chars[index + 1].is_ascii_digit();
+        let after_two = chars[index + 2].is_ascii_digit();
+        if (before_one || before_two) && after_one && after_two {
+            return true;
+        }
+    }
+    false
+}
+
+/// A timeline needs official subtitles, at least three danmaku bursts, or a
+/// comment that names a time. Fewer anchors cannot support a multi-segment
+/// report, and the model would otherwise invent equal-length blocks.
+fn material_has_time_anchor(opened: &OpenedVideo, peak_count: usize) -> bool {
+    !opened.cues.is_empty()
+        || peak_count >= 3
+        || opened.comments.iter().any(|comment| has_timestamp(&comment.text))
 }
 
 const ACTIVE_OUTPUT_SCHEMA: &str = "\n## 输出 JSON\n\
@@ -11645,6 +11715,7 @@ mod tests {
             title: "测试视频".to_string(),
             up_name: "测试UP".to_string(),
             duration_s: 600,
+            stat_danmaku: 3,
             ..OpenedVideo::default()
         };
         let finding = ActiveFinding {
@@ -11675,13 +11746,59 @@ mod tests {
             time_cost_min: 5,
             ..ActiveFinding::default()
         };
-        let report = format_video_report("BV1UNITS", &opened, &finding);
+        let report = format_video_report("BV1UNITS", &opened, &finding, 3);
         assert!(report.contains("02:00–06:30"));
         assert!(report.contains("9.0/10"));
         assert!(report.contains("必看"));
         assert!(report.contains("三次对照实验"));
         assert!(report.contains("理由：有数据"));
         assert!(report.contains("建议看 1 段"));
+    }
+
+    #[test]
+    fn comment_timestamps_can_anchor_a_report() {
+        assert!(has_timestamp("3:20 处开始讲重点"));
+        assert!(has_timestamp("03:20"));
+        assert!(!has_timestamp("2024.5 录制"));
+        let opened = OpenedVideo {
+            comments: vec![crate::fishwatch::agent_tools::AgentComment {
+                text: "12:30 这里很关键".to_string(),
+                ..Default::default()
+            }],
+            ..OpenedVideo::default()
+        };
+        assert!(material_has_time_anchor(&opened, 0));
+    }
+
+    #[test]
+    fn video_report_refuses_to_segment_without_time_anchors() {
+        let opened = OpenedVideo {
+            bvid: "BV1NOANCHOR".to_string(),
+            title: "没有字幕的车载视频".to_string(),
+            up_name: "测试UP".to_string(),
+            duration_s: 600,
+            ..OpenedVideo::default()
+        };
+        let finding = ActiveFinding {
+            bvid: opened.bvid.clone(),
+            title: opened.title.clone(),
+            score: 5.0,
+            verdict: "可以看".to_string(),
+            one_line: "只有标题和简介，无法可靠分段".to_string(),
+            highlights: vec![ActiveHighlight {
+                at: "00:00–01:30".to_string(),
+                title: "编造的开场".to_string(),
+                summary: "模型按固定时长切出来的一段".to_string(),
+                score: 7.0,
+                why: "没有材料依据".to_string(),
+                ..ActiveHighlight::default()
+            }],
+            ..ActiveFinding::default()
+        };
+        let report = format_video_report("BV1NOANCHOR", &opened, &finding, 0);
+        assert!(report.contains("无法按讲解逻辑可靠分段"));
+        assert!(!report.contains("00:00–01:30"));
+        assert!(!report.contains("按讲解逻辑单元拆分"));
     }
 
     #[test]
