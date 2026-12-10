@@ -45,8 +45,8 @@ use crate::overlay::{
     StoryboardCellUi,
     ToastUi, UiModel, UndoToastUi, DM_MENU_BLOCK, DM_MENU_COPY, DM_MENU_LABELS, DM_MENU_LIKE,
     DM_MENU_REPORT, DM_REPORT_LABELS, HEAT_BUCKETS, PERFORMANCE_CONTENT_H, SETTINGS_ROWS,
-    TB_COMMENTS, TB_DANMAKU, TB_INFO, TB_MUTE, TB_PERF, TB_PRECISION, TB_SERIES, TB_SETTINGS,
-    TB_SPEED, DEFAULT_QUALITY_HEIGHTS, quality_height_label,
+    TB_CLIP, TB_COMMENTS, TB_DANMAKU, TB_INFO, TB_MUTE, TB_PERF, TB_PRECISION, TB_SERIES,
+    TB_SETTINGS, TB_SPEED, DEFAULT_QUALITY_HEIGHTS, quality_height_label,
 };
 use crate::source::{MediaSource, TrackRequest};
 use crate::state::{PlayerState, SaveDebouncer, SAVE_DEBOUNCE};
@@ -249,6 +249,10 @@ pub struct SharedState {
     /// settings file. The engine watches it and re-broadcasts the resulting
     /// settings so every UI stays in sync with the native popup.
     pub settings_revision: AtomicU64,
+    /// One-shot request from the toolbar's 赛博松树 button.
+    pub clip_requested: AtomicBool,
+    /// Current source urls/headers for the Electron clip window.
+    pub clip_source: Mutex<Option<crate::ClipSourceInfo>>,
 }
 
 impl SharedState {
@@ -279,6 +283,12 @@ impl SharedState {
         self.loop_mode.store(engine.loop_mode, Ordering::SeqCst);
         self.speed_milli
             .store((engine.speed * 1000.0).round() as u32, Ordering::SeqCst);
+    }
+
+    fn set_clip_source(&self, source: &MediaSource) {
+        if let Ok(mut slot) = self.clip_source.lock() {
+            *slot = Some(crate::ClipSourceInfo::from_source(source));
+        }
     }
 }
 
@@ -1377,6 +1387,7 @@ impl Engine {
         let (dm_action_tx, dm_action_rx) = mpsc::channel();
         let initial_brightness = state.brightness;
         let initial_audio_only = state.audio_only;
+        shared.set_clip_source(&source);
 
         let mut engine = Self {
             source,
@@ -8326,6 +8337,10 @@ impl Engine {
             TB_SERIES => self.open_sidebar_tab(SidebarTab::Episodes),
             TB_PERF => self.open_sidebar_tab(SidebarTab::Performance),
             TB_SETTINGS => self.open_sidebar_tab(SidebarTab::Settings),
+            TB_CLIP => {
+                self.shared.clip_requested.store(true, Ordering::SeqCst);
+                log::line("clip window requested");
+            }
             _ => {}
         }
     }
@@ -9351,6 +9366,7 @@ impl Engine {
             self.had_first_frame = false;
         }
         self.source = new_source;
+        self.shared.set_clip_source(&self.source);
         self.info_scroll_height = -1.0;
         self.events.set_video_aspect(
             self.source.source_width,
@@ -9609,6 +9625,7 @@ impl Engine {
         }
         self.loading = false;
         self.source = source;
+        self.shared.set_clip_source(&self.source);
         self.info_scroll_height = -1.0;
         self.events.set_video_aspect(
             self.source.source_width,
@@ -10290,6 +10307,7 @@ impl Engine {
             self.had_first_frame = false;
         }
         self.source = new_source;
+        self.shared.set_clip_source(&self.source);
         self.events.set_video_aspect(
             self.source.source_width,
             self.source.source_height,

@@ -99,6 +99,40 @@ pub use gpu::AspectMode;
 pub use interp::InterpMode;
 pub use state::PlayerState;
 
+/// The current media source in the shape the Electron clip window needs.
+/// URLs and headers stay on the Rust side; only the renderer's export command
+/// asks for them through the engine.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct ClipSourceInfo {
+    pub title: String,
+    pub bvid: Option<String>,
+    pub cid: Option<u64>,
+    pub video_url: String,
+    pub audio_url: Option<String>,
+    pub headers: Vec<(String, String)>,
+    pub duration_ms: u64,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+}
+
+impl ClipSourceInfo {
+    pub(crate) fn from_source(source: &source::MediaSource) -> Self {
+        ClipSourceInfo {
+            title: source.title.clone(),
+            bvid: source.bvid.clone(),
+            cid: source.cid,
+            video_url: source.video_url.clone(),
+            audio_url: source.audio_url.clone(),
+            headers: source.headers.clone(),
+            duration_ms: source.duration_ms,
+            width: source.width,
+            height: source.height,
+            fps: source.fps,
+        }
+    }
+}
+
 /// What to open.
 ///
 /// `direct_url` (or the `BILI_PLAYER_URL` environment variable) wins over the
@@ -612,6 +646,29 @@ impl Player {
         self.shared
             .move_seq
             .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Ask the shell to open the 赛博松树 window (toolbar button or command).
+    pub fn request_clip(&self) {
+        self.shared
+            .clip_requested
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Pop the toolbar's one-shot request to open the clipping window.
+    pub fn take_clip_request(&self) -> bool {
+        self.shared
+            .clip_requested
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The open media source, copied for the Electron sidecar's FFmpeg run.
+    pub fn clip_source(&self) -> Option<ClipSourceInfo> {
+        self.shared
+            .clip_source
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
     }
 
     /// Pop one right-clicked danmaku, if the native hit test found one.

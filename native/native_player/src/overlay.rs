@@ -643,7 +643,7 @@ pub struct Layout {
     /// 22px seek band inside the pill.
     pub track: Rect,
     pub loop_btn: Rect,
-    pub toolbar_buttons: [Rect; 9],
+    pub toolbar_buttons: [Rect; 10],
     pub divider1: Rect,
     pub divider2: Rect,
     /// Danmaku / video-info separator, with the same side padding as the two
@@ -722,6 +722,7 @@ pub const TB_COMMENTS: usize = 5;
 pub const TB_SERIES: usize = 6;
 pub const TB_PERF: usize = 7;
 pub const TB_SETTINGS: usize = 8;
+pub const TB_CLIP: usize = 9;
 
 impl Layout {
     pub fn new(
@@ -766,9 +767,9 @@ impl Layout {
         let bar_sep_pad = 10.0 * s;
         let bar_sep = bar_sep_pad * 2.0 + bar_sep_w;
         // Compact row: loop, precision, speed | mute, danmaku | info, comments,
-        // series | perf, settings. No play cell (spacebar), no clock column,
-        // no volume slider.
-        let bar_content_w = bar_cell * 10.0 + bar_gap * 6.0 + bar_sep * 3.0;
+        // series | perf, settings, 赛博松树. No play cell (spacebar), no clock
+        // column, no volume slider.
+        let bar_content_w = bar_cell * 11.0 + bar_gap * 7.0 + bar_sep * 3.0;
         let bar_w = (bar_pad_x * 2.0 + bar_content_w).min((ui_w - 8.0 * s).max(320.0 * s));
         let bar_h = bar_pad_y * 2.0 + bar_cell + bar_seek_h + bar_gap;
         let bar_top = (height - 112.0 * s).max(0.0);
@@ -791,7 +792,7 @@ impl Layout {
             right: toolbar.left + bar_pad_x + bar_cell,
             bottom: row_top + bar_cell,
         };
-        let mut toolbar_buttons = [Rect::default(); 9];
+        let mut toolbar_buttons = [Rect::default(); 10];
         let mut x = loop_btn.right + bar_gap;
         for (index, rect) in toolbar_buttons.iter_mut().enumerate() {
             *rect = Rect {
@@ -7774,6 +7775,7 @@ impl Overlay {
                 TB_SERIES => model.sidebar_open && model.sidebar_tab == SidebarTab::Episodes,
                 TB_PERF => model.sidebar_open && model.sidebar_tab == SidebarTab::Performance,
                 TB_SETTINGS => model.sidebar_open && model.sidebar_tab == SidebarTab::Settings,
+                TB_CLIP => false,
                 _ => false,
             };
             self.draw_toolbar_cell(*rect, active, hot, s);
@@ -7802,6 +7804,7 @@ impl Overlay {
                 TB_SERIES => self.icon_series(cx, cy, s, ink),
                 TB_PERF => self.icon_perf(cx, cy, s, ink),
                 TB_SETTINGS => self.icon_gear(cx, cy, s, ink),
+                TB_CLIP => self.icon_pine(cx, cy, s, ink),
                 _ => {}
             }
         }
@@ -7860,6 +7863,7 @@ impl Overlay {
                     TB_SERIES => "选集".to_string(),
                     TB_PERF => "性能".to_string(),
                     TB_SETTINGS => "设置".to_string(),
+                    TB_CLIP => "赛博松树".to_string(),
                     _ => String::new(),
                 });
                 break;
@@ -9141,6 +9145,20 @@ impl Overlay {
             s,
             brush,
             1.5 * s,
+            false,
+        );
+    }
+
+    unsafe fn icon_pine(&self, cx: f32, cy: f32, s: f32, brush: &ID2D1SolidColorBrush) {
+        self.icon_path(
+            "M 8 1.8 L 12.2 7.6 L 10.1 7.6 L 13.8 12 L 11.3 12 L 14.8 16.4 L 9 16.4 L 9 19 L 7 19 L 7 16.4 L 1.2 16.4 L 4.7 12 L 2.2 12 L 5.9 7.6 L 3.8 7.6 Z",
+            16.0,
+            20.0,
+            cx,
+            cy,
+            s,
+            brush,
+            1.35 * s,
             false,
         );
     }
@@ -10999,7 +11017,7 @@ mod tests {
         assert!((windowed.sidebar.left - 1600.0).abs() < 0.01);
         assert!((windowed.sidebar.right - 1960.0).abs() < 0.01);
         assert!((windowed.uncovered_right(true) - 1600.0).abs() < 0.01);
-        assert!((windowed.panel.left - 559.0).abs() < 0.01);
+        assert!((windowed.panel.left - 530.5).abs() < 0.01);
 
         // Fullscreen: the lane covers the right edge, but the toolbar keeps
         // the same centred position instead of shifting left.
@@ -11008,7 +11026,7 @@ mod tests {
         assert!((fullscreen.sidebar.left - 1240.0).abs() < 0.01);
         assert!((fullscreen.uncovered_right(true) - 1240.0).abs() < 0.01);
         assert!((fullscreen.uncovered_right(false) - 1600.0).abs() < 0.01);
-        assert!((fullscreen.panel.left - 559.0).abs() < 0.01);
+        assert!((fullscreen.panel.left - 530.5).abs() < 0.01);
     }
 
     #[test]
@@ -11019,13 +11037,13 @@ mod tests {
         assert_eq!(layout.sidebar.right - layout.sidebar.left, 360.0);
         assert_eq!(layout.sidebar.top, 0.0);
         assert_eq!(layout.sidebar.bottom, 600.0);
-        // Pill: 10 | 22 seek | 8 | 36 | 10 = 86 tall, 495 wide at 100%.
+        // Pill: 10 | 22 seek | 8 | 36 | 10 = 86 tall, 539 wide at 100%.
         assert!((layout.panel.height() - 86.0).abs() < 0.01);
-        assert!((layout.panel.width() - 495.0).abs() < 0.01);
+        assert!((layout.panel.width() - 539.0).abs() < 0.01);
         assert!((layout.loop_btn.width() - 36.0).abs() < 0.01);
-        assert_eq!(layout.toolbar_buttons.len(), 9);
+        assert_eq!(layout.toolbar_buttons.len(), 10);
         // Cell order: precision, speed | mute, danmaku, info, comments, series
-        // | performance, settings. Play and the clock column are gone.
+        // | performance, settings, 赛博松树. Play and the clock column are gone.
         for pair in layout.toolbar_buttons.windows(2) {
             assert!(pair[0].right <= pair[1].left + 0.01);
         }
