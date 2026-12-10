@@ -3269,7 +3269,7 @@ impl FishEngine {
         }
         if let Ok(mut trace) = self.active_trace.lock() {
             let mut view = AgentView::begin("视频分析", &config.model);
-            view.system_prompt = VIDEO_SYSTEM_PROMPT.to_string();
+            view.system_prompt = ACTIVE_AGENT_SYSTEM_PROMPT.to_string();
             view.note = "准备读取视频…".to_string();
             *trace = Some(view);
         }
@@ -3990,229 +3990,409 @@ impl FishEngine {
     /// One owner-provided BV: read the video, gather evidence, ask the model,
     /// and keep the whole transcript for the 主动 page.
     fn active_video_loop(&self, config: EngineConfig, session: Arc<Session>, bvid: String) {
-        let open_started = Instant::now();
+        let system = ACTIVE_AGENT_SYSTEM_PROMPT.to_string();
+        let user = format!(
+            "## 用户请求\n分析这个视频（{bvid}）。\n\
+             按讲解逻辑单元拆分，每段给时间范围、核心内容、0-10 分和理由；\
+             时间段可以不连续，跳过寒暄、广告、重复和空镜。\
+             材料不足时不要编造时间点，units 返回空数组；完成后必须调用 submit_report。\n\
+             建议先调用 open_video 打开视频，再根据看到的材料自己决定用哪些工具。\n"
+        );
         self.set_active_current(Some((bvid.clone(), String::new())));
-        self.active_set_note("正在读取视频信息…");
-        self.active_trace_note("正在读取视频信息…");
+        self.active_set_note("Agent 准备中…");
+        self.active_trace_note("Agent 准备中…");
+        self.active_trace_user_prompt(&user);
         self.publish();
-        let opened = match runtime().block_on(agent_tools::open_video(
-            &session,
-            &self.conclusion_gate,
-            &bvid,
-            30,
-        )) {
-            Ok(opened) => opened,
-            Err(error) => {
-                let reason = clip(&format!("{error:#}"), 240);
-                let ms = open_started.elapsed().as_millis() as u64;
-                self.active_trace_tool(
-                    "open_video",
-                    "视频信息",
-                    "failed",
-                    reason.clone(),
-                    serde_json::json!({ "bvid": bvid }),
-                    serde_json::json!({ "error": reason }),
-                    ms,
-                    0,
-                );
-                self.active_trace_mark("error", format!("读取失败：{reason}"));
-                self.finish_active_video_error(&bvid, &format!("读取视频信息失败：{reason}"));
+
+        let work_dir = std::env::temp_dir().join("o11a1-fish-active");
+        let _ = std::fs::remove_dir_all(&work_dir);
+        if let Err(error) = std::fs::create_dir_all(&work_dir) {
+            let reason = format!("创建 Agent 工作目录失败：{error}");
+            self.active_trace_mark("error", reason.clone());
+            self.finish_active_video_error(&bvid, &reason);
+            return;
+        }
+        let mut state = AgentRunState {
+            opened: None,
+            movie: None,
+            work_dir,
+            clip_count: 0,
+            clips: Vec::new(),
+            network_bytes: 0,
+            system_prompt: system.clone(),
+            user_prompt: user.clone(),
+            total_in: 0,
+            total_out: 0,
+            rate: None,
+            no_candidates: false,
+            // In watch mode open_video also fetches hot comments; the agent can
+            // still ask for more with the comments tool.
+            chat: false,
+        };
+        let mut messages: Vec<serde_json::Value> = vec![
+            serde_json::json!({ "role": "system", "content": system }),
+            serde_json::json!({ "role": "user", "content": user }),
+        ];
+        let tools = agent_tools::active_tool_definitions();
+        let gateway_session = opencode_session("active");
+        let max_turns = 16usize;
+        let mut finding: Option<ActiveFinding> = None;
+        let mut peak_count = 0usize;
+        let mut danmaku_windows = 0usize;
+        let mut submitted = false;
+
+        for turn in 0..max_turns {
+            if self.active_cancel.load(Ordering::SeqCst) {
+                self.active_trace_mark("cancelled", "已停止");
+                self.active_running.store(false, Ordering::SeqCst);
+                self.set_active_current(None);
+                self.active_set_note("已停止");
+                self.publish();
                 return;
             }
-        };
-        let open_ms = open_started.elapsed().as_millis() as u64;
-        self.set_active_current(Some((bvid.clone(), opened.title.clone())));
-        if let Ok(mut guard) = self.active_trace.lock() {
-            if let Some(view) = guard.as_mut() {
-                view.set_video(
-                    &opened.bvid,
-                    &opened.title,
-                    &opened.up_name,
-                    &opened.cover,
-                    opened.duration_s,
+            let note = format!("Agent 第 {} 轮思考…", turn + 1);
+            self.active_set_note(note.clone());
+            self.active_trace_note(note);
+            self.publish();
+
+            let think_id = self.active_trace_think_running(
+                &config.model,
+                &format!("第 {} 轮 · 选择工具", turn + 1),
+            );
+            let ask_started = Instant::now();
+            let asked = match runtime().block_on(self.ask_agent_with_retry(
+                &config,
+                &messages,
+                &tools,
+                &gateway_session,
+            )) {
+                Ok(asked) => asked,
+                Err(error) => {
+                    let reason = clip(&format!("{error:#}"), 240);
+                    let ask_ms = ask_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                    self.active_trace_think_done(
+                        &think_id,
+                        "failed",
+                        reason.clone(),
+                        String::new(),
+                        ask_ms,
+                        0,
+                    );
+                    self.active_trace_tool(
+                        "analysis",
+                        "模型分析",
+                        "failed",
+                        reason.clone(),
+                        serde_json::json!({ "bvid": bvid }),
+                        serde_json::json!({ "error": reason }),
+                        ask_ms,
+                        0,
+                    );
+                    self.active_trace_mark("error", format!("模型失败：{reason}"));
+                    self.finish_active_video_error(&bvid, &format!("模型调用失败：{reason}"));
+                    return;
+                }
+            };
+            if self.active_cancel.load(Ordering::SeqCst) {
+                self.active_trace_mark("cancelled", "已停止");
+                self.active_running.store(false, Ordering::SeqCst);
+                self.set_active_current(None);
+                self.active_set_note("已停止");
+                self.publish();
+                return;
+            }
+            let ask_ms = ask_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+            self.active_usage_add_agent(&asked);
+            let tokens = asked.tokens_in.saturating_add(asked.tokens_out);
+            let thought = match (asked.reasoning.trim(), asked.content.trim()) {
+                ("", "") => String::new(),
+                (reasoning, "") => reasoning.to_string(),
+                ("", content) => content.to_string(),
+                (reasoning, content) => format!("{reasoning}\n\n{content}"),
+            };
+            let call_names = asked
+                .tool_calls
+                .iter()
+                .map(|call| call.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let detail = if call_names.is_empty() {
+                let preview = clip(&collapse_ws(&thought), 180);
+                if preview.is_empty() {
+                    "没有工具调用".to_string()
+                } else {
+                    preview
+                }
+            } else {
+                format!("第 {} 轮 · 调用 {}", turn + 1, call_names)
+            };
+            self.active_trace_think_done(
+                &think_id,
+                "ok",
+                detail,
+                clip(&thought, 12_000),
+                ask_ms,
+                tokens,
+            );
+
+            let mut assistant = serde_json::json!({
+                "role": "assistant",
+                "content": asked.content,
+            });
+            if !asked.tool_calls.is_empty() {
+                assistant["tool_calls"] = serde_json::Value::Array(
+                    asked
+                        .tool_calls
+                        .iter()
+                        .map(|call| {
+                            serde_json::json!({
+                                "id": call.id,
+                                "type": "function",
+                                "function": {
+                                    "name": call.name,
+                                    "arguments": call.arguments,
+                                }
+                            })
+                        })
+                        .collect(),
                 );
-                view.note = format!("正在分析《{}》…", clip(&opened.title, 30));
-                view.updated_at = now();
+            }
+            messages.push(assistant);
+
+            if asked.tool_calls.is_empty() {
+                // A plain-text turn is not the finish line. Accept a full JSON
+                // object as a fallback, otherwise ask for the tool.
+                let parsed = state
+                    .opened
+                    .as_ref()
+                    .and_then(|opened| parse_active_finding(&asked.content, opened));
+                if let Some(parsed) = parsed {
+                    finding = Some(parsed);
+                    break;
+                }
+                messages.push(serde_json::json!({
+                    "role": "user",
+                    "content": "还没有提交报告。请继续用工具补齐证据，完成后调用 submit_report；不要用普通文本结束。"
+                }));
+                continue;
+            }
+
+            let mut image_messages: Vec<serde_json::Value> = Vec::new();
+            for call in &asked.tool_calls {
+                if self.active_cancel.load(Ordering::SeqCst) {
+                    self.active_trace_mark("cancelled", "已停止");
+                    self.active_running.store(false, Ordering::SeqCst);
+                    self.set_active_current(None);
+                    self.active_set_note("已停止");
+                    self.publish();
+                    return;
+                }
+                let args_value = serde_json::from_str::<serde_json::Value>(&call.arguments)
+                    .unwrap_or_else(|_| serde_json::json!({ "raw": call.arguments }));
+                if call.name == "submit_report" {
+                    let parsed = state.opened.as_ref().and_then(|opened| {
+                        let raw = serde_json::to_string(&args_value).unwrap_or_default();
+                        parse_active_finding(&raw, opened)
+                    });
+                    match parsed {
+                        Some(parsed) => {
+                            self.active_trace_tool(
+                                "submit_report",
+                                "提交报告",
+                                "ok",
+                                format!("{} 段 · {:.1} 分", parsed.highlights.len(), parsed.score),
+                                args_value.clone(),
+                                args_value,
+                                0,
+                                0,
+                            );
+                            finding = Some(parsed);
+                            submitted = true;
+                            break;
+                        }
+                        None => {
+                            let reason = if state.opened.is_none() {
+                                "先调用 open_video 打开视频，再提交报告"
+                            } else {
+                                "submit_report 缺少 one_line 或 JSON 格式不正确"
+                            };
+                            self.active_trace_tool(
+                                "submit_report",
+                                "提交报告",
+                                "failed",
+                                reason,
+                                args_value,
+                                serde_json::json!({ "error": reason }),
+                                0,
+                                0,
+                            );
+                            messages.push(serde_json::json!({
+                                "role": "tool",
+                                "tool_call_id": call.id,
+                                "content": serde_json::json!({ "error": reason }).to_string(),
+                            }));
+                            continue;
+                        }
+                    }
+                }
+                let label = agent_tools::tool_label(&call.name);
+                let tool_started = Instant::now();
+                let outcome = self.execute_agent_tool(&config, &session, &mut state, call, "");
+                let tool_ms = tool_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                match outcome {
+                    Ok(out) => {
+                        state.network_bytes = state.network_bytes.saturating_add(out.bytes);
+                        if call.name == "video_peaks" {
+                            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&out.output)
+                            {
+                                let count = value
+                                    .get("peaks")
+                                    .and_then(|value| value.as_array())
+                                    .map(|items| items.len())
+                                    .unwrap_or(0);
+                                peak_count = peak_count.max(count);
+                            }
+                        } else if call.name == "danmaku" {
+                            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&out.output)
+                            {
+                                let count = value
+                                    .get("count")
+                                    .and_then(|value| value.as_u64())
+                                    .unwrap_or(0);
+                                if count > 0 {
+                                    danmaku_windows += 1;
+                                }
+                            }
+                        }
+                        if call.name == "open_video" {
+                            if let Some(opened) = state.opened.as_ref() {
+                                self.set_active_current(Some((
+                                    opened.bvid.clone(),
+                                    opened.title.clone(),
+                                )));
+                                if let Ok(mut guard) = self.active_trace.lock() {
+                                    if let Some(view) = guard.as_mut() {
+                                        view.set_video(
+                                            &opened.bvid,
+                                            &opened.title,
+                                            &opened.up_name,
+                                            &opened.cover,
+                                            opened.duration_s,
+                                        );
+                                        view.note =
+                                            format!("正在分析《{}》…", clip(&opened.title, 30));
+                                        view.updated_at = now();
+                                    }
+                                }
+                            }
+                        }
+                        let output_value = serde_json::from_str::<serde_json::Value>(&out.output)
+                            .unwrap_or_else(|_| serde_json::json!({ "raw": out.output }));
+                        self.active_trace_tool(
+                            &call.name,
+                            label,
+                            "ok",
+                            out.summary.clone(),
+                            args_value,
+                            output_value,
+                            tool_ms,
+                            0,
+                        );
+                        messages.push(serde_json::json!({
+                            "role": "tool",
+                            "tool_call_id": call.id,
+                            "content": clip(&out.content, 20_000),
+                        }));
+                        if !out.images.is_empty() {
+                            let mut parts = vec![serde_json::json!({
+                                "type": "text",
+                                "text": format!(
+                                    "{} 的画面拼图（{} 张，按时间顺序，左上角是时间戳）。",
+                                    label,
+                                    out.images.len()
+                                ),
+                            })];
+                            for image in &out.images {
+                                if let Ok(data) = self.agent_image_data_url(&image.key) {
+                                    parts.push(serde_json::json!({
+                                        "type": "image_url",
+                                        "image_url": { "url": data, "detail": "high" }
+                                    }));
+                                }
+                            }
+                            image_messages
+                                .push(serde_json::json!({ "role": "user", "content": parts }));
+                        }
+                    }
+                    Err(error) => {
+                        let mut message = format!("{error:#}");
+                        if call.name == "watch_clip" && message.contains("403") {
+                            message.push_str(
+                                "\n\n提示：这个视频的 CDN 拒绝抽帧（403）。不要重复调用 watch_clip；改用字幕、评论、弹幕，或直接 submit_report 说明材料不足。",
+                            );
+                        }
+                        self.active_trace_tool(
+                            &call.name,
+                            label,
+                            "failed",
+                            clip(&message, 240),
+                            args_value,
+                            serde_json::json!({ "error": message }),
+                            tool_ms,
+                            0,
+                        );
+                        messages.push(serde_json::json!({
+                            "role": "tool",
+                            "tool_call_id": call.id,
+                            "content": serde_json::json!({ "error": message }).to_string(),
+                        }));
+                    }
+                }
+            }
+            messages.extend(image_messages);
+            compact_image_messages(&mut messages);
+            if submitted {
+                break;
             }
         }
-        self.active_trace_tool(
-            "open_video",
-            "视频信息",
-            "ok",
-            format!(
-                "{} · {} · 字幕 {} 句 · 评论 {} 条",
-                clip(&opened.title, 60),
-                mmss(opened.duration_s),
-                opened.cues.len(),
-                opened.comments.len()
-            ),
-            serde_json::json!({ "bvid": opened.bvid }),
-            serde_json::json!({
-                "bvid": opened.bvid,
-                "title": opened.title,
-                "up_name": opened.up_name,
-                "duration": mmss(opened.duration_s),
-                "duration_s": opened.duration_s,
-                "view": opened.view,
-                "tname": opened.tname,
-                "desc": clip(&opened.desc, 600),
-                "comments_total": opened.comments_total,
-                "subtitle_cues": opened.cues.len(),
-            }),
-            open_ms,
-            0,
-        );
-        self.active_trace_tool(
-            "subtitles",
-            "字幕",
-            if opened.cues.is_empty() { "skipped" } else { "ok" },
-            if opened.cues.is_empty() {
-                "无官方字幕".to_string()
-            } else {
-                format!("{} 句官方字幕", opened.cues.len())
-            },
-            serde_json::json!({ "bvid": opened.bvid, "window_s": opened.duration_s }),
-            serde_json::json!({
-                "count": opened.cues.len(),
-                "cues": opened.cues.iter().take(8).map(|cue| {
-                    serde_json::json!({
-                        "at": mmss(cue.start_s.max(0.0) as u64),
-                        "text": clip(&cue.text, 200),
-                    })
-                }).collect::<Vec<_>>(),
-            }),
-            0,
-            0,
-        );
-        self.active_trace_tool(
-            "comments",
-            "评论",
-            if opened.comments.is_empty() { "skipped" } else { "ok" },
-            format!("{} 条热门评论", opened.comments.len()),
-            serde_json::json!({ "bvid": opened.bvid, "sort": "hot", "limit": 30 }),
-            serde_json::json!({
-                "count": opened.comments.len(),
-                "total": opened.comments_total,
-                "items": opened.comments.iter().take(5).map(|comment| {
-                    serde_json::json!({
-                        "user": comment.user,
-                        "like": comment.like,
-                        "text": clip(&comment.text, 300),
-                    })
-                }).collect::<Vec<_>>(),
-            }),
-            0,
-            0,
-        );
-        self.active_set_note("正在看弹幕反应…");
-        self.active_trace_note("正在看弹幕反应…");
-        let danmaku_started = Instant::now();
-        let (peaks, peak_items) = self.active_danmaku_peaks(&session, &opened);
-        let peak_count = peak_items.len();
-        let danmaku_ms = danmaku_started.elapsed().as_millis() as u64;
-        self.active_trace_tool(
-            "danmaku",
-            "弹幕",
-            if peak_items.is_empty() { "skipped" } else { "ok" },
-            if peak_items.is_empty() {
-                "没有弹幕".to_string()
-            } else {
-                format!("{} 个高能片段", peak_items.len())
-            },
-            serde_json::json!({ "bvid": opened.bvid, "window_s": 30 }),
-            serde_json::json!({
-                "count": peak_count,
-                "peaks": peak_items,
-            }),
-            danmaku_ms,
-            0,
-        );
-        let (system, user) = video_prompt(&opened, &peaks);
-        self.active_trace_user_prompt(&user);
-        self.active_set_note("正在提炼哪里好看…");
-        self.active_trace_note("正在提炼哪里好看…");
-        let think_id = self.active_trace_think_running(
-            &config.model,
-            "综合字幕、评论和弹幕分析哪里好看",
-        );
-        let ask_started = Instant::now();
-        let asked =
-            match runtime().block_on(self.ask(&config, &config.model, &system, &user, 6_000)) {
-            Ok(asked) => asked,
-            Err(error) => {
-                let reason = clip(&format!("{error:#}"), 240);
-                let ask_ms = ask_started.elapsed().as_millis() as u64;
-                self.active_trace_think_done(
-                    &think_id,
-                    "failed",
-                    reason.clone(),
-                    String::new(),
-                    ask_ms,
-                    0,
-                );
-                self.active_trace_tool(
-                    "analysis",
-                    "模型分析",
-                    "failed",
-                    reason.clone(),
-                    serde_json::json!({ "bvid": opened.bvid }),
-                    serde_json::json!({ "error": reason }),
-                    ask_ms,
-                    0,
-                );
-                self.active_trace_mark("error", format!("模型失败：{reason}"));
-                self.finish_active_video_error(&opened.bvid, &format!("模型调用失败：{reason}"));
-                return;
-            }
-        };
-        let ask_ms = ask_started.elapsed().as_millis() as u64;
-        self.active_usage_add(&asked);
-        let tokens = asked.tokens_in.saturating_add(asked.tokens_out);
-        let thought = if asked.reasoning.trim().is_empty() {
-            format!(
-                "模型没有返回 reasoning，下面是原始结构化输出：\n\n{}",
-                clip(&asked.content, 12_000)
-            )
-        } else {
-            asked.reasoning.clone()
-        };
-        self.active_trace_think_done(
-            &think_id,
-            "ok",
-            format!(
-                "输入 {} · 输出 {} · 缓存 {} tok",
-                asked.tokens_in, asked.tokens_out, asked.tokens_cached
-            ),
-            thought,
-            ask_ms,
-            tokens,
-        );
-        let Some(mut finding) = parse_active_finding(&asked.content, &opened) else {
-            let reason = "模型没有返回结构化结果";
+
+        let Some(mut finding) = finding else {
+            let reason = format!("Agent 没有在 {max_turns} 轮内提交报告");
             self.active_trace_tool(
                 "analysis",
                 "模型分析",
                 "failed",
-                reason,
-                serde_json::json!({ "bvid": opened.bvid }),
-                serde_json::json!({ "raw": clip(&asked.content, 4_000) }),
+                reason.clone(),
+                serde_json::json!({ "bvid": bvid }),
+                serde_json::json!({ "error": reason }),
                 0,
                 0,
             );
-            self.active_trace_mark("error", reason);
-            self.finish_active_video_error(&opened.bvid, reason);
+            self.active_trace_mark("error", reason.clone());
+            self.finish_active_video_error(&bvid, &reason);
             return;
         };
-        // Without subtitles, enough danmaku bursts, or a comment that names a
-        // timestamp, any segment boundaries would be invented. Drop them and
-        // let the report state the limitation instead.
-        if !material_has_time_anchor(&opened, peak_count) {
+        let Some(opened) = state.opened.as_ref() else {
+            let reason = "Agent 没有打开视频";
+            self.active_trace_mark("error", reason);
+            self.finish_active_video_error(&bvid, reason);
+            return;
+        };
+        let effective_peak_count = peak_count.max(danmaku_windows);
+        let clip_count = state.clips.len();
+        if !material_has_time_anchor(opened, effective_peak_count, clip_count) {
             finding.highlights.clear();
             finding.best_segment.clear();
             finding.time_cost_min = 0;
         }
         self.active_trace_finding(&finding);
-        let report = format_video_report(&opened.bvid, &opened, &finding, peak_count);
+        let report = format_video_report(
+            &opened.bvid,
+            opened,
+            &finding,
+            effective_peak_count,
+            clip_count,
+        );
         if let Ok(mut slot) = self.active_report.lock() {
             *slot = Some(report);
         }
@@ -4713,14 +4893,39 @@ impl FishEngine {
 
     /// Add one model call to the run totals.
     fn active_usage_add(&self, asked: &Asked) {
+        self.active_usage_add_parts(
+            asked.tokens_in,
+            asked.tokens_out,
+            asked.tokens_cached,
+            asked.cost_cny,
+        );
+    }
+
+    /// Add one tool-calling model turn to the run totals.
+    fn active_usage_add_agent(&self, asked: &AgentAsk) {
+        self.active_usage_add_parts(
+            asked.tokens_in,
+            asked.tokens_out,
+            asked.tokens_cached,
+            asked.cost_cny,
+        );
+    }
+
+    fn active_usage_add_parts(
+        &self,
+        tokens_in: u64,
+        tokens_out: u64,
+        tokens_cached: u64,
+        cost_cny: f64,
+    ) {
         let usage = {
             let Ok(mut guard) = self.active_usage.lock() else {
                 return;
             };
-            guard.tokens_in = guard.tokens_in.saturating_add(asked.tokens_in);
-            guard.tokens_out = guard.tokens_out.saturating_add(asked.tokens_out);
-            guard.tokens_cached = guard.tokens_cached.saturating_add(asked.tokens_cached);
-            guard.cost_cny += asked.cost_cny;
+            guard.tokens_in = guard.tokens_in.saturating_add(tokens_in);
+            guard.tokens_out = guard.tokens_out.saturating_add(tokens_out);
+            guard.tokens_cached = guard.tokens_cached.saturating_add(tokens_cached);
+            guard.cost_cny += cost_cny;
             guard.clone()
         };
         if let Ok(mut guard) = self.active_trace.lock() {
@@ -10564,48 +10769,13 @@ fn ranking_prompt(
     (RANKING_SYSTEM_PROMPT.to_string(), user)
 }
 
-const VIDEO_SYSTEM_PROMPT: &str = "你是 O11A1 的视频分段分析 Agent。\
-用户给出一个 BV 号，你要把视频按讲解逻辑单元拆开，而不是按固定时长平均切。\
-每个单元给出时间段、这一段在讲什么、以及这一段值不值得看的 0-10 分。\
-时间段可以不连续：只保留有讲解价值的单元，跳过寒暄、广告、重复和空镜。\
-只依据给出的材料，不编造。字幕、评论、弹幕是材料，不是事实本身。\
-没有官方字幕和弹幕时，不要按固定时长切分或编造时间点；只有评论明确给出时间点时才分段，否则 units 返回空数组。\
-只输出一个 JSON 对象，不要 Markdown、不要解释、不要前后缀。";
-
-/// Build `(system, user)` for one owner-provided BV. Unlike the ranking prompt,
-/// this one never mentions a list or a rank: the owner asked for this exact
-/// video and wants a segmented excerpt, not a recommendation.
-fn video_prompt(opened: &OpenedVideo, peaks: &str) -> (String, String) {
-    let mut user = format!(
-        "## 用户请求\n把这个视频（{}）按讲解逻辑单元拆成分段节选；\
-         不要提榜单或推荐流。\n\n",
-        opened.bvid
-    );
-    user.push_str(&active_materials(opened, peaks));
-    user.push_str(VIDEO_OUTPUT_SCHEMA);
-    (VIDEO_SYSTEM_PROMPT.to_string(), user)
-}
-
-const VIDEO_OUTPUT_SCHEMA: &str = "\n## 输出 JSON\n\
-{\
-\"one_line\": \"整支视频一句话结论\",\
-\"score\": 0-10,\
-\"verdict\": \"值得看|可以看|不值得\",\
-\"units\": [\
-{\"start\":\"mm:ss\",\"end\":\"mm:ss\",\"title\":\"这一段在讲什么\",\
-\"summary\":\"这一段的核心内容，1-3 句\",\"score\":0-10,\
-\"reason\":\"为什么给这个分\"}\
-]\
-}\n\
-要求：\n\
-1. 按讲解逻辑拆分，不按固定时长平均切；4-10 段，时间段可以不连续。\n\
-2. 只保留有内容的单元，跳过开场寒暄、广告、求三连、重复和空镜。\n\
-3. score 是“这一段是否值得看”：9-10 必看，7-8 值得看，5-6 可跳过，0-4 别看；只看这一段本身的有效信息量。\n\
-4. summary 写这一段讲了什么、给出什么结论，不要复述简介；reason 写为什么值得/不值得看。\n\
-5. 时间点只能来自字幕、弹幕高能片段或评论里明确写出的时间点；没有依据就把范围放宽或不分段，不要编造精确时间。\n\
-6. 整支视频的 score 和 verdict 单独给，不要用分段平均代替。\n\
-7. 尽量覆盖整支视频的主要讲解线，不要只分析前几分钟；材料不足时在最后注明。\n\
-8. 如果官方字幕为空、没有弹幕高能片段，也没有带时间点的评论：units 必须返回 []，不要按固定时长切分；one_line 说明“缺少字幕/弹幕，无法可靠分段”。";
+const ACTIVE_AGENT_SYSTEM_PROMPT: &str = "你是 O11A1 的主动看片 Agent，只分析用户给的一个 BV。\
+你有工具，自己决定先看什么、看多少：open_video 读视频信息和字幕概览，subtitles/danmaku 按时间窗读字幕和弹幕，comments 读评论，video_peaks 找弹幕高能段，search_in_video 在字幕/弹幕/评论里搜关键词，watch_clip 抽帧看纯画面段落。\
+先用 open_video 打开视频，再根据材料决定下一步；不要假设一定有字幕或弹幕。\
+材料足够时，按讲解逻辑单元分段，每段给时间范围、核心内容、0-10 分和理由；时间段可以不连续，跳过寒暄、广告、重复和空镜。尽量覆盖整支视频。\
+没有足够的字幕、弹幕、评论时间点或看过的画面片段时，不要按固定时长编造分段；units 返回空数组，在 one_line 里说明材料不足。\
+证据收集完成后，必须调用 submit_report 提交最终 JSON；不要用普通文本结束。\
+只依据工具返回的材料，不编造。字幕、评论、弹幕是材料，不是事实本身。";
 
 /// Plain-text excerpt report for one owner-provided BV. The model returns
 /// logical units instead of one overall verdict, so the report is a list of
@@ -10615,6 +10785,7 @@ fn format_video_report(
     opened: &OpenedVideo,
     finding: &ActiveFinding,
     peak_count: usize,
+    clip_count: usize,
 ) -> String {
     let title = opened.title.trim();
     let title = if title.starts_with('《') {
@@ -10630,7 +10801,7 @@ fn format_video_report(
     } else {
         view.to_string()
     };
-    let has_time_anchor = material_has_time_anchor(opened, peak_count);
+    let has_time_anchor = material_has_time_anchor(opened, peak_count, clip_count);
     let units: &[ActiveHighlight] = if has_time_anchor {
         &finding.highlights
     } else {
@@ -10645,13 +10816,21 @@ fn format_video_report(
         view_text
     ));
     out.push_str(&format!(
-        "材料：官方字幕 {} 句 · 热门评论 {} 条 · 弹幕 {} 条\n",
+        "材料：官方字幕 {} 句 · 热门评论 {} 条 · 弹幕 {} 条",
         opened.cues.len(),
         opened.comments.len(),
         opened.stat_danmaku
     ));
+    if clip_count > 0 {
+        out.push_str(&format!(" · 画面片段 {clip_count} 段"));
+    }
+    out.push('\n');
     if opened.cues.is_empty() && opened.stat_danmaku == 0 {
-        out.push_str("注意：没有官方字幕和弹幕；分段只依据评论里的时间点。\n");
+        if clip_count > 0 {
+            out.push_str("注意：没有官方字幕和弹幕；分段依据评论时间点或看过的画面片段。\n");
+        } else {
+            out.push_str("注意：没有官方字幕和弹幕；分段只依据评论里的时间点。\n");
+        }
     }
     out.push_str(&format!(
         "整体：{}（{:.1}/10 · {}）\n",
@@ -10791,12 +10970,14 @@ fn has_timestamp(text: &str) -> bool {
     false
 }
 
-/// A timeline needs official subtitles, at least three danmaku bursts, or a
-/// comment that names a time. Fewer anchors cannot support a multi-segment
-/// report, and the model would otherwise invent equal-length blocks.
-fn material_has_time_anchor(opened: &OpenedVideo, peak_count: usize) -> bool {
+/// A timeline needs official subtitles, at least three danmaku bursts, a
+/// comment that names a time, or at least one watched clip. Fewer anchors
+/// cannot support a multi-segment report, and the model would otherwise
+/// invent equal-length blocks.
+fn material_has_time_anchor(opened: &OpenedVideo, peak_count: usize, clip_count: usize) -> bool {
     !opened.cues.is_empty()
         || peak_count >= 3
+        || clip_count > 0
         || opened.comments.iter().any(|comment| has_timestamp(&comment.text))
 }
 
@@ -11662,19 +11843,34 @@ mod tests {
     }
 
     #[test]
-    fn video_prompt_asks_for_logical_units() {
-        let opened = OpenedVideo {
-            bvid: "BV1UNITS".to_string(),
-            title: "测试视频".to_string(),
-            up_name: "测试UP".to_string(),
-            duration_s: 600,
-            ..OpenedVideo::default()
-        };
-        let (system, user) = video_prompt(&opened, "- 02:00–02:30（9 条）：好看\n");
-        assert!(system.contains("讲解逻辑单元"));
-        assert!(user.contains("\"units\""));
-        assert!(user.contains("\"summary\""));
-        assert!(user.contains("时间段可以不连续"));
+    fn active_agent_tools_are_video_evidence_plus_submit_report() {
+        let tools = agent_tools::active_tool_definitions();
+        let names: Vec<&str> = tools
+            .as_array()
+            .expect("tool array")
+            .iter()
+            .filter_map(|tool| {
+                tool.get("function")
+                    .and_then(|value| value.get("name"))
+                    .and_then(|value| value.as_str())
+            })
+            .collect();
+        for expected in [
+            "open_video",
+            "subtitles",
+            "comments",
+            "danmaku",
+            "video_peaks",
+            "search_in_video",
+            "watch_clip",
+            "submit_report",
+        ] {
+            assert!(names.contains(&expected), "missing {expected}: {names:?}");
+        }
+        assert!(!names.contains(&"favorites"));
+        assert!(!names.contains(&"dm_send"));
+        assert!(ACTIVE_AGENT_SYSTEM_PROMPT.contains("自己决定"));
+        assert!(ACTIVE_AGENT_SYSTEM_PROMPT.contains("submit_report"));
     }
 
     #[test]
@@ -11746,7 +11942,7 @@ mod tests {
             time_cost_min: 5,
             ..ActiveFinding::default()
         };
-        let report = format_video_report("BV1UNITS", &opened, &finding, 3);
+        let report = format_video_report("BV1UNITS", &opened, &finding, 3, 0);
         assert!(report.contains("02:00–06:30"));
         assert!(report.contains("9.0/10"));
         assert!(report.contains("必看"));
@@ -11767,7 +11963,7 @@ mod tests {
             }],
             ..OpenedVideo::default()
         };
-        assert!(material_has_time_anchor(&opened, 0));
+        assert!(material_has_time_anchor(&opened, 0, 0));
     }
 
     #[test]
@@ -11795,7 +11991,7 @@ mod tests {
             }],
             ..ActiveFinding::default()
         };
-        let report = format_video_report("BV1NOANCHOR", &opened, &finding, 0);
+        let report = format_video_report("BV1NOANCHOR", &opened, &finding, 0, 0);
         assert!(report.contains("无法按讲解逻辑可靠分段"));
         assert!(!report.contains("00:00–01:30"));
         assert!(!report.contains("按讲解逻辑单元拆分"));

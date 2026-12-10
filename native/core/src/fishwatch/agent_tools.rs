@@ -271,6 +271,7 @@ pub fn tool_label(name: &str) -> &'static str {
         "collect" => "互动",
         "follow" => "关注",
         "wait" => "等待",
+        "submit_report" => "提交报告",
         "web_search" => "网页搜索",
         _ => "工具",
     }
@@ -434,6 +435,72 @@ pub fn chat_tool_definitions() -> serde_json::Value {
         }
     }
     tools
+}
+
+/// Tools for the active single-video segmentation agent. It gets the read-only
+/// video evidence tools and decides which ones to call; `submit_report` is the
+/// only way to finish.
+pub fn active_tool_definitions() -> serde_json::Value {
+    let mut tools = chat_tool_definitions();
+    let allowed = [
+        "open_video",
+        "subtitles",
+        "comments",
+        "danmaku",
+        "video_peaks",
+        "search_in_video",
+        "watch_clip",
+    ];
+    if let Some(items) = tools.as_array_mut() {
+        items.retain(|tool| {
+            tool.get("function")
+                .and_then(|value| value.get("name"))
+                .and_then(|value| value.as_str())
+                .map(|name| allowed.contains(&name))
+                .unwrap_or(false)
+        });
+        if let Some(extra) = submit_report_tool().as_array() {
+            items.extend(extra.iter().cloned());
+        }
+    }
+    tools
+}
+
+fn submit_report_tool() -> serde_json::Value {
+    serde_json::json!([
+        {
+            "type": "function",
+            "function": {
+                "name": "submit_report",
+                "description": "提交最终的分段报告。证据收集完成后只调用一次。没有足够的时间锚点（字幕、弹幕高能片段、评论时间点或看过的画面片段）时，units 传空数组，不要编造时间。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "one_line": { "type": "string", "description": "整支视频一句话结论。" },
+                        "score": { "type": "number", "minimum": 0, "maximum": 10 },
+                        "verdict": { "type": "string", "enum": ["值得看", "可以看", "不值得"] },
+                        "units": {
+                            "type": "array",
+                            "description": "按讲解逻辑单元拆分的分段；每段给时间范围、核心内容、评分和理由。",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "start": { "type": "string", "description": "mm:ss 或 hh:mm:ss" },
+                                    "end": { "type": "string", "description": "mm:ss 或 hh:mm:ss" },
+                                    "title": { "type": "string" },
+                                    "summary": { "type": "string" },
+                                    "score": { "type": "number", "minimum": 0, "maximum": 10 },
+                                    "reason": { "type": "string" }
+                                },
+                                "required": ["start", "end", "title", "summary", "score", "reason"]
+                            }
+                        }
+                    },
+                    "required": ["one_line", "score", "verdict", "units"]
+                }
+            }
+        }
+    ])
 }
 
 /// Read-only discovery, inner-video search and explicit account actions.
