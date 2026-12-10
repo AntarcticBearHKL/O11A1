@@ -204,7 +204,6 @@ function ActiveLoopPane({
   const tokensIn = Number(agent?.tokens_in || 0);
   const tokensOut = Number(agent?.tokens_out || 0);
   const cost = Number(agent?.cost_cny || 0);
-  const pulse = tick % 24;
 
   const start = async () => {
     if (running || busy) return;
@@ -316,17 +315,6 @@ function ActiveLoopPane({
             ) : null}
           </div>
         ) : null}
-        <div className="agent-active-heartbeat" aria-hidden="true">
-          {Array.from({ length: 24 }).map((_, index) => {
-            const distance = pulse - index;
-            return (
-              <i
-                key={index}
-                className={distance === 0 ? 'on' : distance > 0 && distance <= 3 ? 'near' : ''}
-              />
-            );
-          })}
-        </div>
       </section>
       <section className="agent-active-findings">
         {agent ? (
