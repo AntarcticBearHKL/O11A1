@@ -727,12 +727,12 @@ pub const TB_PRECISION: usize = 0;
 pub const TB_SPEED: usize = 1;
 pub const TB_MUTE: usize = 2;
 pub const TB_DANMAKU: usize = 3;
-pub const TB_INFO: usize = 4;
-pub const TB_COMMENTS: usize = 5;
-pub const TB_SERIES: usize = 6;
-pub const TB_PERF: usize = 7;
-pub const TB_SETTINGS: usize = 8;
-pub const TB_CLIP: usize = 9;
+pub const TB_CLIP: usize = 4;
+pub const TB_INFO: usize = 5;
+pub const TB_COMMENTS: usize = 6;
+pub const TB_SERIES: usize = 7;
+pub const TB_PERF: usize = 8;
+pub const TB_SETTINGS: usize = 9;
 
 impl Layout {
     pub fn new(
@@ -812,7 +812,7 @@ impl Layout {
                 bottom: row_top + bar_cell,
             };
             let gap = match index {
-                TB_SPEED | TB_DANMAKU | TB_SERIES => bar_sep,
+                TB_SPEED | TB_CLIP | TB_SERIES => bar_sep,
                 _ => bar_gap,
             };
             x += bar_cell + gap;
@@ -830,9 +830,9 @@ impl Layout {
             bottom: divider1.bottom,
         };
         let divider3 = Rect {
-            left: toolbar_buttons[TB_DANMAKU].right + bar_sep_pad,
+            left: toolbar_buttons[TB_CLIP].right + bar_sep_pad,
             top: divider1.top,
-            right: toolbar_buttons[TB_DANMAKU].right + bar_sep_pad + bar_sep_w,
+            right: toolbar_buttons[TB_CLIP].right + bar_sep_pad + bar_sep_w,
             bottom: divider1.bottom,
         };
         let menu_row_h = 34.0 * s;
@@ -11364,15 +11364,16 @@ mod tests {
         assert!((layout.panel.width() - 539.0).abs() < 0.01);
         assert!((layout.loop_btn.width() - 36.0).abs() < 0.01);
         assert_eq!(layout.toolbar_buttons.len(), 10);
-        // Cell order: precision, speed | mute, danmaku, info, comments, series
-        // | performance, settings, 赛博松树. Play and the clock column are gone.
+        // Cell order: precision, speed | mute, danmaku, 赛博松树
+        // | info, comments, series | performance, settings. Play and the
+        // clock column are gone.
         for pair in layout.toolbar_buttons.windows(2) {
             assert!(pair[0].right <= pair[1].left + 0.01);
         }
         assert!(layout.loop_btn.right <= layout.toolbar_buttons[TB_PRECISION].left);
         assert!(layout.divider1.right <= layout.toolbar_buttons[TB_MUTE].left);
         assert!(layout.divider2.right <= layout.toolbar_buttons[TB_PERF].left);
-        assert!(layout.divider3.left >= layout.toolbar_buttons[TB_DANMAKU].right);
+        assert!(layout.divider3.left >= layout.toolbar_buttons[TB_CLIP].right);
         assert!(layout.divider3.right <= layout.toolbar_buttons[TB_INFO].left);
         assert!((layout.precision.width() - 760.0).abs() < 0.01);
         assert!((layout.speed_panel.height() - layout.panel.height()).abs() < 0.01);

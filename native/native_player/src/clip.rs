@@ -1,19 +1,24 @@
 //! 赛博松树: cut the current media source with the bundled FFmpeg and show a
 //! native save dialog after the encode finishes.
 
+use std::ffi::c_void;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{anyhow, bail, Context, Result};
-use windows::core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::HWND;
+use anyhow::{bail, Context, Result};
+use windows::core::{BOOL, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::UI::Controls::Dialogs::{
     GetSaveFileNameW, OPENFILENAMEW, OFN_EXPLORER, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetClassNameW, GetWindow, IsWindowVisible, SetForegroundWindow, SetWindowPos,
+    GW_OWNER, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
 };
 
 use crate::format::format_time;
@@ -475,6 +480,71 @@ pub fn save_temp(
     Ok(Some(path))
 }
 
+fn raise_save_dialog_when_ready(owner: HWND) {
+    // The player is a layered, non-activating window; the common save dialog
+    // can open behind the foreground app (or behind the player's own sidebar).
+    // Raise it once it exists so the user actually sees where the file goes.
+    let owner_raw = owner.0 as isize;
+    std::thread::spawn(move || {
+        let owner = HWND(owner_raw as *mut c_void);
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(50));
+            let mut search = DialogSearch {
+                owner,
+                found: HWND(std::ptr::null_mut()),
+            };
+            unsafe {
+                let _ = EnumWindows(
+                    Some(find_save_dialog),
+                    LPARAM(&mut search as *mut _ as isize),
+                );
+            }
+            if !search.found.0.is_null() {
+                unsafe {
+                    let _ = SetWindowPos(
+                        search.found,
+                        Some(HWND_TOPMOST),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                    let _ = SetForegroundWindow(search.found);
+                }
+                crate::log::line("clip save dialog raised");
+                return;
+            }
+        }
+    });
+}
+
+struct DialogSearch {
+    owner: HWND,
+    found: HWND,
+}
+
+unsafe extern "system" fn find_save_dialog(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let search = unsafe { &mut *(lparam.0 as *mut DialogSearch) };
+    if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+        return BOOL(1);
+    }
+    let owner = match unsafe { GetWindow(hwnd, GW_OWNER) } {
+        Ok(owner) => owner,
+        Err(_) => return BOOL(1),
+    };
+    if owner != search.owner {
+        return BOOL(1);
+    }
+    let mut class = [0u16; 32];
+    let len = unsafe { GetClassNameW(hwnd, &mut class) };
+    if len > 0 && String::from_utf16_lossy(&class[..len as usize]) == "#32770" {
+        search.found = hwnd;
+        return BOOL(0);
+    }
+    BOOL(1)
+}
+
 fn save_dialog(hwnd: HWND, default_name: &str, mode: ClipMode) -> Option<PathBuf> {
     let filter: Vec<u16> = match mode {
         ClipMode::Gif => "GIF 动图\0*.gif\0所有文件\0*.*\0\0",
@@ -499,6 +569,7 @@ fn save_dialog(hwnd: HWND, default_name: &str, mode: ClipMode) -> Option<PathBuf
         Flags: OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST,
         ..Default::default()
     };
+    raise_save_dialog_when_ready(hwnd);
     let accepted = unsafe { GetSaveFileNameW(&mut dialog).as_bool() };
     if !accepted {
         return None;
