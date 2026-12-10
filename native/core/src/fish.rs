@@ -5366,7 +5366,7 @@ impl FishEngine {
             "SELECT id, mode, bvid, title, up_name, cover, score, verdict, one_line, \
              state, created_at FROM active_runs ORDER BY created_at DESC, id DESC LIMIT ?1",
         )?;
-        let rows = stmt.query_map(params![limit.clamp(1, 200) as i64], |row| {
+        let rows = stmt.query_map(params![limit.clamp(1, 1000) as i64], |row| {
             Ok(ActiveRunSummary {
                 id: row.get(0)?,
                 mode: row.get(1)?,

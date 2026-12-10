@@ -216,7 +216,7 @@ function ActiveLoopPane({
 
   const loadHistory = useCallback(async () => {
     try {
-      const rows = await call<any[]>('fish.agent.active.history', { limit: 40 });
+      const rows = await call<any[]>('fish.agent.active.history', { limit: 1000 });
       setHistory(Array.isArray(rows) ? rows : []);
     } catch {
       /* engine may still be booting */
@@ -341,7 +341,7 @@ function ActiveLoopPane({
             disabled={running || busy}
             onClick={() => void start()}
           >
-            {running ? '分析中…' : mode === 'fast' ? '快速分析' : '进阶分析'}
+            {running ? '分析中…' : mode === 'fast' ? '开始快速分析' : '开始进阶分析'}
           </button>
           {running ? (
             <button

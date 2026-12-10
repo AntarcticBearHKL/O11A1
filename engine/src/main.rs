@@ -1608,7 +1608,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 .get("limit")
                 .and_then(Value::as_u64)
                 .unwrap_or(30)
-                .clamp(1, 200) as usize;
+                .clamp(1, 1000) as usize;
             rv(engine.active_history(limit).map_err(e)?)
         }
         "fish.agent.active.history.load" => {
