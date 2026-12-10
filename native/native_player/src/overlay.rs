@@ -7659,6 +7659,20 @@ impl Overlay {
         // Divider rules between the three groups.
         self.fill(layout.divider1, &self.panel_border);
         self.fill(layout.divider2, &self.panel_border);
+        // A short divider between the danmaku toggle and 视频信息, even though
+        // both actions live in the same toolbar group.
+        let danmaku_info_split = (layout.toolbar_buttons[TB_DANMAKU].right
+            + layout.toolbar_buttons[TB_INFO].left)
+            * 0.5;
+        self.fill(
+            Rect {
+                left: danmaku_info_split - 0.5 * s,
+                top: layout.divider1.top,
+                right: danmaku_info_split + 0.5 * s,
+                bottom: layout.divider1.bottom,
+            },
+            &self.panel_border,
+        );
 
         // Storyboard / time bubble above the seek band. The time sits on an
         // opaque warm-paper pill so it stays legible over any video frame.
