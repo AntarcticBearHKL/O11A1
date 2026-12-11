@@ -467,18 +467,15 @@ fn cut_segment(
     output: &Path,
     runner: &Arc<Runner>,
 ) -> Result<()> {
+    let header_args = input_header_args(headers);
     let mut command = proc::command(ffmpeg);
     command.args(["-y", "-hide_banner", "-loglevel", "error"]);
     command.args(["-ss", &format!("{start_s:.3}"), "-t", &format!("{length_s:.3}")]);
-    if !headers.trim().is_empty() {
-        command.args(["-headers", headers]);
-    }
+    command.args(&header_args);
     command.args(["-i", video_url]);
     if let Some(audio_url) = audio_url {
         command.args(["-ss", &format!("{start_s:.3}"), "-t", &format!("{length_s:.3}")]);
-        if !headers.trim().is_empty() {
-            command.args(["-headers", headers]);
-        }
+        command.args(&header_args);
         command.args(["-i", audio_url]);
         command.args(["-map", "0:v:0", "-map", "1:a:0"]);
     } else {
@@ -514,6 +511,38 @@ fn cut_segment(
         output.to_string_lossy().as_ref(),
     ]);
     run_child(command, runner).with_context(|| format!("剪切片段失败：{}", output.display()))
+}
+
+/// FFmpeg adds its own `User-Agent` when one is supplied through `-headers`;
+/// the CDN then sees two and answers 403. Pass the browser UA through
+/// `-user_agent` and keep only Referer/Cookie in the CRLF header block.
+fn input_header_args(headers: &str) -> Vec<String> {
+    let mut user_agent = None;
+    let mut rest = String::new();
+    for line in headers.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(value) = line.strip_prefix("User-Agent:") {
+            if !value.trim().is_empty() {
+                user_agent = Some(value.trim().to_string());
+            }
+            continue;
+        }
+        rest.push_str(line);
+        rest.push_str("\r\n");
+    }
+    let mut args = Vec::new();
+    if let Some(user_agent) = user_agent {
+        args.push("-user_agent".to_string());
+        args.push(user_agent);
+    }
+    if !rest.is_empty() {
+        args.push("-headers".to_string());
+        args.push(rest);
+    }
+    args
 }
 
 fn combine(
