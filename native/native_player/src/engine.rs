@@ -42,6 +42,7 @@ use crate::overlay::{
     cue_card_layout, dm_menu_rect, dm_menu_row, dm_report_rect, dm_report_row, settings_menu_height,
     AudioRowUi, ChoiceRowUi, ClipFocus, CommentEmoteUi, CommentPictureUi, CommentPreviewUi, CommentUi,
     CueLayout, CueUi, DanmakuMenuUi, FavFolderUi, FavPickerUi, ImageData, InfoUi, MediaImageData,
+    MediaFrame,
     Overlay, OwnerUi, PageUi, QualityRowUi, Rect, RelatedVideoUi, ReplyUi, SettingsMenu, SidebarTab,
     StoryboardCellUi,
     ToastUi, UiModel, UndoToastUi, DM_MENU_BLOCK, DM_MENU_COPY, DM_MENU_LABELS, DM_MENU_LIKE,
@@ -1166,6 +1167,7 @@ enum QaKind {
     CommentScroll,
     CommentPicture,
     CommentGif,
+    ImagePage,
     PreviewZoom,
     Hover,
     Hover2,
@@ -4657,24 +4659,57 @@ impl Engine {
         let Some(picture) = comment.pictures.get(picture_index) else {
             return;
         };
-        let Some(image) = picture.image.clone() else {
-            self.show_toast("图片还在加载…", false);
+        let fallback = picture.image.clone();
+        let url = picture.src.clone();
+        let session = self.session.clone();
+        let owner = self.hwnd.0 as isize;
+        let title = format!(
+            "评论图片 {}/{}",
+            picture_index + 1,
+            comment.pictures.len().max(1)
+        );
+        let Some(session) = session else {
+            if let Some(image) = fallback {
+                crate::imageview::open(self.hwnd, image, title);
+            } else {
+                self.show_toast("图片还在加载…", false);
+            }
             return;
         };
-        self.comment_preview = Some(CommentPreviewState {
-            image,
-            scale: 1.0,
-            offset: (0.0, 0.0),
-            dragging: false,
-            last: (0.0, 0.0),
-        });
-        if self.sidebar_external {
-            self.hide_sidebar_window();
-            window::focus_player(self.hwnd);
-        }
-        self.ui_dirty = true;
+        self.show_toast("正在打开图片页面…", false);
+        let _ = std::thread::Builder::new()
+            .name("comment-image-full".into())
+            .spawn(move || {
+                let loaded = o11a1::bilibili::shared_runtime().and_then(|runtime| {
+                    runtime
+                        .block_on(session.fetch_image_frames(&url))
+                        .ok()
+                        .filter(|frames| !frames.is_empty())
+                });
+                let image = loaded.map(|frames| {
+                    let width = frames[0].width;
+                    let height = frames[0].height;
+                    let frames: Vec<MediaFrame> = frames
+                        .into_iter()
+                        .map(|frame| MediaFrame {
+                            rgba: Arc::new(frame.rgba),
+                            delay_ms: frame.delay_ms,
+                        })
+                        .collect();
+                    MediaImageData {
+                        id: 0,
+                        width,
+                        height,
+                        frames: Arc::new(frames),
+                    }
+                });
+                let image = image.or(fallback);
+                if let Some(image) = image {
+                    crate::imageview::open(HWND(owner as *mut std::ffi::c_void), image, title);
+                }
+            });
         log::line(&format!(
-            "comment preview open rpid={rpid} picture={picture_index}"
+            "comment image page requested rpid={rpid} picture={picture_index}"
         ));
     }
 
@@ -4693,10 +4728,14 @@ impl Engine {
             || (self.sidebar_open
                 && self.sidebar_tab == SidebarTab::Comments
                 && self.comments.iter().any(|comment| {
-                    comment
-                        .pictures
-                        .iter()
-                        .any(|picture| picture.animated && picture.image.is_some())
+                    comment.pictures.iter().any(|picture| {
+                        picture.animated
+                            && picture
+                                .image
+                                .as_ref()
+                                .map(|image| image.frames.len() > 1)
+                                .unwrap_or(false)
+                    })
                 }));
         if !animated {
             return;
@@ -4992,14 +5031,18 @@ impl Engine {
                     for comment in self.comments.iter_mut() {
                         for picture in comment.pictures.iter_mut() {
                             if picture.src == url {
-                                picture.animated = image.frames.len() > 1;
+                                if image.frames.len() > 1 {
+                                    picture.animated = true;
+                                }
                                 picture.image = Some(image.clone());
                             }
                         }
                         for reply in comment.replies.iter_mut() {
                             for picture in reply.pictures.iter_mut() {
                                 if picture.src == url {
-                                    picture.animated = image.frames.len() > 1;
+                                    if image.frames.len() > 1 {
+                                        picture.animated = true;
+                                    }
                                     picture.image = Some(image.clone());
                                 }
                             }
@@ -5007,6 +5050,31 @@ impl Engine {
                     }
                 }
                 self.ui_dirty = true;
+            }
+            DetailEvent::PicturesFailed(urls) => {
+                let failed: Vec<String> = urls
+                    .into_iter()
+                    .filter(|url| !self.media.contains_key(url))
+                    .collect();
+                if failed.is_empty() {
+                    return;
+                }
+                for comment in self.comments.iter_mut() {
+                    comment
+                        .pictures
+                        .retain(|picture| !failed.iter().any(|url| url == &picture.src));
+                    for reply in comment.replies.iter_mut() {
+                        reply
+                            .pictures
+                            .retain(|picture| !failed.iter().any(|url| url == &picture.src));
+                    }
+                }
+                self.comments_generation = self.comments_generation.wrapping_add(1);
+                self.ui_dirty = true;
+                log::line(&format!(
+                    "detail comment pictures hidden failed={}",
+                    failed.len()
+                ));
             }
             DetailEvent::Toast { text, error } => self.show_toast(&text, error),
             DetailEvent::States {
@@ -12683,6 +12751,37 @@ impl Engine {
                         log::line("qa comment gif: none loaded");
                     }
                 }
+                QaKind::ImagePage => {
+                    if let Ok(path) = std::env::var("BILI_PLAYER_QA_IMAGE") {
+                        match image::open(&path) {
+                            Ok(image) => {
+                                let width = image.width();
+                                let height = image.height();
+                                let rgba = image.to_rgba8().into_raw();
+                                let data = MediaImageData {
+                                    id: 0,
+                                    width,
+                                    height,
+                                    frames: Arc::new(vec![MediaFrame {
+                                        rgba: Arc::new(rgba),
+                                        delay_ms: 0,
+                                    }]),
+                                };
+                                crate::imageview::open(
+                                    self.hwnd,
+                                    data,
+                                    "QA 评论图片".to_string(),
+                                );
+                                log::line(&format!(
+                                    "qa image page path={path} size={width}x{height}"
+                                ));
+                            }
+                            Err(error) => {
+                                log::line(&format!("qa image page open failed err={error:#}"));
+                            }
+                        }
+                    }
+                }
                 QaKind::PreviewZoom => {
                     if let Some(preview) = &mut self.comment_preview {
                         preview.scale = (preview.scale * 1.5).clamp(0.4, 6.0);
@@ -13104,6 +13203,7 @@ fn parse_qa(_duration_ms: u64) -> Vec<QaAction> {
             "comments_more" | "commentsmore" => QaKind::CommentsMore,
             "comment_scroll" | "commentscroll" => QaKind::CommentScroll,
             "comment_picture" | "commentpicture" | "picture" => QaKind::CommentPicture,
+            "image_page" | "imagepage" | "picture_page" => QaKind::ImagePage,
             "comment_gif" | "commentgif" | "gif" => QaKind::CommentGif,
             "preview_zoom" | "previewzoom" | "zoom" => QaKind::PreviewZoom,
             "hover" => QaKind::Hover,

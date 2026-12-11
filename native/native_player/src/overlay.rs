@@ -4758,12 +4758,16 @@ impl Overlay {
             } else {
                 28.0 * s
             };
+            let picture_gap = 8.0 * s;
+            let picture_thumb =
+                ((text_width - picture_gap) / 2.0).clamp(96.0 * s, 150.0 * s);
+            let picture_step = picture_thumb + picture_gap;
             let picture_rows = if comment.pictures.is_empty() {
                 0
             } else {
-                (comment.pictures.len().min(9) + 2) / 3
+                (comment.pictures.len() + 1) / 2
             };
-            let picture_h = picture_rows as f32 * 84.0 * s;
+            let picture_h = picture_rows as f32 * picture_step;
             let media_h = emote_h + picture_h;
             let mut row = CommentRowLayout {
                 rpid: comment.rpid,
@@ -4775,26 +4779,24 @@ impl Overlay {
                 toggle: Rect::default(),
                 picture_hits: Vec::new(),
             };
-            // Reserve the first three image thumbnails in one row; the rest
-            // are reachable by opening the same comment in the browser.
-            let thumb = 78.0 * s;
-            let thumb_gap = 6.0 * s;
+            // Two equal square cells per row. All loaded pictures are laid
+            // out; failed downloads are removed by the engine before this pass.
             let mut row_picture_hits: Vec<(Rect, usize)> = Vec::new();
             let picture_top = pad_top + header_h + body_h + 6.0 * s + emote_h;
-            for (index, _) in comment.pictures.iter().take(9).enumerate() {
-                let row = index / 3;
-                let col = index % 3;
-                let left = content.left + text_left + col as f32 * (thumb + thumb_gap);
-                let top = picture_top + row as f32 * 84.0 * s;
-                if left + thumb > content.right - 2.0 * s {
+            for (index, _) in comment.pictures.iter().enumerate() {
+                let row = index / 2;
+                let col = index % 2;
+                let left = content.left + text_left + col as f32 * picture_step;
+                let top = picture_top + row as f32 * picture_step;
+                if left + picture_thumb > content.right - 2.0 * s {
                     break;
                 }
                 row_picture_hits.push((
                     Rect {
                         left,
                         top,
-                        right: left + thumb,
-                        bottom: top + thumb,
+                        right: left + picture_thumb,
+                        bottom: top + picture_thumb,
                     },
                     index,
                 ));
@@ -5417,15 +5419,8 @@ impl Overlay {
                 if let Some(image) = &picture.image {
                     let frame = Self::media_frame_at(image, self.media_epoch.elapsed().as_millis());
                     if let Some(bitmap) = self.media_bitmap_for(image, frame) {
-                        self.draw_image_contained(&bitmap, screen, 0.0);
+                        self.draw_image_fit(&bitmap, screen, 0.0);
                     }
-                } else {
-                    self.text_centered(
-                        "图片",
-                        screen,
-                        &self.small_format,
-                        &self.sidebar_text_faint,
-                    );
                 }
                 if picture.animated {
                     let badge = Rect {
@@ -9829,6 +9824,41 @@ impl Overlay {
         };
         unsafe {
             let rect = to_d2d(contained);
+            let _ = self.render_target.DrawBitmap(
+                bitmap,
+                Some(&rect),
+                1.0,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                None,
+            );
+        }
+        true
+    }
+
+    /// Like [`Self::draw_image_contained`] but fits the bitmap inside the
+    /// destination without changing its aspect ratio. Comment pictures use a
+    /// square cell and letterbox wide/tall images instead of stretching them.
+    unsafe fn draw_image_fit(&self, bitmap: &ID2D1Bitmap1, dest: Rect, inset: f32) -> bool {
+        let size = unsafe { bitmap.GetSize() };
+        if size.width <= 0.0 || size.height <= 0.0 {
+            return false;
+        }
+        let avail_w = (dest.width() - inset * 2.0).max(1.0);
+        let avail_h = (dest.height() - inset * 2.0).max(1.0);
+        let scale = (avail_w / size.width)
+            .min(avail_h / size.height)
+            .max(0.0001);
+        let width = size.width * scale;
+        let height = size.height * scale;
+        let left = dest.left + (dest.width() - width) * 0.5;
+        let top = dest.top + (dest.height() - height) * 0.5;
+        let rect = to_d2d(Rect {
+            left,
+            top,
+            right: left + width,
+            bottom: top + height,
+        });
+        unsafe {
             let _ = self.render_target.DrawBitmap(
                 bitmap,
                 Some(&rect),

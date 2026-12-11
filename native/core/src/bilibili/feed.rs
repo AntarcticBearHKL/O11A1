@@ -1373,6 +1373,19 @@ impl Session {
         let bytes = self.get_bytes(url).await?;
         crate::bilibili::wbi::decode_frames_blocking(bytes).await
     }
+
+    /// Comment-grid thumbnail: ask the CDN for a 320 px-wide WebP variant,
+    /// falling back to the original when the image host rejects the suffix.
+    /// This keeps the comment list light; the full-size image is fetched only
+    /// when the user opens the viewer page.
+    pub async fn fetch_comment_thumb(&self, url: &str) -> Result<(Vec<u8>, u32, u32)> {
+        let sized = comment_thumb_url(url);
+        if sized != url {
+            let bytes = self.get_bytes(&sized).await?;
+            return decode_rgba_blocking(bytes).await;
+        }
+        self.fetch_image(url).await
+    }
 }
 
 impl Session {
@@ -1463,6 +1476,19 @@ impl Session {
             }
         }
     }
+}
+
+fn comment_thumb_url(url: &str) -> String {
+    let (base, query) = url.split_once('?').unwrap_or((url, ""));
+    if base.contains('@') || base.trim().is_empty() {
+        return url.to_string();
+    }
+    let mut out = format!("{base}@240w.webp");
+    if !query.is_empty() {
+        out.push('?');
+        out.push_str(query);
+    }
+    out
 }
 
 fn feed_params(

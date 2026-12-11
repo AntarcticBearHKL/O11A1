@@ -4,10 +4,10 @@
 //! session that resolved the media, fetches `video_view` once, then serves the
 //! 信息/评论 tabs and the like/coin/favourite actions.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{anyhow, Result};
 
@@ -15,6 +15,7 @@ use crate::log;
 use crate::overlay::{ImageData, MediaFrame, MediaImageData, RelatedVideoUi};
 
 static IMAGE_ID: AtomicU64 = AtomicU64::new(1);
+static THUMB_CACHE: OnceLock<Mutex<HashMap<String, MediaImageData>>> = OnceLock::new();
 
 #[derive(Clone, Default)]
 pub struct PageData {
@@ -141,6 +142,7 @@ pub enum DetailEvent {
     CommentReplies(Result<CommentRepliesData, String>),
     Avatars(Vec<(String, ImageData)>),
     Pictures(Vec<(String, MediaImageData)>),
+    PicturesFailed(Vec<String>),
     Toast {
         text: String,
         error: bool,
@@ -934,52 +936,115 @@ fn spawn_pictures(
     }
     let _ = std::thread::Builder::new()
         .name("player-comment-pictures".into())
-        .spawn(move || load_pictures(&session, urls, &events));
+        .spawn(move || load_pictures(session, urls, &events));
 }
 
 fn load_pictures(
-    session: &o11a1::bilibili::Session,
+    session: Arc<o11a1::bilibili::Session>,
     urls: Vec<String>,
     events: &Sender<DetailEvent>,
 ) {
+    if urls.is_empty() {
+        return;
+    }
     let Some(runtime) = runtime() else {
         return;
     };
-    let mut loaded = Vec::new();
-    for url in urls.into_iter().take(12) {
-        let Ok(frames) = runtime.block_on(session.fetch_image_frames(&url)) else {
-            continue;
-        };
-        if frames.is_empty() {
-            continue;
+    let started = std::time::Instant::now();
+    let total = urls.len();
+    let cache = THUMB_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut pending = VecDeque::new();
+    if let Ok(cache) = cache.lock() {
+        for url in urls {
+            if let Some(image) = cache.get(&url) {
+                let _ = events.send(DetailEvent::Pictures(vec![(url.clone(), image.clone())]));
+            } else {
+                pending.push_back(url);
+            }
         }
-        let width = frames[0].width;
-        let height = frames[0].height;
-        log::line(&format!(
-            "detail comment picture url={url} frames={} size={width}x{height}",
-            frames.len()
-        ));
-        let frames: Vec<MediaFrame> = frames
-            .into_iter()
-            .map(|frame| MediaFrame {
-                rgba: Arc::new(frame.rgba),
-                delay_ms: frame.delay_ms,
-            })
-            .collect();
-        let id = IMAGE_ID.fetch_add(1, Ordering::Relaxed);
-        loaded.push((
-            url,
-            MediaImageData {
-                id,
-                width,
-                height,
-                frames: Arc::new(frames),
-            },
-        ));
+    } else {
+        pending.extend(urls);
     }
-    log::line(&format!("detail comment pictures loaded n={}", loaded.len()));
-    if !loaded.is_empty() {
-        let _ = events.send(DetailEvent::Pictures(loaded));
+    let queue = Arc::new(Mutex::new(pending));
+    if queue.lock().map(|queue| queue.is_empty()).unwrap_or(true) {
+        log::line(&format!(
+            "detail comment pictures loaded all-cached total={total} ms={}",
+            started.elapsed().as_millis()
+        ));
+        return;
+    }
+    let failed = Arc::new(Mutex::new(Vec::new()));
+    let workers = total.min(32).max(1);
+    let mut handles = Vec::with_capacity(workers);
+    for _ in 0..workers {
+        let session = session.clone();
+        let queue = queue.clone();
+        let failed = failed.clone();
+        let events = events.clone();
+        handles.push(std::thread::spawn(move || {
+            loop {
+                let next = queue.lock().ok().and_then(|mut queue| queue.pop_front());
+                let Some(url) = next else { break };
+                let started = std::time::Instant::now();
+                match runtime.block_on(session.fetch_comment_thumb(&url)) {
+                    Ok((rgba, width, height)) => {
+                        if started.elapsed().as_millis() > 400 {
+                            log::line(&format!(
+                                "detail comment picture slow url={url} ms={}",
+                                started.elapsed().as_millis()
+                            ));
+                        }
+                        if width == 0 || height == 0 || rgba.is_empty() {
+                            if let Ok(mut failed) = failed.lock() {
+                                failed.push(url);
+                            }
+                            continue;
+                        }
+                        let id = IMAGE_ID.fetch_add(1, Ordering::Relaxed);
+                        let image = MediaImageData {
+                            id,
+                            width,
+                            height,
+                            frames: Arc::new(vec![MediaFrame {
+                                rgba: Arc::new(rgba),
+                                delay_ms: 0,
+                            }]),
+                        };
+                        if let Ok(mut cache) = THUMB_CACHE
+                            .get_or_init(|| Mutex::new(HashMap::new()))
+                            .lock()
+                        {
+                            if cache.len() > 512 {
+                                cache.clear();
+                            }
+                            cache.insert(url.clone(), image.clone());
+                        }
+                        let _ = events.send(DetailEvent::Pictures(vec![(url, image)]));
+                    }
+                    Err(error) => {
+                        log::line(&format!(
+                            "detail comment picture failed url={url} err={error:#}"
+                        ));
+                        if let Ok(mut failed) = failed.lock() {
+                            failed.push(url);
+                        }
+                    }
+                }
+            }
+        }));
+    }
+    for handle in handles {
+        let _ = handle.join();
+    }
+    let failed = failed.lock().map(|list| list.clone()).unwrap_or_default();
+    let ok = total.saturating_sub(failed.len());
+    log::line(&format!(
+        "detail comment pictures loaded ok={ok} total={total} failed={} ms={}",
+        failed.len(),
+        started.elapsed().as_millis()
+    ));
+    if !failed.is_empty() {
+        let _ = events.send(DetailEvent::PicturesFailed(failed));
     }
 }
 

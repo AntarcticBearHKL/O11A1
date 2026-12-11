@@ -31,6 +31,7 @@ pub mod gdi_text;
 mod gpu;
 mod heartbeat;
 mod hwdecode;
+mod imageview;
 mod interp;
 mod log;
 mod mediacache;
