@@ -290,14 +290,11 @@ export default function App({ initial }: { initial?: AppInitial }) {
 
   useEffect(() => {
     const onDown = (event: MouseEvent) => {
-      // While the search dock is open it owns the right button: a right press
-      // anywhere closes it immediately.
-      if (event.button === 2 && searchOpen) {
-        event.preventDefault();
-        event.stopPropagation();
-        setSearchOpen(false);
-        return;
-      }
+      // Right button is owned by the search dock while it is open. Do not
+      // close on mousedown: the matching contextmenu must be swallowed in the
+      // capture phase, otherwise it reaches the video card underneath and
+      // queues that video.
+      if (event.button === 2) return;
       const target = event.target as Node;
       if (searchOpen && !searchWrapRef.current?.contains(target) && !searchBtnRef.current?.contains(target)) {
         setSearchOpen(false);
@@ -322,6 +319,19 @@ export default function App({ initial }: { initial?: AppInitial }) {
       window.removeEventListener('keydown', onKey);
     };
   }, [searchOpen, accountOpen, playlistOpen]);
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    const onContextMenu = (event: MouseEvent) => {
+      // The search dock closes on right click. Stop the event before React's
+      // card contextmenu handler so it cannot queue the video under the dock.
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      setSearchOpen(false);
+    };
+    window.addEventListener('contextmenu', onContextMenu, true);
+    return () => window.removeEventListener('contextmenu', onContextMenu, true);
+  }, [searchOpen]);
 
   useEffect(() => {
     if (initial) return;
