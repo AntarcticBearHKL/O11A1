@@ -1478,8 +1478,6 @@ function AgentChat() {
   );
 }
 
-type LakeSegmentDraft = { start: string; end: string; title: string };
-
 function lakeClock(value: number): string {
   const total = Math.max(0, Math.round(Number(value) || 0));
   const h = Math.floor(total / 3600);
@@ -1490,30 +1488,14 @@ function lakeClock(value: number): string {
     : `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-function lakeParse(value: string): number | null {
-  const text = value.trim();
-  if (!text) return null;
-  if (/^\d+(?:\.\d+)?$/.test(text)) return Number(text);
-  const parts = text.split(':').map((part) => Number(part));
-  if (parts.some((part) => !Number.isFinite(part) || part < 0)) return null;
-  if (parts.length === 2) return parts[0] * 60 + parts[1];
-  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
-  return null;
-}
-
-/// 养鱼 › 赛博湖泊: one place for single-range ambers and multi-range montages.
+/// 养鱼 › 赛博湖泊: a read-only shelf of the ambers and montages already
+/// produced by the player, quick analysis and the Agent. There is deliberately
+/// no manual builder here; creation lives in chat and the player.
 function LakePane({ snapshot, onRefresh }: { snapshot: any; onRefresh: () => void }) {
   const { show } = useToast();
   const [entries, setEntries] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [bvid, setBvid] = useState('');
-  const [title, setTitle] = useState('');
-        const [segments, setSegments] = useState<LakeSegmentDraft[]>([
-    { start: '00:00', end: '00:15', title: '' },
-  ]);
-  const [danmaku, setDanmaku] = useState(true);
-  const [makeBusy, setMakeBusy] = useState(false);
   const [deleteId, setDeleteId] = useState('');
   const montage = snapshot?.montage || {};
   const running = Boolean(montage?.running);
@@ -1541,71 +1523,6 @@ function LakePane({ snapshot, onRefresh }: { snapshot: any; onRefresh: () => voi
   useEffect(() => {
     if (!running && lastJobId) void load(true);
   }, [running, lastJobId, load]);
-
-  const addSegment = () => {
-    const last = segments[segments.length - 1];
-    const start = lakeParse(last?.end || '') ?? 0;
-    setSegments((current) => [
-      ...current,
-      { start: lakeClock(start), end: lakeClock(start + 10), title: '' },
-    ]);
-  };
-
-  const updateSegment = (index: number, key: keyof LakeSegmentDraft, value: string) => {
-    setSegments((current) =>
-      current.map((row, rowIndex) => (rowIndex === index ? { ...row, [key]: value } : row)),
-    );
-  };
-
-  const removeSegment = (index: number) => {
-    setSegments((current) => {
-      if (current.length <= 1) return current;
-      return current.filter((_, rowIndex) => rowIndex !== index);
-    });
-  };
-
-  const make = async () => {
-    if (makeBusy) return;
-    const id = bvid.trim();
-    if (!/^BV[0-9A-Za-z]{10}$/.test(id)) {
-      setError('请输入有效的 BV 号');
-      return;
-    }
-    const rows = [];
-    for (let index = 0; index < segments.length; index += 1) {
-      const start = lakeParse(segments[index].start);
-      const end = lakeParse(segments[index].end);
-      if (start === null || end === null || end <= start) {
-        setError(`第 ${index + 1} 段的时间范围不正确`);
-        return;
-      }
-      rows.push({ start_s: start, end_s: end, title: segments[index].title.trim() });
-    }
-    if (rows.length > 1) {
-      const missing = rows.findIndex((row, index) => index > 0 && !row.title);
-      if (missing > 0) {
-        setError(`请填写第 ${missing + 1} 段的“为什么看这段”，它会做成转场字幕`);
-        return;
-      }
-    }
-    setMakeBusy(true);
-    setError('');
-    try {
-      await call('fish.agent.lake.make', {
-        bvid: id,
-        title: title.trim(),
-        segments: rows,
-        transition_s: 0.6,
-        danmaku,
-      });
-      show('已开始生产赛博混剪');
-      onRefresh();
-    } catch (reason: any) {
-      setError(reason?.message || String(reason));
-    } finally {
-      setMakeBusy(false);
-    }
-  };
 
   const cancel = async () => {
     try {
@@ -1652,7 +1569,7 @@ function LakePane({ snapshot, onRefresh }: { snapshot: any; onRefresh: () => voi
       <section className="agent-lake-head">
         <div>
           <h2>赛博湖泊</h2>
-          <p>收藏单段赛博琥珀，把同一视频里值得看的几段拼成一条新的混剪。</p>
+          <p>这里只展示已经生成好的混剪和单段琥珀。内容由对话、主动 Agent 和播放器自动收进来，按生成时间倒序排列。</p>
         </div>
         <span className="agent-lake-count">{entries.length} 条</span>
       </section>
@@ -1675,92 +1592,6 @@ function LakePane({ snapshot, onRefresh }: { snapshot: any; onRefresh: () => voi
 
       {montage?.error ? <div className="agent-lake-error">{montage.error}</div> : null}
       {error ? <div className="agent-lake-error">{error}</div> : null}
-
-      <section className="agent-lake-builder">
-        <div className="agent-lake-section-head">
-          <span>新建混剪</span>
-          <span>最多 6 段 · 总长 90 秒 · 按插帧 / 增强</span>
-        </div>
-        <div className="agent-lake-fields">
-          <label>
-            <span>视频 BV</span>
-            <input
-              className="input"
-              value={bvid}
-              placeholder="BV1..."
-              onChange={(event) => setBvid(event.target.value)}
-            />
-          </label>
-          <label>
-            <span>标题（可选）</span>
-            <input
-              className="input"
-              value={title}
-              placeholder="例如：这支视频最好看的 5 分钟"
-              onChange={(event) => setTitle(event.target.value)}
-            />
-          </label>
-        </div>
-        <div className="agent-lake-segments">
-          {segments.map((segment, index) => (
-            <div className="agent-lake-segment" key={`segment-${index}`}>
-              <b>{index + 1}</b>
-              <input
-                className="input agent-lake-time"
-                value={segment.start}
-                placeholder="00:00"
-                title="开始时间，支持 mm:ss / hh:mm:ss / 秒"
-                onChange={(event) => updateSegment(index, 'start', event.target.value)}
-              />
-              <span>→</span>
-              <input
-                className="input agent-lake-time"
-                value={segment.end}
-                placeholder="00:15"
-                title="结束时间，支持 mm:ss / hh:mm:ss / 秒"
-                onChange={(event) => updateSegment(index, 'end', event.target.value)}
-              />
-              <input
-                className="input agent-lake-segment-title"
-                value={segment.title}
-                placeholder="为什么看这段（会做成转场字幕）"
-                onChange={(event) => updateSegment(index, 'title', event.target.value)}
-              />
-              <button
-                type="button"
-                className="agent-lake-remove"
-                title="删除这一段"
-                onClick={() => removeSegment(index)}
-                disabled={segments.length <= 1}
-              >
-                <TrashIcon />
-              </button>
-            </div>
-          ))}
-        </div>
-        <div className="agent-lake-builder-foot">
-          <button type="button" className="agent-lake-add" onClick={addSegment} disabled={segments.length >= 6}>
-            + 添加片段
-          </button>
-          <label className="agent-lake-danmaku">
-            <input
-              type="checkbox"
-              checked={danmaku}
-              onChange={(event) => setDanmaku(event.target.checked)}
-            />
-            融合弹幕
-          </label>
-          <span className="agent-lake-transition">0.6 秒柔和转场 · 插帧 / 增强 · 弹幕高帧率</span>
-          <button
-            type="button"
-            className="agent-lake-make"
-            onClick={() => void make()}
-            disabled={makeBusy || running}
-          >
-            {makeBusy ? '提交中…' : running ? '正在生成…' : '生产混剪'}
-          </button>
-        </div>
-      </section>
 
       <section className="agent-lake-list">
         <div className="agent-lake-section-head">
@@ -1809,7 +1640,7 @@ function LakePane({ snapshot, onRefresh }: { snapshot: any; onRefresh: () => voi
         ) : (
           <div className="agent-lake-empty">
             <p>湖泊还是空的。</p>
-            <p>在播放器里生产一段赛博琥珀，或在上面的新建混剪里填几段时间。</p>
+            <p>让 Agent 在对话里生成混剪，或在播放器里收藏一段赛博琥珀，完成后会自动出现在这里。</p>
           </div>
         )}
       </section>

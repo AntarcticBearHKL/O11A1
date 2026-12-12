@@ -2316,7 +2316,6 @@
   font-variant-numeric: tabular-nums;
 }
 .agent-lake-job,
-.agent-lake-builder,
 .agent-lake-list {
   flex: none;
   border: 1px solid var(--line);
@@ -2327,7 +2326,6 @@
 .agent-lake-job-head,
 .agent-lake-job-foot,
 .agent-lake-section-head,
-.agent-lake-builder-foot,
 .agent-lake-card-top,
 .agent-lake-card-actions {
   display: flex;
@@ -2364,10 +2362,7 @@
 }
 .agent-lake-job-foot { justify-content: space-between; color: var(--text-faint); font-size: 10.5px; }
 .agent-lake-job-foot button,
-.agent-lake-add,
-.agent-lake-make,
-.agent-lake-card-actions button,
-.agent-lake-remove {
+.agent-lake-card-actions button {
   border: 1px solid var(--line);
   border-radius: 7px;
   background: transparent;
@@ -2378,76 +2373,10 @@
 }
 .agent-lake-job-foot button { padding: 3px 9px; }
 .agent-lake-job-foot button:hover,
-.agent-lake-add:hover,
 .agent-lake-card-actions button:hover {
   border-color: var(--line-strong);
   color: var(--text);
 }
-.agent-lake-builder { padding: 13px 14px 14px; }
-.agent-lake-fields {
-  display: grid;
-  grid-template-columns: minmax(140px, 0.7fr) minmax(220px, 1.3fr);
-  gap: 10px;
-  margin-top: 11px;
-}
-.agent-lake-fields label { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
-.agent-lake-fields label > span { color: var(--text-faint); font-size: 10px; }
-.agent-lake-fields .input { width: 100%; box-sizing: border-box; }
-.agent-lake-segments {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: 11px;
-}
-.agent-lake-segment {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.agent-lake-segment b {
-  width: 17px;
-  flex: none;
-  color: var(--text-faint);
-  font-size: 10px;
-  font-weight: 600;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-.agent-lake-segment > span { flex: none; color: var(--text-faint); font-size: 10px; }
-.agent-lake-time { width: 72px; flex: none; }
-.agent-lake-segment-title { flex: 1; min-width: 80px; }
-.agent-lake-remove {
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  flex: none;
-  padding: 0;
-}
-.agent-lake-remove:disabled { opacity: 0.25; cursor: default; }
-.agent-lake-builder-foot {
-  flex-wrap: wrap;
-  margin-top: 12px;
-  padding-top: 11px;
-  border-top: 1px solid var(--line);
-}
-.agent-lake-add { padding: 4px 9px; }
-.agent-lake-transition {
-  margin-left: auto;
-  color: var(--text-faint);
-  font-size: 10px;
-}
-.agent-lake-make {
-  padding: 5px 14px;
-  border-color: var(--accent);
-  background: var(--accent);
-  color: var(--accent-ink);
-  font-weight: 600;
-}
-.agent-lake-make:hover { filter: brightness(1.05); }
-.agent-lake-make:disabled,
-.agent-lake-add:disabled { opacity: 0.35; cursor: default; }
 .agent-lake-error {
   flex: none;
   padding: 9px 12px;
@@ -2582,22 +2511,6 @@
   cursor: pointer;
 }
 .agent-active-montage-foot button:hover { border-color: var(--line-strong); color: var(--text); }
-
-.agent-lake-danmaku {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--text-faint);
-  font-size: 10px;
-  cursor: pointer;
-  user-select: none;
-}
-.agent-lake-danmaku input {
-  width: 13px;
-  height: 13px;
-  margin: 0;
-  accent-color: var(--accent);
-}
 
 /* 养鱼 › 知识库 */
 .agent-knowledge {
