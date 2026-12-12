@@ -1628,7 +1628,11 @@ function PosterFeedbackCard({
     setSaving(true);
     setError('');
     try {
-      const data = await call<{ feedback?: PosterFeedback; warnings?: string[] }>(
+      const data = await call<{
+        feedback?: PosterFeedback;
+        facts?: Array<{ title?: string; fact?: string; note?: string }>;
+        warnings?: string[];
+      }>(
         'poster.feedback',
         {
           id: poster.id,
@@ -1649,10 +1653,13 @@ function PosterFeedbackCard({
       };
       onSaved(feedback);
       const warnings = Array.isArray(data?.warnings) ? data.warnings : [];
+      const factCount = Array.isArray(data?.facts) ? data.facts.length : 0;
       setNotice(
         warnings.length
           ? `已保存；${warnings.join('；')}`
-          : '已记录，会写进知识库和口味记忆，用来调整之后的推荐。',
+          : factCount > 0
+            ? `已记录，并提取了 ${factCount} 条事实知识，会用于之后的推荐。`
+            : '已记录，会用于之后的推荐。',
       );
     } catch (reason: any) {
       setError(reason?.message || String(reason));
@@ -1666,7 +1673,7 @@ function PosterFeedbackCard({
     <section className="agent-poster-feedback">
       <span className="agent-poster-kicker">评价这份画报</span>
       <h2>这些信息你喜欢吗？</h2>
-      <p>你的选择会写进知识库和口味记忆，用来调整之后的推荐。</p>
+      <p>你的选择会写进口味记忆，并由模型提取成事实知识放进知识库，用来调整之后的推荐。</p>
       {last > 0 ? (
         <p className="agent-poster-feedback-last">
           上次评价：{feedbackLabel(initial.verdict)}
@@ -1751,7 +1758,7 @@ function PosterFeedbackCard({
           onClick={() => void submit()}
           disabled={!verdict || saving}
         >
-          {saving ? '保存中…' : initial.verdict ? '更新评价' : '保存评价'}
+          {saving ? '正在提取知识…' : initial.verdict ? '更新评价' : '保存评价'}
         </button>
         {notice ? <span className="agent-poster-feedback-note">{notice}</span> : null}
       </div>
@@ -2056,6 +2063,28 @@ function KnowledgeValueView({ value, depth = 0 }: { value: any; depth?: number }
   );
 }
 
+type KnowledgeFactView = {
+  title: string;
+  fact: string;
+  note: string;
+  posterTitle: string;
+};
+
+/// Poster feedback is stored as extracted facts (`type: "fact"`). Render those
+/// as title + fact + note cards; older entries still use the generic JSON view.
+function knowledgeFact(value: any): KnowledgeFactView | null {
+  if (!value || typeof value !== 'object' || value.type !== 'fact') return null;
+  const title = String(value.title || '').trim();
+  const fact = String(value.fact || '').trim();
+  if (!title && !fact) return null;
+  return {
+    title,
+    fact,
+    note: String(value.note || '').trim(),
+    posterTitle: String(value.poster_title || '').trim(),
+  };
+}
+
 /// 养鱼 › 知识库: a read-only, parsed view of the JSON knowledge file. The
 /// Agent owns add/update/delete; this page never exposes raw JSON.
 function KnowledgePane() {
@@ -2100,7 +2129,7 @@ function KnowledgePane() {
       <section className="agent-lake-head">
         <div>
           <h2>知识库</h2>
-          <p>Agent 维护的知识，按 key 查看；页面只显示解析后的内容。</p>
+          <p>Agent 维护的事实知识；每条显示标题、事实和注释。</p>
         </div>
         <span className="agent-lake-count">{items.length} 条</span>
       </section>
@@ -2109,7 +2138,7 @@ function KnowledgePane() {
         <input
           className="input"
           value={filter}
-          placeholder="按 key 或内容筛选…"
+          placeholder="按标题、事实或内容筛选…"
           onChange={(event) => setFilter(event.target.value)}
         />
         <button type="button" onClick={() => void load()}>
@@ -2121,23 +2150,41 @@ function KnowledgePane() {
 
       <section className="agent-knowledge-list">
         {visible.length ? (
-          visible.map((item) => (
-            <article className="agent-knowledge-card" key={item.key}>
-              <header>
-                <code>{item.key}</code>
-                <span>
-                  {item.updated_at
-                    ? new Date(Number(item.updated_at) * 1000).toLocaleString('zh-CN', {
-                        hour12: false,
-                      })
-                    : ''}
-                </span>
-              </header>
-              <div className="agent-knowledge-body">
-                <KnowledgeValueView value={knowledgeValue(item.value)} />
-              </div>
-            </article>
-          ))
+          visible.map((item) => {
+            const fact = knowledgeFact(item.value);
+            const updated = item.updated_at
+              ? new Date(Number(item.updated_at) * 1000).toLocaleString('zh-CN', {
+                  hour12: false,
+                })
+              : '';
+            if (fact) {
+              return (
+                <article className="agent-knowledge-card agent-knowledge-fact" key={item.key}>
+                  <header>
+                    <span className="agent-knowledge-fact-kicker">事实知识</span>
+                    <span>{updated}</span>
+                  </header>
+                  <h3>{fact.title || fact.fact}</h3>
+                  {fact.title && fact.fact ? <p>{fact.fact}</p> : null}
+                  {fact.note ? <div className="agent-knowledge-fact-note">{fact.note}</div> : null}
+                  {fact.posterTitle ? (
+                    <span className="agent-knowledge-fact-source">来源：{fact.posterTitle}</span>
+                  ) : null}
+                </article>
+              );
+            }
+            return (
+              <article className="agent-knowledge-card" key={item.key}>
+                <header>
+                  <code>{item.key}</code>
+                  <span>{updated}</span>
+                </header>
+                <div className="agent-knowledge-body">
+                  <KnowledgeValueView value={knowledgeValue(item.value)} />
+                </div>
+              </article>
+            );
+          })
         ) : (
           <div className="agent-lake-empty">
             <p>{term ? '没有匹配的知识。' : '知识库还是空的。'}</p>

@@ -162,6 +162,26 @@ pub fn update(key: &str, value: Value) -> Result<KnowledgeItem> {
     })
 }
 
+/// Drop every key that starts with `prefix`. Poster knowledge is keyed by
+/// `画报知识 · <poster-id> · <index>`; replacing an evaluation must remove the
+/// old fact set before inserting the new one.
+pub fn remove_prefix(prefix: &str) -> Result<usize> {
+    let prefix = prefix.trim();
+    if prefix.is_empty() {
+        return Ok(0);
+    }
+    let _guard = lock().lock().map_err(|_| anyhow::anyhow!("知识库锁失败"))?;
+    let mut file = load()?;
+    let before = file.items.len();
+    file.items.retain(|key, _| !key.starts_with(prefix));
+    let removed = before.saturating_sub(file.items.len());
+    if removed > 0 {
+        file.updated_at = now_secs();
+        save(&file)?;
+    }
+    Ok(removed)
+}
+
 pub fn delete(key: &str) -> Result<()> {
     let key = clean_key(key)?;
     let _guard = lock().lock().map_err(|_| anyhow::anyhow!("知识库锁失败"))?;

@@ -86,6 +86,42 @@ fn clip_text(text: &str, max: usize) -> String {
 /// Replace this poster's previous feedback line in 口味备注 so reopening a
 /// poster does not stack duplicates. The full evaluation lives in the
 /// knowledge base; the note keeps the latest signal inside the prompt budget.
+fn poster_knowledge_content(poster: &o11a1::fishwatch::poster::Poster) -> String {
+    use o11a1::fishwatch::poster::PosterBlock;
+    let mut parts = Vec::new();
+    for block in &poster.blocks {
+        match block {
+            PosterBlock::Text { title, text } => {
+                if title.trim().is_empty() {
+                    parts.push(text.trim().to_string());
+                } else {
+                    parts.push(format!("【{}】{}", title.trim(), text.trim()));
+                }
+            }
+            PosterBlock::Clip { title, text, .. } => {
+                parts.push(format!("【片段：{}】{}", title.trim(), text.trim()));
+            }
+            PosterBlock::Image {
+                title,
+                caption,
+                ..
+            } => {
+                let mut line = title.trim().to_string();
+                if !caption.trim().is_empty() {
+                    if !line.is_empty() {
+                        line.push('：');
+                    }
+                    line.push_str(caption.trim());
+                }
+                if !line.is_empty() {
+                    parts.push(format!("【画面】{line}"));
+                }
+            }
+        }
+    }
+    clip_text(&parts.join("\n\n"), 8_000)
+}
+
 fn note_taste(engine: &FishEngine, marker: &str, line: &str) -> Result<()> {
     let mut taste = engine.taste_get()?;
     let existing = taste
@@ -1655,7 +1691,12 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 "model": settings.fish_model,
             }))
         }
-        "knowledge.list" => rv(o11a1::knowledge::list().map_err(e)?),
+        "knowledge.list" => {
+            // 0.9.124 stored raw feedback reports here. The knowledge page is
+            // fact-only now; drop those legacy rows the first time it opens.
+            let _ = o11a1::knowledge::remove_prefix("画报反馈 · ");
+            rv(o11a1::knowledge::list().map_err(e)?)
+        }
         "fish.agent.chats" => {
             let engine = fish_engine(app).await?;
             engine.chat_list().map_err(e)
@@ -1731,7 +1772,11 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 "dislike" => "不喜欢",
                 _ => "一般",
             };
-            let mut key = format!(
+            let mut warnings = Vec::new();
+            // 0.9.124 wrote a raw feedback report under this prefix. The
+            // knowledge base is now fact-only; drop the old report when the
+            // user saves a new evaluation.
+            let report_prefix = format!(
                 "画报反馈 · {}",
                 if poster.bvid.trim().is_empty() {
                     poster.id.as_str()
@@ -1739,36 +1784,11 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                     poster.bvid.trim()
                 }
             );
-            if !poster.title.trim().is_empty() {
-                key.push_str(" · ");
-                key.push_str(poster.title.trim());
-            }
-            if key.chars().count() > 110 {
-                key = key.chars().take(109).collect::<String>() + "…";
-            }
-            let knowledge_value = json!({
-                "type": "poster_feedback",
-                "poster_id": poster.id.clone(),
-                "bvid": poster.bvid.clone(),
-                "title": poster.title.clone(),
-                "author": poster.author.clone(),
-                "source_url": poster.source_url.clone(),
-                "verdict": feedback.verdict.clone(),
-                "verdict_label": label,
-                "rating": feedback.rating,
-                "likes": feedback.likes.clone(),
-                "dislikes": feedback.dislikes.clone(),
-                "poster_tags": poster.tags.clone(),
-                "comment": feedback.comment.clone(),
-                "updated_at": feedback.updated_at,
-            });
-            let mut warnings = Vec::new();
-            if let Err(error) = o11a1::knowledge::upsert(&key, knowledge_value) {
-                warnings.push(format!("知识库写入失败：{error:#}"));
-            }
+            let _ = o11a1::knowledge::remove_prefix(&report_prefix);
+            let mut facts: Vec<o11a1::fish::KnowledgeFact> = Vec::new();
             if let Ok(engine) = fish_engine(app).await {
                 // Topic tags move likes/dislikes; the finer reason tags and
-                // comment stay in the note and the knowledge entry so a later
+                // comment go through the note + extracted facts so a later
                 // edit cannot leave a stale quality tag behind.
                 let mut liked = Vec::new();
                 let mut disliked = Vec::new();
@@ -1812,10 +1832,53 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 if let Err(error) = note_taste(&engine, &marker, &line) {
                     warnings.push(format!("口味备注写入失败：{error:#}"));
                 }
+
+                let input = o11a1::fish::KnowledgeExtractionInput {
+                    title: poster.title.clone(),
+                    summary: poster.summary.clone(),
+                    tags: poster.tags.clone(),
+                    content: poster_knowledge_content(&poster),
+                    verdict: feedback.verdict.clone(),
+                    rating: feedback.rating,
+                    likes: feedback.likes.clone(),
+                    dislikes: feedback.dislikes.clone(),
+                    comment: feedback.comment.clone(),
+                };
+                match tokio::time::timeout(
+                    Duration::from_secs(20),
+                    engine.extract_knowledge_facts(&input),
+                )
+                .await
+                {
+                    Ok(Ok(extracted)) => {
+                        facts = extracted;
+                        let prefix = format!("画报知识 · {} · ", poster.id);
+                        let _ = o11a1::knowledge::remove_prefix(&prefix);
+                        for (index, fact) in facts.iter().enumerate() {
+                            let key = format!("{prefix}{:02}", index + 1);
+                            let value = json!({
+                                "type": "fact",
+                                "title": fact.title,
+                                "fact": fact.fact,
+                                "note": fact.note,
+                                "source": "画报评价",
+                                "poster_title": poster.title,
+                                "bvid": poster.bvid,
+                                "updated_at": feedback.updated_at,
+                            });
+                            if let Err(error) = o11a1::knowledge::upsert(&key, value) {
+                                warnings.push(format!("知识写入失败：{error:#}"));
+                            }
+                        }
+                    }
+                    Ok(Err(error)) => warnings.push(format!("知识提取失败：{error:#}")),
+                    Err(_) => warnings.push("知识提取超时，评价已保存".to_string()),
+                }
             } else {
                 warnings.push("口味记忆暂未写入".to_string());
+                warnings.push("知识提取暂不可用".to_string());
             }
-            Ok(json!({ "feedback": feedback, "knowledge_key": key, "warnings": warnings }))
+            Ok(json!({ "feedback": feedback, "facts": facts, "warnings": warnings }))
         }
         "poster.status" => rv(o11a1::fishwatch::poster::status()),
         "poster.cancel" => {

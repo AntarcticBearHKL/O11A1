@@ -1107,6 +1107,31 @@ pub fn watch_config(prefs: &Settings) -> WatchConfig {
     watch_config_from_settings(prefs, prefs.deepseek_key.trim(), &model, OPENCODE_GO_URL)
 }
 
+/// Everything the knowledge extractor reads for one poster feedback. The
+/// engine passes the already-rendered poster text and the explicit verdict so
+/// the model can separate user preferences from content facts.
+#[derive(Clone, Debug, Default)]
+pub struct KnowledgeExtractionInput {
+    pub title: String,
+    pub summary: String,
+    pub tags: Vec<String>,
+    pub content: String,
+    pub verdict: String,
+    pub rating: u8,
+    pub likes: Vec<String>,
+    pub dislikes: Vec<String>,
+    pub comment: String,
+}
+
+/// One fact extracted for 知识库. `title` is the card heading, `fact` the
+/// standalone statement, `note` the evidence / explanation.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct KnowledgeFact {
+    pub title: String,
+    pub fact: String,
+    pub note: String,
+}
+
 /// One manual tool invocation, as the 养鱼 工具台 renders it.
 #[derive(Clone, Debug, Serialize)]
 pub struct ToolRunView {
@@ -9891,6 +9916,127 @@ impl FishEngine {
             )
             .optional()?;
         row.ok_or_else(|| anyhow!("fish.db 里没有 {bvid} 的元数据"))
+    }
+
+    /// Turn a finished poster + its evaluation into standalone facts for the
+    /// knowledge base. This is deliberately not a summary: each item must read
+    /// like "用户喜欢…", "X 的原因是…", "X 会…" or "X 是 Y".
+    pub async fn extract_knowledge_facts(
+        &self,
+        input: &KnowledgeExtractionInput,
+    ) -> Result<Vec<KnowledgeFact>> {
+        let settings = settings::load();
+        let config = EngineConfig::from_settings(&settings);
+        if config.key.trim().is_empty() {
+            bail!("还没有配置模型 API Key，无法提取知识");
+        }
+        let verdict = match input.verdict.trim() {
+            "like" => "喜欢",
+            "dislike" => "不喜欢",
+            _ => "一般",
+        };
+        let rating = if input.rating > 0 {
+            format!("{} / 5", input.rating)
+        } else {
+            "未评分".to_string()
+        };
+        let tags = if input.tags.is_empty() {
+            "无".to_string()
+        } else {
+            input.tags.join("、")
+        };
+        let likes = if input.likes.is_empty() {
+            "无".to_string()
+        } else {
+            input.likes.join("、")
+        };
+        let dislikes = if input.dislikes.is_empty() {
+            "无".to_string()
+        } else {
+            input.dislikes.join("、")
+        };
+        let comment = if input.comment.trim().is_empty() {
+            "无".to_string()
+        } else {
+            clip(input.comment.trim(), 600)
+        };
+        let system = "你是 O11A1 的知识库整理器。用户刚读完一份赛博画报并做了评价。\
+你要把画报内容和评价提炼成可复用的事实性知识，不要写读后感、摘要或报表。\
+规则：\
+1. 每条事实必须独立成立，脱离这篇画报也能读懂，用陈述句。\
+2. 优先提取这些形式：用户喜欢…；用户不喜欢…；X 是什么；X 的原因/导致…；X 会…；X 是 Y。\
+3. 用户偏好只根据评价里的结论、评分、优点、缺点和文字；内容事实只根据画报正文，不要编造。\
+4. 每条事实有 title（短标题，最多 20 字）、fact（事实句，最多 80 字）、note（依据或解释，最多 80 字，可空）。\
+5. 最多 6 条，按对以后推荐和理解用户的价值排序；合并重复事实。\
+6. 只输出 JSON：{\"facts\":[{\"title\":\"...\",\"fact\":\"...\",\"note\":\"...\"}]}。不要 Markdown、不要解释。";
+        let user = format!(
+            "## 画报标题\n{}\n\n## 画报摘要\n{}\n\n## 画报标签\n{}\n\n## 画报正文\n{}\n\n## 用户评价\n结论：{}\n评分：{}\n好在哪里：{}\n哪里不好：{}\n用户补充：{}",
+            input.title.trim(),
+            input.summary.trim(),
+            tags,
+            clip(input.content.trim(), 8_000),
+            verdict,
+            rating,
+            likes,
+            dislikes,
+            comment,
+        );
+        let asked = self
+            .ask(&config, &config.model, system, &user, 1_800)
+            .await?;
+        let raw = extract_json_object(&asked.content).ok_or_else(|| {
+            anyhow!(
+                "知识提取没有返回 JSON：{}",
+                clip(asked.content.trim(), 200)
+            )
+        })?;
+        let value: serde_json::Value =
+            serde_json::from_str(raw).context("知识提取 JSON 解析失败")?;
+        let Some(items) = value.get("facts").and_then(|facts| facts.as_array()) else {
+            bail!("知识提取结果缺少 facts 数组");
+        };
+        let mut facts = Vec::new();
+        let mut seen = HashSet::new();
+        for item in items {
+            let fact = item
+                .get("fact")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default()
+                .trim();
+            if fact.is_empty() {
+                continue;
+            }
+            let fact = clip(fact, 140);
+            if !seen.insert(fact.clone()) {
+                continue;
+            }
+            let title = item
+                .get("title")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default()
+                .trim();
+            let note = item
+                .get("note")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default()
+                .trim();
+            facts.push(KnowledgeFact {
+                title: if title.is_empty() {
+                    clip(&fact, 24)
+                } else {
+                    clip(title, 40)
+                },
+                fact,
+                note: clip(note, 200),
+            });
+            if facts.len() >= 6 {
+                break;
+            }
+        }
+        if facts.is_empty() {
+            bail!("模型没有提取出可用的事实知识");
+        }
+        Ok(facts)
     }
 
     // -- DeepSeek ----------------------------------------------------------

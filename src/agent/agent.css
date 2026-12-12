@@ -2856,6 +2856,45 @@
   font-size: 11.5px;
   line-height: 1.7;
 }
+.agent-knowledge-fact > header {
+  padding: 12px 13px 2px;
+  border-bottom: 0;
+}
+.agent-knowledge-card.agent-knowledge-fact > header .agent-knowledge-fact-kicker {
+  color: var(--accent);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+}
+.agent-knowledge-fact h3 {
+  margin: 6px 13px 0;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.5;
+}
+.agent-knowledge-fact p {
+  margin: 7px 13px 0;
+  color: var(--text-dim);
+  font-size: 13px;
+  line-height: 1.85;
+}
+.agent-knowledge-fact-note {
+  margin: 10px 13px 0;
+  padding: 8px 10px;
+  border-left: 2px solid var(--accent-line);
+  border-radius: 0 8px 8px 0;
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+  color: var(--text-faint);
+  font-size: 10.5px;
+  line-height: 1.7;
+}
+.agent-knowledge-fact-source {
+  display: block;
+  margin: 9px 13px 13px;
+  color: var(--text-faint);
+  font-size: 9.5px;
+}
 .agent-knowledge-text {
   white-space: pre-wrap;
   word-break: break-word;
