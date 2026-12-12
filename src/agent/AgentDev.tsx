@@ -906,6 +906,16 @@ function AgentChat() {
 
   const snapshot = state?.snapshot;
   const agent = (snapshot?.agent || null) as FishAgent | null;
+  const montageJob = snapshot?.montage?.job || null;
+  const montageJobId = String(montageJob?.id || '');
+  const lastMontageNotice = useRef('');
+  useEffect(() => {
+    if (!montageJobId || montageJobId === lastMontageNotice.current) return;
+    lastMontageNotice.current = montageJobId;
+    const created = Number(montageJob?.created_at || 0);
+    if (created && Date.now() / 1000 - created > 600) return;
+    show(`混剪已生成：${montageJob?.title || '赛博湖泊混剪'}`);
+  }, [montageJobId, montageJob?.title, montageJob?.created_at, show]);
   const tokensIn = Number(agent?.tokens_in || 0);
   const tokensOut = Number(agent?.tokens_out || 0);
   const tokensCached = Number(agent?.tokens_cached || 0);
@@ -1328,6 +1338,19 @@ function AgentChat() {
                       <button type="button" className="agent-dev-icon" title="复制" onClick={() => navigator.clipboard.writeText(errorText).then(() => show('已复制')).catch(() => show('复制失败', true))}>⧉</button>
                     </div>
                   ) : null}
+                  {mode === 'chat' && montageJob ? (
+                    <div className="agent-montage-result">
+                      <div className="agent-montage-result-head">
+                        <span>赛博湖泊 · 最近混剪</span>
+                        <span>{lakeClock(Number(montageJob.duration_s || 0))}</span>
+                      </div>
+                      <strong>{montageJob.title || '赛博湖泊混剪'}</strong>
+                      <p>已收进赛博湖泊，可以直接播放或定位文件。</p>
+                      <button type="button" onClick={() => switchMode('lake')}>
+                        去赛博湖泊
+                      </button>
+                    </div>
+                  ) : null}
                 </>
               ) : null}
             </div>
@@ -1511,6 +1534,8 @@ function LakePane({ snapshot, onRefresh }: { snapshot: any; onRefresh: () => voi
 
   useEffect(() => {
     void load();
+    const timer = window.setInterval(() => void load(true), 3000);
+    return () => window.clearInterval(timer);
   }, [load]);
 
   useEffect(() => {
