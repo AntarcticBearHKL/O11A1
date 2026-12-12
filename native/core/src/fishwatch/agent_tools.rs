@@ -73,7 +73,7 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
         AgentToolSpec {
             name: "make_poster",
             label: "生成画报",
-            description: "把一个视频做成画报：不重要的部分用文字总结，关键部分插入可在文字中间播放的短片或单张图；后台生成到赛博湖泊，每份画报单独成页。",
+            description: "把一个视频做成画报：不重要的部分用文字总结，关键部分插入可在文字中间播放的短片或单张图；后台生成画报，每份单独成页。",
             timeout_s: 30,
         },
         AgentToolSpec {
@@ -555,7 +555,7 @@ fn extra_chat_tools() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "make_poster",
-                "description": "把一个视频做成一份可以在赛博湖泊单独打开的画报。按顺序给出 blocks：不重要的过程用 text 做文字总结；关键段落用 clip 插入 1–20 秒短片，页面里点击就能在文字中间播放；只需一个关键画面的用 image。每个块写清标题和为什么值得看。后台生成剪辑和截图，完成后自动收进赛博湖泊，不阻塞对话。省略 bvid 时用当前打开的视频。",
+                "description": "把一个视频做成一份可以单独打开的画报。按顺序给出 blocks：不重要的过程用 text 做文字总结；关键段落用 clip 插入 1–20 秒短片，页面里点击就能在文字中间播放；只需一个关键画面的用 image。每个块写清标题和为什么值得看。后台生成剪辑和截图，完成后自动出现在画报列表，不阻塞对话。省略 bvid 时用当前打开的视频。",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -1157,7 +1157,7 @@ pub const CHAT_SYSTEM_PROMPT: &str = "你是 O11A1 的 Bilibili Agent，和用�
 - 私信操作：先用 dm_sessions 找到对方的 talker_id，再用 dm_thread 读取上下文；只有用户明确要求回复某人、且收件人和内容都清楚时才用 dm_send。收件人不确定时先问用户，不要猜。\n\
 - 一起看：开局第一件事只调用 watch_bootstrap，一次拿到视频信息、当前窗口字幕/弹幕和 30 帧拼图，不要再逐个调用 player_now / open_video / subtitles / danmaku / watch_clip。把计划用 cue_plan 写到同一个 player_id。必须边看边打点：每看完一个时间窗口就立即 cue_plan 提交该窗口，不要等整部视频看完再一次性输出。skip_offer 只提案，等用户确认，不要直接控制播放器。\n\
 - 用户要求评分时，按评分卡给出分数、看 / 不看、一句话结论和依据。\n\
-- 画报：用户要让视频变成画报时，用 make_poster。不重要的过程用 text 写文字总结；关键段落用 clip（1–20 秒，最多 5 段），页面里点击就能在文字中间播放；只需一个关键画面的用 image（最多 6 张）。每个块写清标题和为什么值得看；后台生成到赛博湖泊，每份画报单独成页。\n\
+- 画报：用户要让视频变成画报时，用 make_poster。不重要的过程用 text 写文字总结；关键段落用 clip（1–20 秒，最多 5 段），页面里点击就能在文字中间播放；只需一个关键画面的用 image（最多 6 张）。每个块写清标题和为什么值得看；后台生成画报，每份单独成页。\n\
 - 收藏夹操作：先 favorites_audit 做只读审计；新建 / 改名 / 删除空夹用 favorites_manage；单个视频收藏用 favorite；按字典批量覆盖用 favorites_assign。默认收藏夹不能删除；非空夹先移动视频，删除前必须验证为空。\n\
 - 用户给出 bvid → 收藏夹字典时，用 favorites_assign 原样覆盖；不要改动字典之外的视频，也不要顺手取消或新增未要求的收藏。\n\
 - 收藏夹视频用 favorites 的 page / page_size 分页读取，next_page 继续，直到 has_more=false；B 站收藏夹单页上限 20，不要以为传 limit=30/50 就能一次拿到全部。\n\

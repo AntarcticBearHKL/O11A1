@@ -705,7 +705,7 @@ export default function ClipEditor() {
           <div>
             <span className="clip-kicker">输出</span>
             <h2>{exporting ? '正在导出赛博琥珀' : saved ? '导出完成' : '准备导出'}</h2>
-            <p>{error || exportStatus || '导出完成后会弹出保存位置，也会自动收进赛博湖泊。'}</p>
+            <p>{error || exportStatus || '导出完成后会弹出保存位置，也会自动收进画报。'}</p>
             {saved ? <code className="clip-saved">{saved}</code> : null}
           </div>
           <div className="clip-progress-wrap">

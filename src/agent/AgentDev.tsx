@@ -1138,7 +1138,7 @@ function AgentChat() {
                 className={mode === 'lake' ? 'on' : ''}
                 onClick={() => switchMode('lake')}
               >
-                赛博湖泊
+                画报
               </button>
               <button
                 type="button"
@@ -1798,7 +1798,7 @@ function PosterPage({ id, onBack }: { id: string; onBack: () => void }) {
     <main className="agent-poster">
       <div className="agent-poster-nav">
         <button type="button" className="agent-poster-back" onClick={onBack}>
-          ← 返回赛博湖泊
+          ← 返回画报
         </button>
         {poster?.source_url ? (
           <a className="agent-poster-source" href={poster.source_url} target="_blank" rel="noreferrer">
@@ -1937,7 +1937,7 @@ function LakePane({ onOpen, status }: { onOpen: (id: string) => void; status?: P
     <main className="agent-lake">
       <section className="agent-lake-head">
         <div>
-          <h2>赛博湖泊</h2>
+          <h2>画报</h2>
           <p>Agent 把视频整理成画报收在这里。每份画报单独成页：文字总结里穿插可播放的关键片段和关键画面。</p>
         </div>
         <span className="agent-lake-count">{posters.length} 份</span>

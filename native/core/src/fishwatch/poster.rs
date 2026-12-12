@@ -1,4 +1,4 @@
-//! 赛博湖泊画报: turn one video into a readable article.
+//! 画报: turn one video into a readable article.
 //!
 //! A poster is a small folder under `O11A1_HOME/cyber_lake/posters/<id>`:
 //! `poster.json` carries ordered text / clip / image blocks, while clips and
@@ -348,7 +348,7 @@ pub fn delete(id: &str) -> Result<()> {
 /// future quick-analysis path both call this.
 pub fn start(session: Arc<Session>, ffmpeg: String, draft: PosterDraft) -> Result<()> {
     if status().running {
-        bail!("赛博湖泊正在生成另一份画报，请等它完成");
+        bail!("画报正在生成另一份，请等它完成");
     }
     let draft = normalise_draft(draft)?;
     let stamp = SystemTime::now()

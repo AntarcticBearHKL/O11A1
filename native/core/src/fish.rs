@@ -7334,7 +7334,7 @@ impl FishEngine {
             serde_json::json!({
                 "bvid": bvid,
                 "status": "running",
-                "message": "后台正在生成画报，完成后会出现在赛博湖泊。",
+                "message": "后台正在生成画报，完成后会出现在画报列表。",
             }),
             "已开始生成赛博画报".to_string(),
         ))
