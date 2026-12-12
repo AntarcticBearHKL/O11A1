@@ -718,8 +718,8 @@ function AgentStepRow({
   );
 }
 
-/// The exact prompt text in a foldable block. The standalone Agent opens it
-/// so the full instructions stay visible; the embedded panel keeps it folded.
+/// The exact prompt text in a foldable block. Every prompt starts collapsed;
+/// the owner expands only the instructions they want to read.
 function PromptBlock({ title, text, defaultOpen = false }: { title: string; text: string; defaultOpen?: boolean }) {
   if (!text.trim()) return null;
   return (
