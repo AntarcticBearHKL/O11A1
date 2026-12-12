@@ -214,7 +214,7 @@ fn deepseek_cost_cny(cached: u64, miss: u64, output: u64, peak: bool) -> f64 {
         / 1_000_000.0
 }
 /// Bump when [`SCHEMA`] changes; stored in `kv('schema_version')`.
-const SCHEMA_VERSION: &str = "3";
+const SCHEMA_VERSION: &str = "4";
 /// Front of a transcript that is always kept, in characters.
 const PROMPT_HEAD_CHARS: usize = 12_000;
 /// Tail of a long transcript that is kept so the ending is never lost.
@@ -305,6 +305,11 @@ CREATE TABLE IF NOT EXISTS chats (
     created_at    INTEGER NOT NULL DEFAULT 0,
     updated_at    INTEGER NOT NULL DEFAULT 0,
     message_count INTEGER NOT NULL DEFAULT 0,
+    tokens_in     INTEGER NOT NULL DEFAULT 0,
+    tokens_out    INTEGER NOT NULL DEFAULT 0,
+    tokens_cached INTEGER NOT NULL DEFAULT 0,
+    cost_cny      REAL NOT NULL DEFAULT 0,
+    model_ms      INTEGER NOT NULL DEFAULT 0,
     data          TEXT NOT NULL DEFAULT '{}'
 );
 CREATE TABLE IF NOT EXISTS active_findings (
@@ -354,7 +359,7 @@ CREATE INDEX IF NOT EXISTS idx_watched_at ON watched(at DESC);
 CREATE INDEX IF NOT EXISTS idx_chats_updated ON chats(updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_active_findings_at ON active_findings(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_active_runs_at ON active_runs(created_at DESC);
-INSERT INTO kv (k, v) VALUES ('schema_version', '3') ON CONFLICT(k) DO UPDATE SET v = excluded.v;
+INSERT INTO kv (k, v) VALUES ('schema_version', '4') ON CONFLICT(k) DO UPDATE SET v = excluded.v;
 "#;
 
 /// 养鱼出巡的流水线。
@@ -1451,6 +1456,12 @@ struct ChatSession {
     work_dir: PathBuf,
     /// Stable OpenCode Go routing id for every turn of this conversation.
     session: String,
+    /// Cumulative usage for this conversation. The live AgentView carries the
+    /// same numbers, but these survive save/restore and feed the chat list.
+    tokens_cached: u64,
+    cost_cny: f64,
+    /// Sum of model request durations, excluding idle time between messages.
+    model_ms: u64,
 }
 
 /// One persisted conversation. The API messages and the visible transcript
@@ -1468,6 +1479,9 @@ struct SavedChat {
     session: String,
     tokens_in: u64,
     tokens_out: u64,
+    tokens_cached: u64,
+    cost_cny: f64,
+    model_ms: u64,
     /// Contact-sheet key -> file path, so a restored transcript can still load
     /// the images its tool rows reference.
     images: HashMap<String, String>,
@@ -1477,8 +1491,14 @@ struct SavedChat {
 struct ChatMeta {
     id: String,
     title: String,
+    created_at: i64,
     updated_at: i64,
     message_count: i64,
+    tokens_in: u64,
+    tokens_out: u64,
+    tokens_cached: u64,
+    cost_cny: f64,
+    model_ms: u64,
 }
 
 /// The native player window the Agent is currently watching with the owner.
@@ -2819,6 +2839,9 @@ impl FishEngine {
                 },
                 work_dir,
                 session,
+                tokens_cached: 0,
+                cost_cny: 0.0,
+                model_ms: 0,
             });
         }
         let Some(mut chat) = guard.take() else {
@@ -2939,16 +2962,23 @@ impl FishEngine {
             .and_then(|guard| guard.as_ref().map(|chat| chat.id.clone()));
         let db = self.db.lock().map_err(|_| anyhow!("对话数据库不可用"))?;
         let mut statement = db.prepare(
-            "SELECT id, title, updated_at, message_count FROM chats \
-             ORDER BY updated_at DESC LIMIT 100",
+            "SELECT id, title, created_at, updated_at, message_count, \
+             tokens_in, tokens_out, tokens_cached, cost_cny, model_ms \
+             FROM chats ORDER BY updated_at DESC LIMIT 100",
         )?;
         let items = statement
             .query_map([], |row| {
                 Ok(ChatMeta {
                     id: row.get(0)?,
                     title: row.get(1)?,
-                    updated_at: row.get(2)?,
-                    message_count: row.get(3)?,
+                    created_at: row.get(2)?,
+                    updated_at: row.get(3)?,
+                    message_count: row.get(4)?,
+                    tokens_in: row.get::<_, i64>(5)?.max(0) as u64,
+                    tokens_out: row.get::<_, i64>(6)?.max(0) as u64,
+                    tokens_cached: row.get::<_, i64>(7)?.max(0) as u64,
+                    cost_cny: row.get(8)?,
+                    model_ms: row.get::<_, i64>(9)?.max(0) as u64,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -2981,6 +3011,19 @@ impl FishEngine {
         let work_dir = PathBuf::from(&saved.work_dir);
         std::fs::create_dir_all(&work_dir)
             .with_context(|| format!("创建对话工作目录失败：{}", work_dir.display()))?;
+        let tokens_in = saved.tokens_in.max(saved.agent.tokens_in);
+        let tokens_out = saved.tokens_out.max(saved.agent.tokens_out);
+        let tokens_cached = saved.tokens_cached.max(saved.agent.tokens_cached);
+        let cost_cny = if saved.cost_cny > 0.0 {
+            saved.cost_cny
+        } else {
+            saved.agent.cost_cny
+        };
+        let model_ms = if saved.model_ms > 0 {
+            saved.model_ms
+        } else {
+            saved.agent.steps.iter().map(|step| step.ms).sum()
+        };
         let mut agent = saved.agent;
         agent.state = "idle".to_string();
         agent.note = "等你说话。".to_string();
@@ -3006,14 +3049,17 @@ impl FishEngine {
                 network_bytes: 0,
                 system_prompt: system,
                 user_prompt: String::new(),
-                total_in: saved.tokens_in,
-                total_out: saved.tokens_out,
+                total_in: tokens_in,
+                total_out: tokens_out,
                 rate: None,
                 no_candidates: false,
                 chat: true,
             },
             work_dir: work_dir.clone(),
             session: saved.session,
+            tokens_cached,
+            cost_cny,
+            model_ms,
         };
         if let Ok(mut slot) = self.chat.lock() {
             *slot = Some(chat);
@@ -3158,21 +3204,32 @@ impl FishEngine {
             session: chat.session.clone(),
             tokens_in: chat.tools.total_in,
             tokens_out: chat.tools.total_out,
+            tokens_cached: chat.tokens_cached,
+            cost_cny: chat.cost_cny,
+            model_ms: chat.model_ms,
             images,
         };
         let data = serde_json::to_string(&saved)?;
         let db = self.db.lock().map_err(|_| anyhow!("对话数据库不可用"))?;
         db.execute(
-            "INSERT INTO chats (id, title, created_at, updated_at, message_count, data) \
-             VALUES (?1, ?2, ?3, ?3, ?4, ?5) \
+            "INSERT INTO chats (id, title, created_at, updated_at, message_count, \
+             tokens_in, tokens_out, tokens_cached, cost_cny, model_ms, data) \
+             VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
              ON CONFLICT(id) DO UPDATE SET title = excluded.title, \
              updated_at = excluded.updated_at, message_count = excluded.message_count, \
-             data = excluded.data",
+             tokens_in = excluded.tokens_in, tokens_out = excluded.tokens_out, \
+             tokens_cached = excluded.tokens_cached, cost_cny = excluded.cost_cny, \
+             model_ms = excluded.model_ms, data = excluded.data",
             params![
                 chat.id,
                 chat.title,
                 now(),
                 chat.messages.len() as i64,
+                chat.tools.total_in as i64,
+                chat.tools.total_out as i64,
+                chat.tokens_cached as i64,
+                chat.cost_cny,
+                chat.model_ms as i64,
                 data
             ],
         )?;
@@ -6563,6 +6620,9 @@ impl FishEngine {
             let ask_ms = ask_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
             chat.tools.total_in = chat.tools.total_in.saturating_add(asked.tokens_in);
             chat.tools.total_out = chat.tools.total_out.saturating_add(asked.tokens_out);
+            chat.tokens_cached = chat.tokens_cached.saturating_add(asked.tokens_cached);
+            chat.cost_cny += asked.cost_cny;
+            chat.model_ms = chat.model_ms.saturating_add(ask_ms);
             self.agent_add_usage(
                 asked.tokens_in,
                 asked.tokens_cached,
@@ -10555,6 +10615,8 @@ fn open_db(path: &Path) -> Result<Connection> {
     db.busy_timeout(Duration::from_millis(3_000))?;
     db.execute_batch(SCHEMA).context("创建养鱼数据库表失败")?;
     migrate_verdict_columns(&db).context("迁移 verdicts 证据列失败")?;
+    migrate_chat_columns(&db).context("迁移 chats 用量列失败")?;
+    backfill_chat_stats(&db).context("回填对话用量失败")?;
     let version: String = db
         .query_row("SELECT v FROM kv WHERE k = 'schema_version'", [], |row| {
             row.get(0)
@@ -10597,6 +10659,83 @@ fn migrate_verdict_columns(db: &Connection) -> Result<()> {
         )
         .with_context(|| format!("ADD COLUMN {name}"))?;
         crate::debug_log(&format!("fish.db migrate verdicts add column={name}"));
+    }
+    Ok(())
+}
+
+/// Add the conversation usage columns to databases created before they
+/// existed. Same idempotent pattern as the verdict columns above.
+fn migrate_chat_columns(db: &Connection) -> Result<()> {
+    const COLUMNS: [(&str, &str); 5] = [
+        ("tokens_in", "INTEGER NOT NULL DEFAULT 0"),
+        ("tokens_out", "INTEGER NOT NULL DEFAULT 0"),
+        ("tokens_cached", "INTEGER NOT NULL DEFAULT 0"),
+        ("cost_cny", "REAL NOT NULL DEFAULT 0"),
+        ("model_ms", "INTEGER NOT NULL DEFAULT 0"),
+    ];
+    let mut statement = db.prepare("PRAGMA table_info(chats)")?;
+    let existing: Vec<String> = statement
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(statement);
+    for (name, definition) in COLUMNS {
+        if existing.iter().any(|column| column == name) {
+            continue;
+        }
+        db.execute(
+            &format!("ALTER TABLE chats ADD COLUMN {name} {definition}"),
+            [],
+        )
+        .with_context(|| format!("ADD COLUMN chats.{name}"))?;
+        crate::debug_log(&format!("fish.db migrate chats add column={name}"));
+    }
+    Ok(())
+}
+
+/// Existing chats were saved before the usage columns existed. Parse their
+/// JSON once and fill the columns so the conversation list can show usage
+/// without loading every transcript on each refresh.
+fn backfill_chat_stats(db: &Connection) -> Result<()> {
+    let mut statement = db.prepare(
+        "SELECT id, data FROM chats \
+         WHERE tokens_in = 0 AND tokens_out = 0 AND cost_cny = 0 AND data <> '{}'",
+    )?;
+    let rows: Vec<(String, String)> = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(statement);
+    for (id, data) in rows {
+        let Ok(saved) = serde_json::from_str::<SavedChat>(&data) else {
+            continue;
+        };
+        let tokens_in = saved.tokens_in.max(saved.agent.tokens_in);
+        let tokens_out = saved.tokens_out.max(saved.agent.tokens_out);
+        let tokens_cached = saved.tokens_cached.max(saved.agent.tokens_cached);
+        let cost = if saved.cost_cny > 0.0 {
+            saved.cost_cny
+        } else {
+            saved.agent.cost_cny
+        };
+        let model_ms = if saved.model_ms > 0 {
+            saved.model_ms
+        } else {
+            saved.agent.steps.iter().map(|step| step.ms).sum()
+        };
+        if tokens_in == 0 && tokens_out == 0 && cost == 0.0 {
+            continue;
+        }
+        db.execute(
+            "UPDATE chats SET tokens_in = ?2, tokens_out = ?3, tokens_cached = ?4, \
+             cost_cny = ?5, model_ms = ?6 WHERE id = ?1",
+            params![
+                id,
+                tokens_in as i64,
+                tokens_out as i64,
+                tokens_cached as i64,
+                cost,
+                model_ms as i64
+            ],
+        )?;
     }
     Ok(())
 }
@@ -13227,6 +13366,9 @@ mod tests {
             },
             work_dir: work_dir.clone(),
             session: "chat-session".to_string(),
+            tokens_cached: 0,
+            cost_cny: 0.0,
+            model_ms: 0,
         };
         {
             let mut agent = engine.agent.lock().expect("agent");

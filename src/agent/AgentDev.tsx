@@ -108,6 +108,41 @@ function chatTime(ts: number): string {
     : date.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
 }
 
+function usageDuration(ms: number): string {
+  const value = Math.max(0, Number(ms) || 0);
+  if (value <= 0) return '0s';
+  if (value < 1_000) return `${Math.round(value)}ms`;
+  const seconds = value / 1_000;
+  if (seconds < 60) return `${seconds < 10 ? seconds.toFixed(1) : Math.round(seconds)}s`;
+  const totalMinutes = Math.floor(seconds / 60);
+  const restSeconds = Math.round(seconds % 60);
+  if (totalMinutes < 60) {
+    return restSeconds ? `${totalMinutes}m ${restSeconds}s` : `${totalMinutes}m`;
+  }
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return minutes ? `${hours}h ${minutes}m` : `${hours}h`;
+}
+
+function chatElapsed(chat: FishChatMeta): number {
+  const span = Math.max(0, Number(chat.updated_at || 0) - Number(chat.created_at || 0)) * 1000;
+  return Number(chat.model_ms || 0) > 0 ? Number(chat.model_ms) : span;
+}
+
+function chatUsageTitle(chat: FishChatMeta): string {
+  const tokensIn = Number(chat.tokens_in || 0);
+  const tokensOut = Number(chat.tokens_out || 0);
+  const cached = Number(chat.tokens_cached || 0);
+  const total = tokensIn + tokensOut;
+  return [
+    `输入 ${formatCount(tokensIn)}（缓存命中 ${formatCount(cached)} / 未命中 ${formatCount(Math.max(0, tokensIn - cached))}）`,
+    `输出 ${formatCount(tokensOut)} · 合计 ${formatCount(total)} tokens`,
+    `用时 ${usageDuration(chatElapsed(chat))}${Number(chat.model_ms || 0) > 0 ? '（模型调用累计）' : '（对话跨度）'}`,
+    `DeepSeek V4.1 Flash 官网价（峰/闲）估算：¥${Number(chat.cost_cny || 0).toFixed(4)}`,
+    '未扣法定节假日。',
+  ].join('\n');
+}
+
 function FindingCard({
   finding,
   onOpen,
@@ -886,6 +921,14 @@ function AgentChat() {
   const tokensCached = Number(agent?.tokens_cached || 0);
   const tokensTotal = tokensIn + tokensOut;
   const costCny = Number(agent?.cost_cny || 0);
+  const chatTotals = chats.reduce(
+    (totals, chat) => ({
+      tokens: totals.tokens + Number(chat.tokens_in || 0) + Number(chat.tokens_out || 0),
+      cost: totals.cost + Number(chat.cost_cny || 0),
+      elapsed: totals.elapsed + chatElapsed(chat),
+    }),
+    { tokens: 0, cost: 0, elapsed: 0 },
+  );
   const usageTitle = tokensTotal > 0
     ? `本对话累计：输入 ${tokensIn}（缓存命中 ${tokensCached} / 未命中 ${Math.max(0, tokensIn - tokensCached)}） · 输出 ${tokensOut} · 合计 ${tokensTotal} tokens\n按 DeepSeek V4.1 Flash 官网价（峰/闲）估算，未扣法定节假日。`
     : '';
@@ -1241,6 +1284,15 @@ function AgentChat() {
                   新对话
                 </button>
               </div>
+              {chats.length ? (
+                <div
+                  className="agent-dev-chats-summary"
+                  title="按每个对话累计的模型调用用时、token 和 DeepSeek 官网价估算"
+                >
+                  {chats.length} 个对话 · 用时 {usageDuration(chatTotals.elapsed)} ·{' '}
+                  {formatCount(chatTotals.tokens)} tok · ¥{chatTotals.cost.toFixed(4)}
+                </div>
+              ) : null}
               <div className="agent-dev-chats-list">
                 {chats.length ? (
                   chats.map((chat) => (
@@ -1254,6 +1306,11 @@ function AgentChat() {
                         <span className="agent-dev-chat-title">{chat.title || '新对话'}</span>
                         <span className="agent-dev-chat-meta">
                           {chat.message_count} 条 · {chatTime(chat.updated_at)}
+                        </span>
+                        <span className="agent-dev-chat-usage" title={chatUsageTitle(chat)}>
+                          {usageDuration(chatElapsed(chat))} ·{' '}
+                          {formatCount(Number(chat.tokens_in || 0) + Number(chat.tokens_out || 0))}{' '}
+                          tok · ¥{Number(chat.cost_cny || 0).toFixed(4)}
                         </span>
                       </button>
                       <button

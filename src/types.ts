@@ -544,8 +544,14 @@ export interface FishAgent {
 export interface FishChatMeta {
   id: string;
   title: string;
+  created_at: number;
   updated_at: number;
   message_count: number;
+  tokens_in: number;
+  tokens_out: number;
+  tokens_cached: number;
+  cost_cny: number;
+  model_ms: number;
 }
 
 export interface FishChatList {

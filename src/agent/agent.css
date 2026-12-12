@@ -1670,6 +1670,15 @@
 }
 .agent-dev-chats-new:hover:not(:disabled) { border-color: var(--line-strong); color: var(--text); }
 .agent-dev-chats-new:disabled { opacity: 0.35; cursor: default; }
+.agent-dev-chats-summary {
+  flex: none;
+  padding: 8px 13px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-faint);
+  font-size: 10px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
 .agent-dev-chats-list {
   flex: 1;
   min-height: 0;
@@ -1744,6 +1753,14 @@
   color: var(--text-faint);
   font-size: 10.5px;
   font-variant-numeric: tabular-nums;
+}
+.agent-dev-chat-usage {
+  overflow: hidden;
+  color: var(--text-faint);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .agent-dev-chats-empty {
   padding: 18px 10px;
