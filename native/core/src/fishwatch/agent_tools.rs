@@ -73,7 +73,7 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
         AgentToolSpec {
             name: "make_poster",
             label: "生成画报",
-            description: "把一个视频做成画报：不重要的部分用文字总结，关键部分插入可在文字中间播放的短片或单张图；后台生成画报，每份单独成页。",
+            description: "把视频整理成信息型画报：先判断内容类型，菜谱/游戏/知识要给出可用的步骤或结论；纯舞蹈/音乐只写欣赏提示，不强行做知识总结。",
             timeout_s: 30,
         },
         AgentToolSpec {
@@ -555,20 +555,65 @@ fn extra_chat_tools() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "make_poster",
-                "description": "把一个视频做成一份可以单独打开的画报。按顺序给出 blocks：不重要的过程用 text 做文字总结；关键段落用 clip 插入 1–20 秒短片，页面里点击就能在文字中间播放；只需一个关键画面的用 image。每个块写清标题和为什么值得看。后台生成剪辑和截图，完成后自动出现在画报列表，不阻塞对话。省略 bvid 时用当前打开的视频。",
+                "description": "把一个视频做成信息型画报，而不是按视频顺序写流水账分析。先判断 content_type，再按类型提取价值：recipe / game / knowledge 必须尽量给出 takeaways 和 actionables（菜谱、游戏教程、步骤、清单、关键数字）；performance（舞蹈、音乐、纯欣赏）只写 appreciation，不要强行总结知识；story / lifestyle / news 按各自结构写。blocks 负责阅读结构：不重要的过程用 text 快速带过，关键过程/演示用 clip（1–20 秒，最多 5 段），单帧证据/图表/关键画面用 image（最多 6 张）。末尾只问一个「下一条推荐」问题。省略 bvid 时用当前打开的视频。",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "bvid": { "type": "string", "description": "省略时用当前打开的视频" },
+                        "content_type": {
+                            "type": "string",
+                            "enum": ["knowledge", "recipe", "game", "story", "lifestyle", "performance", "news", "other"],
+                            "description": "先判断视频的主要价值类型：知识解释 / 菜谱 / 游戏教程 / 故事 / 生活体验 / 表演欣赏 / 资讯观点 / 其他。混合型选主导类型。"
+                        },
                         "title": { "type": "string", "description": "画报标题，省略时用视频标题 + 画报" },
-                        "summary": { "type": "string", "description": "开头的一段总览，告诉读者这个视频讲了什么、值不值得看" },
+                        "summary": { "type": "string", "description": "一句话价值主张：看完这份画报能得到什么；不要写成视频剧情梗概" },
+                        "value_note": { "type": "string", "description": "一句话说明这份画报的用途，例如「可以直接照做的菜谱」「10 分钟看懂一个行业」「纯欣赏，不用做知识总结」" },
                         "cover_s": { "type": "number", "minimum": 0, "description": "封面取帧时间（秒），默认 1" },
                         "tags": { "type": "array", "items": { "type": "string" }, "description": "最多 8 个短标签" },
+                        "takeaways": {
+                            "type": "array",
+                            "maxItems": 6,
+                            "items": { "type": "string" },
+                            "description": "3–6 条最重要的结论/结果/数字；recipe/game/knowledge 尽量给，performance 可空。每条一句，不要写「视频讲了」。"
+                        },
+                        "actionables": {
+                            "type": "array",
+                            "maxItems": 3,
+                            "description": "可直接使用的内容：菜谱（食材/用量/步骤/火候）、游戏教程（出装/连招/时间点/思路）、操作清单。没有就留空。",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "title": { "type": "string", "description": "例如「菜谱」「游戏思路」「操作清单」" },
+                                    "note": { "type": "string", "description": "适用条件、关键提醒或失败点" },
+                                    "items": {
+                                        "type": "array",
+                                        "maxItems": 12,
+                                        "items": { "type": "string" },
+                                        "description": "食材/步骤/连招/出装/清单，每条一句"
+                                    }
+                                },
+                                "required": ["title"]
+                            }
+                        },
+                        "appreciation": {
+                            "type": "string",
+                            "description": "纯欣赏类（舞蹈/音乐/舞台/运动）专用：3–5 句说明风格、氛围、看点、适合谁看。不要强行提取知识；其他类型留空。"
+                        },
+                        "next_question": {
+                            "type": "string",
+                            "description": "画报末尾唯一的推荐问题，只问下一条视频方向，例如「下一条给你推什么？」；不要问延展阅读。"
+                        },
+                        "next_options": {
+                            "type": "array",
+                            "maxItems": 4,
+                            "items": { "type": "string" },
+                            "description": "2–4 个具体选项，例如「同主题深挖」「相邻主题」「换个领域」。"
+                        },
                         "blocks": {
                             "type": "array",
                             "minItems": 1,
                             "maxItems": 12,
-                            "description": "按阅读顺序排列。text 用于不重要的部分；clip 用于关键段落（1–20 秒，最多 5 段）；image 用于只需一张图的关键瞬间（最多 6 张）",
+                            "description": "按阅读顺序排列。text 用于背景/低信息段/结论；clip 只用于过程、演示、情绪或运动（1–20 秒，最多 5 段）；image 用于单帧证据、图表、关键画面（最多 6 张）。",
                             "items": {
                                 "type": "object",
                                 "properties": {
@@ -584,7 +629,7 @@ fn extra_chat_tools() -> serde_json::Value {
                             }
                         }
                     },
-                    "required": ["blocks"]
+                    "required": ["content_type", "blocks"]
                 }
             }
         },
@@ -1157,7 +1202,7 @@ pub const CHAT_SYSTEM_PROMPT: &str = "你是 O11A1 的 Bilibili Agent，和用�
 - 私信操作：先用 dm_sessions 找到对方的 talker_id，再用 dm_thread 读取上下文；只有用户明确要求回复某人、且收件人和内容都清楚时才用 dm_send。收件人不确定时先问用户，不要猜。\n\
 - 一起看：开局第一件事只调用 watch_bootstrap，一次拿到视频信息、当前窗口字幕/弹幕和 30 帧拼图，不要再逐个调用 player_now / open_video / subtitles / danmaku / watch_clip。把计划用 cue_plan 写到同一个 player_id。必须边看边打点：每看完一个时间窗口就立即 cue_plan 提交该窗口，不要等整部视频看完再一次性输出。skip_offer 只提案，等用户确认，不要直接控制播放器。\n\
 - 用户要求评分时，按评分卡给出分数、看 / 不看、一句话结论和依据。\n\
-- 画报：用户要让视频变成画报时，用 make_poster。不重要的过程用 text 写文字总结；关键段落用 clip（1–20 秒，最多 5 段），页面里点击就能在文字中间播放；只需一个关键画面的用 image（最多 6 张）。每个块写清标题和为什么值得看；后台生成画报，每份单独成页。\n\
+- 画报：用户要让视频变成画报时，用 make_poster。先判断 content_type：知识/菜谱/游戏教程要提取 takeaways 和 actionables（菜谱写食材、用量、步骤、火候；游戏写出装、连招、时间点、思路）；故事/生活/资讯按人物冲突、场景经验、事实时间线组织；舞蹈/音乐/纯欣赏只写 appreciation（风格、氛围、看点、适合谁），不要强行总结知识。低信息过程用 text 快速带过；需要过程/演示/运动才用 clip，单帧证据/图表用 image；末尾只问一个「下一条推荐」问题。\n\
 - 收藏夹操作：先 favorites_audit 做只读审计；新建 / 改名 / 删除空夹用 favorites_manage；单个视频收藏用 favorite；按字典批量覆盖用 favorites_assign。默认收藏夹不能删除；非空夹先移动视频，删除前必须验证为空。\n\
 - 用户给出 bvid → 收藏夹字典时，用 favorites_assign 原样覆盖；不要改动字典之外的视频，也不要顺手取消或新增未要求的收藏。\n\
 - 收藏夹视频用 favorites 的 page / page_size 分页读取，next_page 继续，直到 has_more=false；B 站收藏夹单页上限 20，不要以为传 limit=30/50 就能一次拿到全部。\n\

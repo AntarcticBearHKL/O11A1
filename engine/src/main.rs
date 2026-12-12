@@ -122,6 +122,33 @@ fn poster_knowledge_content(poster: &o11a1::fishwatch::poster::Poster) -> String
     clip_text(&parts.join("\n\n"), 8_000)
 }
 
+fn poster_knowledge_results(poster: &o11a1::fishwatch::poster::Poster) -> String {
+    let mut parts = Vec::new();
+    if !poster.takeaways.is_empty() {
+        parts.push(format!("关键收获：{}", poster.takeaways.join("；")));
+    }
+    for action in &poster.actionables {
+        let mut lines = Vec::new();
+        if !action.title.trim().is_empty() {
+            lines.push(format!("{}：", action.title.trim()));
+        }
+        if !action.note.trim().is_empty() {
+            lines.push(action.note.trim().to_string());
+        }
+        for item in &action.items {
+            lines.push(item.trim().to_string());
+        }
+        let block = lines.into_iter().filter(|line| !line.is_empty()).collect::<Vec<_>>();
+        if !block.is_empty() {
+            parts.push(block.join("\n"));
+        }
+    }
+    if !poster.appreciation.trim().is_empty() {
+        parts.push(format!("欣赏提示：{}", poster.appreciation.trim()));
+    }
+    clip_text(&parts.join("\n\n"), 4_000)
+}
+
 fn note_taste(engine: &FishEngine, marker: &str, line: &str) -> Result<()> {
     let mut taste = engine.taste_get()?;
     let existing = taste
@@ -1837,7 +1864,9 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                     title: poster.title.clone(),
                     summary: poster.summary.clone(),
                     tags: poster.tags.clone(),
+                    content_type: poster.content_type.clone(),
                     content: poster_knowledge_content(&poster),
+                    key_results: poster_knowledge_results(&poster),
                     verdict: feedback.verdict.clone(),
                     rating: feedback.rating,
                     likes: feedback.likes.clone(),
@@ -1879,6 +1908,23 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 warnings.push("知识提取暂不可用".to_string());
             }
             Ok(json!({ "feedback": feedback, "facts": facts, "warnings": warnings }))
+        }
+        "poster.prefer" => {
+            let id = text(&params, "id");
+            let option = text(&params, "option");
+            let (poster, choice) =
+                o11a1::fishwatch::poster::set_next_choice(&id, &option).map_err(e)?;
+            let mut warnings = Vec::new();
+            if let Ok(engine) = fish_engine(app).await {
+                let marker = format!("[画报推荐:{}]", poster.id);
+                let line = format!("用户选择下一条推荐方向：{choice}");
+                if let Err(error) = note_taste(&engine, &marker, &line) {
+                    warnings.push(format!("推荐偏好写入失败：{error:#}"));
+                }
+            } else {
+                warnings.push("口味记忆暂未写入".to_string());
+            }
+            Ok(json!({ "choice": choice, "warnings": warnings }))
         }
         "poster.status" => rv(o11a1::fishwatch::poster::status()),
         "poster.cancel" => {

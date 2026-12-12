@@ -53,6 +53,16 @@ pub enum PosterBlockDraft {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PosterAction {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub items: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PosterDraft {
     #[serde(default)]
     pub bvid: String,
@@ -66,6 +76,27 @@ pub struct PosterDraft {
     pub cover_s: f64,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Primary content type: knowledge / recipe / game / story / lifestyle /
+    /// performance / news / other. Drives the UI sections and the extractor.
+    #[serde(default)]
+    pub content_type: String,
+    /// One sentence that tells the reader what this poster gives them.
+    #[serde(default)]
+    pub value_note: String,
+    /// Key results, especially for knowledge / recipe / game / how-to.
+    #[serde(default)]
+    pub takeaways: Vec<String>,
+    /// Directly usable blocks: recipe, game build/rotation, checklist, steps.
+    #[serde(default)]
+    pub actionables: Vec<PosterAction>,
+    /// Pure-appreciation note for performance / dance / music. No forced facts.
+    #[serde(default)]
+    pub appreciation: String,
+    /// One recommendation question and its concrete choices.
+    #[serde(default)]
+    pub next_question: String,
+    #[serde(default)]
+    pub next_options: Vec<String>,
     pub blocks: Vec<PosterBlockDraft>,
 }
 
@@ -122,6 +153,24 @@ pub struct Poster {
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
+    pub content_type: String,
+    #[serde(default)]
+    pub value_note: String,
+    #[serde(default)]
+    pub takeaways: Vec<String>,
+    #[serde(default)]
+    pub actionables: Vec<PosterAction>,
+    #[serde(default)]
+    pub appreciation: String,
+    #[serde(default)]
+    pub next_question: String,
+    #[serde(default)]
+    pub next_options: Vec<String>,
+    #[serde(default)]
+    pub next_choice: String,
+    #[serde(default)]
+    pub next_choice_at: i64,
+    #[serde(default)]
     pub cover: String,
     #[serde(default)]
     pub source_url: String,
@@ -141,6 +190,10 @@ pub struct PosterSummary {
     pub cover: String,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub content_type: String,
+    #[serde(default)]
+    pub value_note: String,
     pub created_at: i64,
     pub block_count: usize,
     pub clip_count: usize,
@@ -157,6 +210,8 @@ impl From<&Poster> for PosterSummary {
             summary: poster.summary.clone(),
             cover: poster.cover.clone(),
             tags: poster.tags.clone(),
+            content_type: poster.content_type.clone(),
+            value_note: poster.value_note.clone(),
             created_at: poster.created_at,
             block_count: poster.blocks.len(),
             clip_count: poster
@@ -309,6 +364,31 @@ pub fn set_feedback(
     std::fs::write(&path, text)
         .with_context(|| format!("写入画报评价失败：{}", path.display()))?;
     Ok((poster, feedback))
+}
+
+/// Record one recommendation choice from the end-of-poster question. The
+/// option must be one of the generated `next_options`, so a stale UI cannot
+/// write arbitrary preference text.
+pub fn set_next_choice(id: &str, choice: &str) -> Result<(Poster, String)> {
+    let id = safe_id(id)?;
+    let choice = choice.trim();
+    if choice.is_empty() {
+        bail!("没有选择推荐方向");
+    }
+    let path = poster_file(id);
+    let text = std::fs::read_to_string(&path)
+        .with_context(|| format!("读取画报失败：{}", path.display()))?;
+    let mut poster: Poster =
+        serde_json::from_str(&text).with_context(|| format!("画报格式错误：{}", path.display()))?;
+    if !poster.next_options.iter().any(|option| option == choice) {
+        bail!("推荐选项不存在");
+    }
+    poster.next_choice = choice.to_string();
+    poster.next_choice_at = now_secs();
+    let text = serde_json::to_string_pretty(&poster)?;
+    std::fs::write(&path, text)
+        .with_context(|| format!("写入画报推荐选择失败：{}", path.display()))?;
+    Ok((poster, choice.to_string()))
 }
 
 fn clean_feedback_tags(tags: Vec<String>) -> Vec<String> {
@@ -564,6 +644,15 @@ fn build(
         author: meta.up_name.clone(),
         summary: draft.summary.trim().to_string(),
         tags: draft.tags.clone(),
+        content_type: draft.content_type.clone(),
+        value_note: draft.value_note.clone(),
+        takeaways: draft.takeaways.clone(),
+        actionables: draft.actionables.clone(),
+        appreciation: draft.appreciation.clone(),
+        next_question: draft.next_question.clone(),
+        next_options: draft.next_options.clone(),
+        next_choice: String::new(),
+        next_choice_at: 0,
         cover: cover_path,
         source_url: format!("https://www.bilibili.com/video/{}", draft.bvid),
         blocks,
@@ -873,6 +962,16 @@ fn normalise_draft(mut draft: PosterDraft) -> Result<PosterDraft> {
     if draft.bvid.is_empty() {
         bail!("画报缺少视频 BV 号");
     }
+    draft.content_type = normalise_content_type(&draft.content_type);
+    if draft.blocks.is_empty() && draft.content_type == "performance" {
+        let appreciation = draft.appreciation.trim();
+        if !appreciation.is_empty() {
+            draft.blocks.push(PosterBlockDraft::Text {
+                title: "欣赏提示".to_string(),
+                text: appreciation.chars().take(800).collect(),
+            });
+        }
+    }
     if draft.blocks.is_empty() {
         bail!("画报至少需要一段文字、视频或图片");
     }
@@ -941,7 +1040,68 @@ fn normalise_draft(mut draft: PosterDraft) -> Result<PosterDraft> {
         .filter(|tag| !tag.is_empty())
         .take(8)
         .collect();
+    draft.value_note = draft.value_note.trim().chars().take(240).collect();
+    draft.takeaways = clean_lines(draft.takeaways, 6, 180);
+    draft.actionables = draft
+        .actionables
+        .into_iter()
+        .filter_map(|action| {
+            let title = action.title.trim().chars().take(60).collect::<String>();
+            if title.is_empty() {
+                return None;
+            }
+            let items = clean_lines(action.items, 12, 300);
+            let note = action.note.trim().chars().take(300).collect::<String>();
+            if items.is_empty() && note.is_empty() {
+                return None;
+            }
+            Some(PosterAction { title, note, items })
+        })
+        .take(3)
+        .collect();
+    draft.appreciation = draft.appreciation.trim().chars().take(1_000).collect();
+    if draft.content_type == "performance" {
+        // Pure appreciation must not be turned into a forced knowledge list.
+        draft.takeaways.clear();
+        draft.actionables.clear();
+        if draft.appreciation.is_empty() {
+            draft.appreciation = draft.summary.clone();
+        }
+    }
+    draft.next_question = draft.next_question.trim().chars().take(120).collect();
+    draft.next_options = clean_lines(draft.next_options, 4, 60);
     Ok(draft)
+}
+
+fn normalise_content_type(value: &str) -> String {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "recipe" | "food" | "cooking" | "菜谱" | "做饭" | "美食" => "recipe",
+        "game" | "gaming" | "游戏" | "游戏教程" | "攻略" => "game",
+        "story" | "narrative" | "故事" | "剧情" | "影视" => "story",
+        "lifestyle" | "vlog" | "生活" | "日常" | "体验" => "lifestyle",
+        "performance" | "dance" | "music" | "表演" | "舞蹈" | "音乐" | "舞台" => {
+            "performance"
+        }
+        "news" | "opinion" | "资讯" | "观点" | "时事" => "news",
+        "knowledge" | "explainer" | "知识" | "科普" | "教程" => "knowledge",
+        _ => "other",
+    }
+    .to_string()
+}
+
+fn clean_lines(items: Vec<String>, limit: usize, max_chars: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in items {
+        let text = item.trim().chars().take(max_chars).collect::<String>();
+        if text.is_empty() || out.iter().any(|existing| existing == &text) {
+            continue;
+        }
+        out.push(text);
+        if out.len() >= limit {
+            break;
+        }
+    }
+    out
 }
 
 fn safe_id(id: &str) -> Result<&str> {
@@ -980,6 +1140,13 @@ mod tests {
             summary: String::new(),
             cover_s: 1.0,
             tags: Vec::new(),
+            content_type: String::new(),
+            value_note: String::new(),
+            takeaways: Vec::new(),
+            actionables: Vec::new(),
+            appreciation: String::new(),
+            next_question: String::new(),
+            next_options: Vec::new(),
             blocks,
         }
     }

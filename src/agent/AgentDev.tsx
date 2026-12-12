@@ -1471,6 +1471,12 @@ type PosterBlock = {
   duration_s?: number;
 };
 
+type PosterAction = {
+  title?: string;
+  note?: string;
+  items?: string[];
+};
+
 type PosterSummary = {
   id: string;
   bvid?: string;
@@ -1479,6 +1485,8 @@ type PosterSummary = {
   summary?: string;
   cover?: string;
   tags?: string[];
+  content_type?: string;
+  value_note?: string;
   created_at?: number;
   block_count?: number;
   clip_count?: number;
@@ -1497,9 +1505,31 @@ type PosterFeedback = {
 
 type PosterDetail = PosterSummary & {
   blocks?: PosterBlock[];
+  takeaways?: string[];
+  actionables?: PosterAction[];
+  appreciation?: string;
+  next_question?: string;
+  next_options?: string[];
+  next_choice?: string;
+  next_choice_at?: number;
   source_url?: string;
   feedback?: PosterFeedback;
 };
+
+const CONTENT_TYPE_LABELS: Record<string, string> = {
+  knowledge: '知识',
+  recipe: '菜谱',
+  game: '游戏',
+  story: '故事',
+  lifestyle: '生活',
+  performance: '欣赏',
+  news: '资讯',
+  other: '画报',
+};
+
+function contentLabel(value?: string): string {
+  return CONTENT_TYPE_LABELS[String(value || 'other')] || '画报';
+}
 
 const FEEDBACK_VERDICTS = [
   { value: 'like', label: '喜欢' },
@@ -1766,6 +1796,61 @@ function PosterFeedbackCard({
   );
 }
 
+function PosterNextQuestion({
+  poster,
+  onChosen,
+}: {
+  poster: PosterDetail;
+  onChosen: (choice: string) => void;
+}) {
+  const options = Array.isArray(poster.next_options)
+    ? poster.next_options.map((option) => String(option || '').trim()).filter(Boolean)
+    : [];
+  const [choice, setChoice] = useState(String(poster.next_choice || ''));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  if (!poster.next_question || !options.length) return null;
+
+  const choose = async (option: string) => {
+    if (saving) return;
+    setSaving(true);
+    setError('');
+    try {
+      await call('poster.prefer', { id: poster.id, option });
+      setChoice(option);
+      onChosen(option);
+    } catch (reason: any) {
+      setError(reason?.message || String(reason));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section className="agent-poster-next">
+      <span className="agent-poster-kicker">下一条推荐</span>
+      <h2>{poster.next_question}</h2>
+      <div className="agent-poster-next-options">
+        {options.map((option) => (
+          <button
+            key={option}
+            type="button"
+            className={choice === option ? 'on' : ''}
+            onClick={() => void choose(option)}
+            disabled={saving}
+          >
+            {option}
+          </button>
+        ))}
+      </div>
+      {choice ? (
+        <p className="agent-poster-next-note">已记录：{choice}。下一条会参考这个方向。</p>
+      ) : null}
+      {error ? <div className="agent-lake-error">{error}</div> : null}
+    </section>
+  );
+}
+
 function PosterPage({ id, onBack }: { id: string; onBack: () => void }) {
   const [poster, setPoster] = useState<PosterDetail | null>(null);
   const [error, setError] = useState('');
@@ -1793,6 +1878,13 @@ function PosterPage({ id, onBack }: { id: string; onBack: () => void }) {
   const blocks = Array.isArray(poster?.blocks) ? poster.blocks : [];
   const clips = blocks.filter((block) => block.type === 'clip').length;
   const images = blocks.filter((block) => block.type === 'image').length;
+  const takeaways = Array.isArray(poster?.takeaways)
+    ? poster.takeaways.map((item) => String(item || '').trim()).filter(Boolean)
+    : [];
+  const actionables = Array.isArray(poster?.actionables)
+    ? poster.actionables.filter((item) => item && (item.title || item.note || item.items?.length))
+    : [];
+  const appreciation = String(poster?.appreciation || '').trim();
 
   return (
     <main className="agent-poster">
@@ -1819,7 +1911,10 @@ function PosterPage({ id, onBack }: { id: string; onBack: () => void }) {
             <div className="agent-poster-hero agent-poster-hero-empty" />
           )}
           <header className="agent-poster-head">
-            <span className="agent-poster-kicker">赛博画报</span>
+            <div className="agent-poster-type-row">
+              <span className="agent-poster-kicker">赛博画报</span>
+              <span className="agent-poster-type">{contentLabel(poster.content_type)}</span>
+            </div>
             <h1>{poster.title || '未命名画报'}</h1>
             <p className="agent-poster-byline">
               {[
@@ -1831,6 +1926,7 @@ function PosterPage({ id, onBack }: { id: string; onBack: () => void }) {
                 .filter(Boolean)
                 .join(' · ')}
             </p>
+            {poster.value_note ? <p className="agent-poster-value-note">{poster.value_note}</p> : null}
             {poster.summary ? <p className="agent-poster-summary">{poster.summary}</p> : null}
             {poster.tags?.length ? (
               <div className="agent-poster-tags">
@@ -1840,6 +1936,44 @@ function PosterPage({ id, onBack }: { id: string; onBack: () => void }) {
               </div>
             ) : null}
           </header>
+
+          {takeaways.length ? (
+            <section className="agent-poster-takeaways">
+              <span className="agent-poster-kicker">关键收获</span>
+              <ul>
+                {takeaways.map((item, index) => (
+                  <li key={`takeaway-${index}`}>{item}</li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+
+          {actionables.length ? (
+            <section className="agent-poster-actionables">
+              <span className="agent-poster-kicker">直接可用</span>
+              {actionables.map((action, index) => (
+                <div className="agent-poster-actionable" key={`actionable-${index}`}>
+                  <h3>{action.title || '操作清单'}</h3>
+                  {action.note ? <p>{action.note}</p> : null}
+                  {action.items?.length ? (
+                    <ol>
+                      {action.items.map((item, itemIndex) => (
+                        <li key={`actionable-${index}-${itemIndex}`}>{item}</li>
+                      ))}
+                    </ol>
+                  ) : null}
+                </div>
+              ))}
+            </section>
+          ) : null}
+
+          {appreciation ? (
+            <section className="agent-poster-appreciation">
+              <span className="agent-poster-kicker">欣赏提示</span>
+              <p>{appreciation}</p>
+            </section>
+          ) : null}
+
           <div className="agent-poster-body">
             {blocks.map((block, index) => {
               if (block.type === 'clip') {
@@ -1861,6 +1995,12 @@ function PosterPage({ id, onBack }: { id: string; onBack: () => void }) {
             poster={poster}
             onSaved={(feedback) =>
               setPoster((current) => (current ? { ...current, feedback } : current))
+            }
+          />
+          <PosterNextQuestion
+            poster={poster}
+            onChosen={(choice) =>
+              setPoster((current) => (current ? { ...current, next_choice: choice } : current))
             }
           />
         </article>
@@ -1978,12 +2118,16 @@ function LakePane({ onOpen, status }: { onOpen: (id: string) => void; status?: P
                   </span>
                   <span className="agent-poster-card-copy">
                     <span className="agent-poster-card-kicker">
-                      画报
+                      {contentLabel(poster.content_type)}
                       {poster.clip_count ? ` · ${poster.clip_count} 段视频` : ''}
                       {poster.image_count ? ` · ${poster.image_count} 张图` : ''}
                     </span>
                     <strong>{poster.title || '未命名画报'}</strong>
-                    {poster.summary ? <span className="agent-poster-card-summary">{poster.summary}</span> : null}
+                    {poster.value_note || poster.summary ? (
+                      <span className="agent-poster-card-summary">
+                        {poster.value_note || poster.summary}
+                      </span>
+                    ) : null}
                     <span className="agent-poster-card-meta">
                       {[poster.author, posterDate(Number(poster.created_at || 0))].filter(Boolean).join(' · ')}
                     </span>

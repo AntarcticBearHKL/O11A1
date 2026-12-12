@@ -1115,7 +1115,11 @@ pub struct KnowledgeExtractionInput {
     pub title: String,
     pub summary: String,
     pub tags: Vec<String>,
+    pub content_type: String,
     pub content: String,
+    /// Takeaways / recipe / game steps / appreciation, already flattened by
+    /// the caller. Keeps the extractor focused on the usable result.
+    pub key_results: String,
     pub verdict: String,
     pub rating: u8,
     pub likes: Vec<String>,
@@ -9966,14 +9970,28 @@ impl FishEngine {
 1. 每条事实必须独立成立，脱离这篇画报也能读懂，用陈述句。\
 2. 优先提取这些形式：用户喜欢…；用户不喜欢…；X 是什么；X 的原因/导致…；X 会…；X 是 Y。\
 3. 用户偏好只根据评价里的结论、评分、优点、缺点和文字；内容事实只根据画报正文，不要编造。\
-4. 每条事实有 title（短标题，最多 20 字）、fact（事实句，最多 80 字）、note（依据或解释，最多 80 字，可空）。\
-5. 最多 6 条，按对以后推荐和理解用户的价值排序；合并重复事实。\
-6. 只输出 JSON：{\"facts\":[{\"title\":\"...\",\"fact\":\"...\",\"note\":\"...\"}]}。不要 Markdown、不要解释。";
+4. 如果内容类型是 performance（舞蹈/音乐/纯欣赏），只提取用户偏好事实（喜欢哪种风格、氛围、节奏），不要强行编造内容知识。\
+5. 如果内容类型是 recipe / game / knowledge，要优先把菜谱、游戏教程、关键步骤、数字和结论写成事实。\
+6. 每条事实有 title（短标题，最多 20 字）、fact（事实句，最多 80 字）、note（依据或解释，最多 80 字，可空）。\
+7. 最多 6 条，按对以后推荐和理解用户的价值排序；合并重复事实。\
+8. 只输出 JSON：{\"facts\":[{\"title\":\"...\",\"fact\":\"...\",\"note\":\"...\"}]}。不要 Markdown、不要解释。";
+        let content_type = match input.content_type.trim() {
+            "recipe" => "recipe（菜谱）",
+            "game" => "game（游戏教程/攻略）",
+            "knowledge" => "knowledge（知识解释）",
+            "story" => "story（故事/叙事）",
+            "lifestyle" => "lifestyle（生活/体验）",
+            "performance" => "performance（表演/纯欣赏）",
+            "news" => "news（资讯/观点）",
+            _ => "other（其他）",
+        };
         let user = format!(
-            "## 画报标题\n{}\n\n## 画报摘要\n{}\n\n## 画报标签\n{}\n\n## 画报正文\n{}\n\n## 用户评价\n结论：{}\n评分：{}\n好在哪里：{}\n哪里不好：{}\n用户补充：{}",
+            "## 画报标题\n{}\n\n## 画报摘要\n{}\n\n## 画报标签\n{}\n\n## 内容类型\n{}\n\n## 关键结果\n{}\n\n## 画报正文\n{}\n\n## 用户评价\n结论：{}\n评分：{}\n好在哪里：{}\n哪里不好：{}\n用户补充：{}",
             input.title.trim(),
             input.summary.trim(),
             tags,
+            content_type,
+            input.key_results.trim(),
             clip(input.content.trim(), 8_000),
             verdict,
             rating,

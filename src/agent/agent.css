@@ -2579,6 +2579,130 @@
   color: var(--text-faint);
   font-size: 9.5px;
 }
+.agent-poster-type-row { display: flex; align-items: center; gap: 8px; }
+.agent-poster-type {
+  padding: 2px 7px;
+  border: 1px solid var(--accent-line);
+  border-radius: 999px;
+  color: var(--accent);
+  font-size: 9px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+}
+.agent-poster-value-note {
+  margin: 12px 0 0;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.7;
+}
+.agent-poster-takeaways {
+  padding: 20px 32px 22px;
+  border-top: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface-2) 30%, transparent);
+}
+.agent-poster-takeaways ul {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.agent-poster-takeaways li {
+  position: relative;
+  padding-left: 20px;
+  color: var(--text-dim);
+  font-size: 13px;
+  line-height: 1.8;
+}
+.agent-poster-takeaways li::before {
+  position: absolute;
+  left: 0;
+  content: '✓';
+  color: var(--accent);
+  font-weight: 700;
+}
+.agent-poster-actionables {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px 32px 22px;
+  border-top: 1px solid var(--line);
+}
+.agent-poster-actionable {
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--card) 62%, transparent);
+}
+.agent-poster-actionable h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 650;
+}
+.agent-poster-actionable p {
+  margin: 6px 0 0;
+  color: var(--text-faint);
+  font-size: 11.5px;
+  line-height: 1.7;
+}
+.agent-poster-actionable ol {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 10px 0 0;
+  padding-left: 20px;
+  color: var(--text-dim);
+  font-size: 12.5px;
+  line-height: 1.8;
+}
+.agent-poster-appreciation {
+  padding: 20px 32px 22px;
+  border-top: 1px solid var(--line);
+  background: color-mix(in srgb, var(--accent) 4%, transparent);
+}
+.agent-poster-appreciation p {
+  margin: 8px 0 0;
+  color: var(--text-dim);
+  font-size: 13.5px;
+  line-height: 1.9;
+}
+.agent-poster-next {
+  padding: 24px 32px 32px;
+  border-top: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface-2) 38%, transparent);
+}
+.agent-poster-next h2 {
+  margin: 7px 0 0;
+  color: var(--text);
+  font-size: 17px;
+  font-weight: 650;
+  line-height: 1.45;
+}
+.agent-poster-next-options { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 13px; }
+.agent-poster-next-options button {
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.agent-poster-next-options button:hover { border-color: var(--line-strong); color: var(--text); }
+.agent-poster-next-options button.on {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.agent-poster-next-options button:disabled { opacity: 0.55; cursor: default; }
+.agent-poster-next-note { margin: 10px 0 0; color: var(--text-faint); font-size: 10.5px; line-height: 1.6; }
+.agent-poster-next .agent-lake-error { margin-top: 10px; }
 .agent-poster-body { display: flex; flex-direction: column; gap: 28px; padding: 28px 32px 36px; }
 .agent-poster-text h2,
 .agent-poster-clip h3 {
@@ -2773,7 +2897,13 @@
 .agent-poster-feedback .agent-lake-error { margin-top: 12px; }
 
 @media (max-width: 700px) {
-  .agent-poster-head, .agent-poster-body, .agent-poster-feedback { padding-left: 18px; padding-right: 18px; }
+  .agent-poster-head,
+  .agent-poster-body,
+  .agent-poster-feedback,
+  .agent-poster-takeaways,
+  .agent-poster-actionables,
+  .agent-poster-appreciation,
+  .agent-poster-next { padding-left: 18px; padding-right: 18px; }
   .agent-poster-card-cover { width: 100px; }
 }
 
