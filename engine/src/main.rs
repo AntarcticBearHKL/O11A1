@@ -1607,6 +1607,21 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             let engine = fish_engine(app).await?;
             rv(engine.montage_list())
         }
+        "poster.list" => rv(o11a1::fishwatch::poster::list()),
+        "poster.get" => {
+            let id = text(&params, "id");
+            rv(o11a1::fishwatch::poster::get(&id).map_err(e)?)
+        }
+        "poster.status" => rv(o11a1::fishwatch::poster::status()),
+        "poster.cancel" => {
+            o11a1::fishwatch::poster::cancel();
+            Ok(json!({}))
+        }
+        "poster.delete" => {
+            let id = text(&params, "id");
+            o11a1::fishwatch::poster::delete(&id).map_err(e)?;
+            Ok(json!({}))
+        }
         "fish.agent.lake.status" => {
             let engine = fish_engine(app).await?;
             rv(engine.snapshot().montage)

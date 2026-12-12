@@ -2315,67 +2315,27 @@
   font-size: 10px;
   font-variant-numeric: tabular-nums;
 }
-.agent-lake-job,
 .agent-lake-list {
   flex: none;
+  padding: 13px 14px 14px;
   border: 1px solid var(--line);
   border-radius: 14px;
   background: color-mix(in srgb, var(--card) 72%, transparent);
 }
-.agent-lake-job { padding: 12px 14px; }
-.agent-lake-job-head,
-.agent-lake-job-foot,
-.agent-lake-section-head,
-.agent-lake-card-top,
-.agent-lake-card-actions {
+.agent-lake-section-head {
   display: flex;
   align-items: center;
-  gap: 8px;
-}
-.agent-lake-job-head,
-.agent-lake-section-head {
   justify-content: space-between;
+  gap: 8px;
   color: var(--text-dim);
   font-size: 11px;
   font-weight: 600;
 }
-.agent-lake-job-head span:last-child,
 .agent-lake-section-head span:last-child {
   color: var(--text-faint);
   font-size: 10px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
-}
-.agent-lake-progress {
-  height: 3px;
-  margin: 10px 0 9px;
-  overflow: hidden;
-  border-radius: 2px;
-  background: var(--surface-2);
-}
-.agent-lake-progress i {
-  display: block;
-  height: 100%;
-  border-radius: 2px;
-  background: var(--accent);
-  transition: width 0.3s var(--ease);
-}
-.agent-lake-job-foot { justify-content: space-between; color: var(--text-faint); font-size: 10.5px; }
-.agent-lake-job-foot button,
-.agent-lake-card-actions button {
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: transparent;
-  color: var(--text-faint);
-  font: inherit;
-  font-size: 10.5px;
-  cursor: pointer;
-}
-.agent-lake-job-foot button { padding: 3px 9px; }
-.agent-lake-job-foot button:hover,
-.agent-lake-card-actions button:hover {
-  border-color: var(--line-strong);
-  color: var(--text);
 }
 .agent-lake-error {
   flex: none;
@@ -2387,94 +2347,25 @@
   font-size: 11px;
   line-height: 1.6;
 }
-.agent-lake-list { padding: 13px 14px 14px; }
-.agent-lake-cards {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-  gap: 10px;
-  margin-top: 11px;
-}
-.agent-lake-card {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  min-width: 0;
-  padding: 11px 12px 10px;
-  border: 1px solid var(--line);
-  border-radius: 11px;
-  background: color-mix(in srgb, var(--surface-2) 38%, transparent);
-}
-.agent-lake-card-top {
-  gap: 7px;
-  color: var(--text-faint);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-}
-.agent-lake-kind {
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--accent);
-  font-weight: 600;
-}
-.agent-lake-kind.amber {
-  background: color-mix(in srgb, var(--warning) 14%, transparent);
-  color: var(--warning);
-}
-.agent-lake-card h3 {
-  margin: 0;
-  overflow: hidden;
-  color: var(--text);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.4;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.agent-lake-card-segments {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-height: 28px;
-  color: var(--text-faint);
-  font-size: 10px;
-  line-height: 1.45;
-}
-.agent-lake-card-segments span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.agent-lake-card-actions {
-  margin-top: auto;
-  padding-top: 6px;
-  border-top: 1px solid var(--line);
-}
-.agent-lake-card-actions button { padding: 3px 8px; }
-.agent-lake-play { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)) !important; color: var(--accent) !important; }
-.agent-lake-delete { margin-left: auto; width: 26px; padding: 0 !important; display: grid; place-items: center; }
-.agent-lake-delete.confirm { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, var(--line)); }
 .agent-lake-empty {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  padding: 24px 0 20px;
+  padding: 34px 0 28px;
   color: var(--text-faint);
   text-align: center;
 }
 .agent-lake-empty p { margin: 0; font-size: 11.5px; line-height: 1.65; }
 
-.agent-active-montage {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 12px 14px 11px;
+.agent-poster-job {
+  flex: none;
+  padding: 12px 14px;
   border: 1px solid var(--line);
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--accent) 4%, transparent);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--card) 72%, transparent);
 }
-.agent-active-montage-head,
-.agent-active-montage-foot {
+.agent-poster-job-head,
+.agent-poster-job-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2482,25 +2373,27 @@
   color: var(--text-dim);
   font-size: 11px;
 }
-.agent-active-montage-head span:last-child,
-.agent-active-montage-foot span {
+.agent-poster-job-head span:last-child {
   color: var(--text-faint);
-  font-size: 10.5px;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
 }
-.agent-active-montage-bar {
+.agent-poster-job-bar {
   height: 3px;
+  margin: 10px 0 9px;
   overflow: hidden;
   border-radius: 2px;
   background: var(--surface-2);
 }
-.agent-active-montage-bar i {
+.agent-poster-job-bar i {
   display: block;
   height: 100%;
   border-radius: 2px;
   background: var(--accent);
   transition: width 0.3s var(--ease);
 }
-.agent-active-montage-foot button {
+.agent-poster-job-foot { justify-content: space-between; color: var(--text-faint); font-size: 10.5px; }
+.agent-poster-job-foot button {
   padding: 3px 9px;
   border: 1px solid var(--line);
   border-radius: 7px;
@@ -2510,7 +2403,266 @@
   font-size: 10.5px;
   cursor: pointer;
 }
-.agent-active-montage-foot button:hover { border-color: var(--line-strong); color: var(--text); }
+.agent-poster-job-foot button:hover { border-color: var(--line-strong); color: var(--text); }
+
+.agent-poster-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 10px;
+  margin-top: 11px;
+}
+.agent-poster-card {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface-2) 38%, transparent);
+}
+.agent-poster-card-main {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  gap: 11px;
+  padding: 10px 38px 10px 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.agent-poster-card-main:hover { background: color-mix(in srgb, var(--accent) 5%, transparent); }
+.agent-poster-card-cover {
+  flex: none;
+  width: 126px;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 8px;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 18%, var(--surface-2)), var(--surface-2));
+}
+.agent-poster-card-cover img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.agent-poster-card-copy { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
+.agent-poster-card-kicker { color: var(--accent); font-size: 9.5px; font-weight: 600; }
+.agent-poster-card-copy strong {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.45;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.agent-poster-card-summary {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  line-height: 1.45;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.agent-poster-card-meta { margin-top: auto; color: var(--text-faint); font-size: 9.5px; }
+.agent-poster-delete {
+  position: absolute;
+  right: 7px;
+  bottom: 7px;
+  display: grid;
+  place-items: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-faint);
+  font: inherit;
+  font-size: 9.5px;
+  cursor: pointer;
+  opacity: 0.55;
+}
+.agent-poster-delete:hover { border-color: var(--line); color: var(--text); opacity: 1; }
+.agent-poster-delete.confirm {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--line));
+  color: var(--danger);
+  opacity: 1;
+}
+
+/* 养鱼 › 赛博画报详情 */
+.agent-poster {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  max-width: 800px;
+  margin: 0 auto;
+  padding: 4px 0 36px;
+  overflow-y: auto;
+  -webkit-app-region: no-drag;
+}
+.agent-poster-nav { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: none; }
+.agent-poster-back,
+.agent-poster-source {
+  padding: 5px 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-faint);
+  font: inherit;
+  font-size: 10.5px;
+  text-decoration: none;
+  cursor: pointer;
+}
+.agent-poster-back:hover,
+.agent-poster-source:hover { border-color: var(--line-strong); color: var(--text); }
+.agent-poster-loading { padding: 70px 0; color: var(--text-faint); font-size: 12px; text-align: center; }
+.agent-poster-sheet {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--card) 82%, transparent);
+  box-shadow: 0 18px 46px -34px rgba(0, 0, 0, 0.28);
+}
+.agent-poster-hero {
+  display: block;
+  width: 100%;
+  aspect-ratio: 2.2 / 1;
+  max-height: 340px;
+  object-fit: cover;
+  object-position: center 38%;
+  background: var(--surface-2);
+}
+.agent-poster-hero-empty {
+  background:
+    radial-gradient(120% 100% at 18% 0%, color-mix(in srgb, var(--accent) 30%, transparent), transparent 62%),
+    linear-gradient(135deg, color-mix(in srgb, var(--accent) 12%, var(--surface-2)), var(--surface-2));
+}
+.agent-poster-head { padding: 26px 32px 22px; border-bottom: 1px solid var(--line); }
+.agent-poster-kicker {
+  color: var(--accent);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+}
+.agent-poster-head h1 {
+  margin: 9px 0 0;
+  color: var(--text);
+  font-size: 25px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+}
+.agent-poster-byline {
+  margin: 9px 0 0;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.agent-poster-summary {
+  margin: 15px 0 0;
+  color: var(--text-dim);
+  font-size: 13.5px;
+  line-height: 1.85;
+}
+.agent-poster-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 15px; }
+.agent-poster-tags span {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--text-faint);
+  font-size: 9.5px;
+}
+.agent-poster-body { display: flex; flex-direction: column; gap: 28px; padding: 28px 32px 36px; }
+.agent-poster-text h2,
+.agent-poster-clip h3 {
+  margin: 0 0 9px;
+  color: var(--text);
+  font-size: 17px;
+  font-weight: 650;
+  line-height: 1.45;
+}
+.agent-poster-text p,
+.agent-poster-clip p {
+  margin: 0 0 10px;
+  color: var(--text-dim);
+  font-size: 13.5px;
+  line-height: 1.95;
+}
+.agent-poster-text p:last-child,
+.agent-poster-clip p:last-child { margin-bottom: 0; }
+.agent-poster-clip { display: flex; flex-direction: column; gap: 12px; margin: 0; }
+.agent-poster-clip-frame {
+  overflow: hidden;
+  aspect-ratio: 16 / 9;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #111;
+}
+.agent-poster-video { display: block; width: 100%; height: 100%; background: #000; object-fit: contain; }
+.agent-poster-clip-cover {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 22%, #111), #111);
+  cursor: pointer;
+}
+.agent-poster-clip-cover img { display: block; width: 100%; height: 100%; object-fit: cover; transition: transform 0.5s var(--ease); }
+.agent-poster-clip-cover:hover img { transform: scale(1.015); }
+.agent-poster-clip-blank {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(90% 100% at 30% 0%, color-mix(in srgb, var(--accent) 32%, transparent), transparent 65%),
+    linear-gradient(135deg, #25211e, #111);
+}
+.agent-poster-play {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  padding-left: 3px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: color-mix(in srgb, #000 52%, transparent);
+  color: #fff;
+  font-size: 22px;
+  box-shadow: 0 8px 28px -12px rgba(0, 0, 0, 0.8);
+  backdrop-filter: blur(8px);
+}
+.agent-poster-duration {
+  position: absolute;
+  right: 9px;
+  bottom: 9px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.58);
+  color: #fff;
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+}
+.agent-poster-image { display: flex; flex-direction: column; gap: 9px; margin: 0; }
+.agent-poster-image img { display: block; width: 100%; border: 1px solid var(--line); border-radius: 12px; }
+.agent-poster-image figcaption { display: flex; flex-direction: column; gap: 3px; color: var(--text-faint); font-size: 10.5px; line-height: 1.6; }
+.agent-poster-image figcaption strong { color: var(--text-dim); font-size: 11.5px; font-weight: 600; }
+
+@media (max-width: 700px) {
+  .agent-poster-head, .agent-poster-body { padding-left: 18px; padding-right: 18px; }
+  .agent-poster-card-cover { width: 100px; }
+}
+
 
 /* 养鱼 › 知识库 */
 .agent-knowledge {
@@ -2626,49 +2778,3 @@
   list-style: disc;
 }
 .agent-knowledge-array li { padding-left: 2px; }
-
-.agent-montage-result {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: 14px;
-  padding: 12px 14px 11px;
-  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--accent) 5%, transparent);
-}
-.agent-montage-result-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  color: var(--text-faint);
-  font-size: 10px;
-}
-.agent-montage-result strong {
-  overflow: hidden;
-  color: var(--text);
-  font-size: 12px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.agent-montage-result p {
-  margin: 0;
-  color: var(--text-faint);
-  font-size: 10.5px;
-  line-height: 1.5;
-}
-.agent-montage-result button {
-  align-self: flex-start;
-  margin-top: 2px;
-  padding: 4px 10px;
-  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
-  border-radius: 7px;
-  background: transparent;
-  color: var(--accent);
-  font: inherit;
-  font-size: 10.5px;
-  cursor: pointer;
-}
-.agent-montage-result button:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }

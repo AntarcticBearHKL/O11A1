@@ -71,9 +71,9 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
             timeout_s: 600,
         },
         AgentToolSpec {
-            name: "make_montage",
-            label: "生产混剪",
-            description: "把同一视频的多个时间段剪成一条混剪，段间默认 0.6 秒柔和淡入淡出并带转场字幕；按播放器当前插帧 / 画面增强设置合成，弹幕跟随高帧率；后台生成到赛博湖泊。",
+            name: "make_poster",
+            label: "生成画报",
+            description: "把一个视频做成画报：不重要的部分用文字总结，关键部分插入可在文字中间播放的短片或单张图；后台生成到赛博湖泊，每份画报单独成页。",
             timeout_s: 30,
         },
         AgentToolSpec {
@@ -267,7 +267,7 @@ pub fn tool_label(name: &str) -> &'static str {
         "danmaku" => "弹幕",
         "comments" => "评论",
         "watch_clip" => "分段切片",
-        "make_montage" => "生产混剪",
+        "make_poster" => "生成画报",
         "knowledge_add" => "新增知识",
         "knowledge_update" => "修改知识",
         "knowledge_delete" => "删除知识",
@@ -478,7 +478,7 @@ pub fn active_tool_definitions() -> serde_json::Value {
         "video_peaks",
         "search_in_video",
         "watch_clip",
-        "make_montage",
+        "make_poster",
         "knowledge_add",
         "knowledge_update",
         "knowledge_delete",
@@ -554,32 +554,37 @@ fn extra_chat_tools() -> serde_json::Value {
         {
             "type": "function",
             "function": {
-                "name": "make_montage",
-                "description": "把同一个视频的多个时间段剪成一条混剪，段间默认 0.6 秒柔和淡入淡出；每个片段的 title 会作为“为什么转过来”的转场字幕烧进视频，请写清楚这一段为什么值得看。按播放器当前插帧 / 画面增强设置合成，弹幕跟随输出高帧率；后台生成到赛博湖泊，不阻塞对话。省略 bvid 时用当前打开的视频。",
+                "name": "make_poster",
+                "description": "把一个视频做成一份可以在赛博湖泊单独打开的画报。按顺序给出 blocks：不重要的过程用 text 做文字总结；关键段落用 clip 插入 1–20 秒短片，页面里点击就能在文字中间播放；只需一个关键画面的用 image。每个块写清标题和为什么值得看。后台生成剪辑和截图，完成后自动收进赛博湖泊，不阻塞对话。省略 bvid 时用当前打开的视频。",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "bvid": { "type": "string", "description": "省略时用当前打开的视频" },
-                        "title": { "type": "string", "description": "混剪标题，省略时用视频标题 + 值得看混剪" },
-                        "transition_s": { "type": "number", "minimum": 0.2, "maximum": 1.0, "description": "段间交叉淡化秒数，默认 0.6" },
-                        "danmaku": { "type": "boolean", "description": "把弹幕融合进视频，默认 true" },
-                        "segments": {
+                        "title": { "type": "string", "description": "画报标题，省略时用视频标题 + 画报" },
+                        "summary": { "type": "string", "description": "开头的一段总览，告诉读者这个视频讲了什么、值不值得看" },
+                        "cover_s": { "type": "number", "minimum": 0, "description": "封面取帧时间（秒），默认 1" },
+                        "tags": { "type": "array", "items": { "type": "string" }, "description": "最多 8 个短标签" },
+                        "blocks": {
                             "type": "array",
                             "minItems": 1,
-                            "maxItems": 6,
-                            "description": "按播放顺序排列的时间段，单段至少 1 秒，总长最多 90 秒",
+                            "maxItems": 12,
+                            "description": "按阅读顺序排列。text 用于不重要的部分；clip 用于关键段落（1–20 秒，最多 5 段）；image 用于只需一张图的关键瞬间（最多 6 张）",
                             "items": {
                                 "type": "object",
                                 "properties": {
-                                    "start_s": { "type": "number", "minimum": 0 },
-                                    "end_s": { "type": "number", "minimum": 1 },
-                                    "title": { "type": "string", "description": "为什么看这一段，会作为转场字幕烧进视频；建议 8–20 字" }
+                                    "type": { "type": "string", "enum": ["text", "clip", "image"] },
+                                    "title": { "type": "string", "description": "这一段的小标题" },
+                                    "text": { "type": "string", "description": "text 块填总结正文；clip 块填为什么看这一段" },
+                                    "start_s": { "type": "number", "minimum": 0, "description": "clip 开始时间（秒）" },
+                                    "end_s": { "type": "number", "minimum": 1, "description": "clip 结束时间（秒）" },
+                                    "at_s": { "type": "number", "minimum": 0, "description": "image 取帧时间（秒）" },
+                                    "caption": { "type": "string", "description": "image 的图注" }
                                 },
-                                "required": ["start_s", "end_s", "title"]
+                                "required": ["type"]
                             }
                         }
                     },
-                    "required": ["segments"]
+                    "required": ["blocks"]
                 }
             }
         },
@@ -1152,7 +1157,7 @@ pub const CHAT_SYSTEM_PROMPT: &str = "你是 O11A1 的 Bilibili Agent，和用�
 - 私信操作：先用 dm_sessions 找到对方的 talker_id，再用 dm_thread 读取上下文；只有用户明确要求回复某人、且收件人和内容都清楚时才用 dm_send。收件人不确定时先问用户，不要猜。\n\
 - 一起看：开局第一件事只调用 watch_bootstrap，一次拿到视频信息、当前窗口字幕/弹幕和 30 帧拼图，不要再逐个调用 player_now / open_video / subtitles / danmaku / watch_clip。把计划用 cue_plan 写到同一个 player_id。必须边看边打点：每看完一个时间窗口就立即 cue_plan 提交该窗口，不要等整部视频看完再一次性输出。skip_offer 只提案，等用户确认，不要直接控制播放器。\n\
 - 用户要求评分时，按评分卡给出分数、看 / 不看、一句话结论和依据。\n\
-- 混剪：make_montage 每个片段的 title 写清楚为什么看这一段，它会作为“为什么转过来”的转场字幕烧进视频；默认按播放器当前插帧 / 画面增强设置合成，弹幕跟随输出高帧率，不用再问用户。\n\
+- 画报：用户要让视频变成画报时，用 make_poster。不重要的过程用 text 写文字总结；关键段落用 clip（1–20 秒，最多 5 段），页面里点击就能在文字中间播放；只需一个关键画面的用 image（最多 6 张）。每个块写清标题和为什么值得看；后台生成到赛博湖泊，每份画报单独成页。\n\
 - 收藏夹操作：先 favorites_audit 做只读审计；新建 / 改名 / 删除空夹用 favorites_manage；单个视频收藏用 favorite；按字典批量覆盖用 favorites_assign。默认收藏夹不能删除；非空夹先移动视频，删除前必须验证为空。\n\
 - 用户给出 bvid → 收藏夹字典时，用 favorites_assign 原样覆盖；不要改动字典之外的视频，也不要顺手取消或新增未要求的收藏。\n\
 - 收藏夹视频用 favorites 的 page / page_size 分页读取，next_page 继续，直到 has_more=false；B 站收藏夹单页上限 20，不要以为传 limit=30/50 就能一次拿到全部。\n\
@@ -1607,7 +1612,7 @@ mod tests {
         let chat = names(&chat_tool_definitions());
         let watch = names(&tool_definitions());
         for name in [
-            "make_montage",
+            "make_poster",
             "knowledge_add",
             "knowledge_update",
             "knowledge_delete",
@@ -1652,7 +1657,7 @@ mod tests {
         assert!(watch.iter().any(|item| item == "rate_video"), "watch schema lost rate_video");
         assert_eq!(chat.len(), 38);
         assert_eq!(tool_label("web_search"), "网页搜索");
-        assert_eq!(tool_label("make_montage"), "生产混剪");
+        assert_eq!(tool_label("make_poster"), "生成画报");
         assert_eq!(tool_label("knowledge_add"), "新增知识");
         assert_eq!(tool_label("video_peaks"), "高能时刻");
         assert_eq!(tool_label("history"), "历史");

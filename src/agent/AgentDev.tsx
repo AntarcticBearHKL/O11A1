@@ -180,11 +180,9 @@ function FindingCard({
 function ActiveLoopPane({
   snapshot,
   onRefresh,
-  onOpenLake,
 }: {
   snapshot: any;
   onRefresh: () => void;
-  onOpenLake: () => void;
 }) {
   const [tick, setTick] = useState(0);
   const [lastTick, setLastTick] = useState('');
@@ -208,10 +206,6 @@ function ActiveLoopPane({
   const running = Boolean(snapshot?.active_running);
   const note = String(snapshot?.active_note || '');
   const report = String(snapshot?.active_report || '');
-  const montage = snapshot?.montage || {};
-  const montageLive = Boolean(montage?.running);
-  const activeBvid = String(snapshot?.active_agent?.bvid || '');
-  const montageMatches = !activeBvid || !montage?.job?.bvid || montage.job.bvid === activeBvid;
   const activeMode = String(snapshot?.active_mode || '');
   const fastMode = activeMode === 'fast';
   const agent = (snapshot?.active_agent || null) as FishAgent | null;
@@ -492,35 +486,6 @@ function ActiveLoopPane({
             <pre>{report}</pre>
           </div>
         ) : null}
-        {montageLive || (montage?.job && montageMatches) || (montage?.error && montageMatches) ? (
-          <div className="agent-active-montage">
-            <div className="agent-active-montage-head">
-              <span>{montageLive ? '正在生产值得看混剪' : montage?.error ? '混剪生成失败' : '值得看混剪已生成'}</span>
-              <span>{montageLive ? `${Math.round(Number(montage?.progress || 0))}%` : ''}</span>
-            </div>
-            {montageLive ? (
-              <>
-                <div className="agent-active-montage-bar">
-                  <i style={{ width: `${Math.max(2, Math.min(100, Number(montage?.progress || 0)))}%` }} />
-                </div>
-                <div className="agent-active-montage-foot">
-                  <span>{montage?.note || '准备素材…'}</span>
-                </div>
-              </>
-            ) : montage?.error ? (
-              <div className="agent-active-montage-foot">
-                <span>{montage.error}</span>
-              </div>
-            ) : (
-              <div className="agent-active-montage-foot">
-                <span>
-                  {montage.job?.title || '赛博湖泊混剪'} · {lakeClock(Number(montage.job?.duration_s || 0))}
-                </span>
-                <button type="button" onClick={onOpenLake}>去赛博湖泊</button>
-              </div>
-            )}
-          </div>
-        ) : null}
       </section>
     </main>
   );
@@ -793,6 +758,7 @@ function AgentChat() {
   });
   const [watchStarting, setWatchStarting] = useState(false);
   const [watchError, setWatchError] = useState('');
+  const [posterId, setPosterId] = useState('');
   const autoSelected = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -865,19 +831,19 @@ function AgentChat() {
 
   useEffect(() => {
     const activeJob = Boolean(state?.snapshot?.active_running);
-    const montageJob = Boolean(state?.snapshot?.montage?.running);
+    const posterJob = Boolean(state?.snapshot?.poster?.running);
     const running =
       state?.snapshot?.state === 'Running' ||
       state?.snapshot?.state === 'Waiting' ||
       activeJob ||
-      montageJob;
+      posterJob;
     const timer = setInterval(() => load(true), running ? 1000 : 3000);
     return () => clearInterval(timer);
   }, [
     load,
     state?.snapshot?.state,
     state?.snapshot?.active_running,
-    state?.snapshot?.montage?.running,
+    state?.snapshot?.poster?.running,
   ]);
 
   // No unconditional active.stop: the 主动 tab can now own a legitimate
@@ -906,16 +872,16 @@ function AgentChat() {
 
   const snapshot = state?.snapshot;
   const agent = (snapshot?.agent || null) as FishAgent | null;
-  const montageJob = snapshot?.montage?.job || null;
-  const montageJobId = String(montageJob?.id || '');
-  const lastMontageNotice = useRef('');
+  const posterJob = snapshot?.poster?.job || null;
+  const posterJobId = String(posterJob?.id || '');
+  const lastPosterNotice = useRef('');
   useEffect(() => {
-    if (!montageJobId || montageJobId === lastMontageNotice.current) return;
-    lastMontageNotice.current = montageJobId;
-    const created = Number(montageJob?.created_at || 0);
+    if (!posterJobId || posterJobId === lastPosterNotice.current) return;
+    lastPosterNotice.current = posterJobId;
+    const created = Number(posterJob?.created_at || 0);
     if (created && Date.now() / 1000 - created > 600) return;
-    show(`混剪已生成：${montageJob?.title || '赛博湖泊混剪'}`);
-  }, [montageJobId, montageJob?.title, montageJob?.created_at, show]);
+    show(`画报已生成：${posterJob?.title || '赛博画报'}`);
+  }, [posterJobId, posterJob?.title, posterJob?.created_at, show]);
   const tokensIn = Number(agent?.tokens_in || 0);
   const tokensOut = Number(agent?.tokens_out || 0);
   const tokensCached = Number(agent?.tokens_cached || 0);
@@ -1011,6 +977,7 @@ function AgentChat() {
   };
 
   const switchMode = (next: 'active' | 'chat' | 'watch' | 'lake' | 'knowledge') => {
+    if (next === 'lake') setPosterId('');
     setMode(next);
     try {
       localStorage.setItem('o11a1:agent-mode', next);
@@ -1338,19 +1305,6 @@ function AgentChat() {
                       <button type="button" className="agent-dev-icon" title="复制" onClick={() => navigator.clipboard.writeText(errorText).then(() => show('已复制')).catch(() => show('复制失败', true))}>⧉</button>
                     </div>
                   ) : null}
-                  {mode === 'chat' && montageJob ? (
-                    <div className="agent-montage-result">
-                      <div className="agent-montage-result-head">
-                        <span>赛博湖泊 · 最近混剪</span>
-                        <span>{lakeClock(Number(montageJob.duration_s || 0))}</span>
-                      </div>
-                      <strong>{montageJob.title || '赛博湖泊混剪'}</strong>
-                      <p>已收进赛博湖泊，可以直接播放或定位文件。</p>
-                      <button type="button" onClick={() => switchMode('lake')}>
-                        去赛博湖泊
-                      </button>
-                    </div>
-                  ) : null}
                 </>
               ) : null}
             </div>
@@ -1432,14 +1386,17 @@ function AgentChat() {
               onOpenChat={() => switchMode('chat')}
             />
           ) : mode === 'lake' ? (
-            <LakePane snapshot={snapshot} onRefresh={() => void load(true)} />
+            posterId ? (
+              <PosterPage id={posterId} onBack={() => setPosterId('')} />
+            ) : (
+              <LakePane onOpen={(id) => setPosterId(id)} status={snapshot?.poster} />
+            )
           ) : mode === 'knowledge' ? (
             <KnowledgePane />
           ) : (
             <ActiveLoopPane
               snapshot={snapshot}
               onRefresh={() => void load(true)}
-              onOpenLake={() => switchMode('lake')}
             />
           )}
 
@@ -1478,39 +1435,271 @@ function AgentChat() {
   );
 }
 
-function lakeClock(value: number): string {
+function posterClock(value: number): string {
   const total = Math.max(0, Math.round(Number(value) || 0));
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
+  const m = Math.floor(total / 60);
   const s = total % 60;
-  return h > 0
-    ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
-    : `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-/// 养鱼 › 赛博湖泊: a read-only shelf of the ambers and montages already
-/// produced by the player, quick analysis and the Agent. There is deliberately
-/// no manual builder here; creation lives in chat and the player.
-function LakePane({ snapshot, onRefresh }: { snapshot: any; onRefresh: () => void }) {
+function posterDate(value: number): string {
+  const seconds = Number(value) || 0;
+  if (!seconds) return '';
+  return new Date(seconds * 1000).toLocaleDateString('zh-CN', {
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+  });
+}
+
+function posterMediaUrl(path?: string): string {
+  const text = String(path || '').trim();
+  if (!text) return '';
+  if (/^(?:https?|data|blob|o11a1-media):/i.test(text)) return text;
+  const parts = text.replace(/\\/g, '/').split('/');
+  return `o11a1-media://local/${parts
+    .map((part, index) => (index === 0 ? part : encodeURIComponent(part)))
+    .join('/')}`;
+}
+
+type PosterBlock = {
+  type: 'text' | 'clip' | 'image';
+  title?: string;
+  text?: string;
+  caption?: string;
+  path?: string;
+  thumb?: string;
+  duration_s?: number;
+};
+
+type PosterSummary = {
+  id: string;
+  bvid?: string;
+  title?: string;
+  author?: string;
+  summary?: string;
+  cover?: string;
+  tags?: string[];
+  created_at?: number;
+  block_count?: number;
+  clip_count?: number;
+  image_count?: number;
+};
+
+type PosterDetail = PosterSummary & {
+  blocks?: PosterBlock[];
+  source_url?: string;
+};
+
+type PosterJobStatus = {
+  running?: boolean;
+  progress?: number;
+  note?: string;
+  error?: string;
+  job?: PosterSummary | null;
+};
+
+function PosterText({ text }: { text?: string }) {
+  const parts = String(text || '')
+    .split(/\n{2,}/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (!parts.length) return null;
+  return (
+    <>
+      {parts.map((part, index) => (
+        <p key={index}>{part}</p>
+      ))}
+    </>
+  );
+}
+
+function PosterClip({ block }: { block: PosterBlock }) {
+  const [playing, setPlaying] = useState(false);
+  const media = posterMediaUrl(block.path);
+  const thumb = posterMediaUrl(block.thumb);
+  return (
+    <figure className="agent-poster-clip">
+      <div className="agent-poster-clip-frame">
+        {playing && media ? (
+          <video
+            className="agent-poster-video"
+            src={media}
+            poster={thumb || undefined}
+            controls
+            autoPlay
+            playsInline
+          />
+        ) : (
+          <button
+            type="button"
+            className="agent-poster-clip-cover"
+            onClick={() => media && setPlaying(true)}
+            aria-label="播放关键片段"
+          >
+            {thumb ? (
+              <img src={thumb} alt="" loading="lazy" />
+            ) : (
+              <span className="agent-poster-clip-blank" />
+            )}
+            <span className="agent-poster-play" aria-hidden="true">▶</span>
+            {block.duration_s ? (
+              <span className="agent-poster-duration">{posterClock(block.duration_s)}</span>
+            ) : null}
+          </button>
+        )}
+      </div>
+      <figcaption>
+        {block.title ? <h3>{block.title}</h3> : null}
+        {block.text ? <PosterText text={block.text} /> : null}
+      </figcaption>
+    </figure>
+  );
+}
+
+function PosterImage({ block }: { block: PosterBlock }) {
+  const media = posterMediaUrl(block.path);
+  if (!media) return null;
+  return (
+    <figure className="agent-poster-image">
+      <img src={media} alt={block.caption || block.title || '关键画面'} loading="lazy" />
+      {block.title || block.caption ? (
+        <figcaption>
+          {block.title ? <strong>{block.title}</strong> : null}
+          {block.caption ? <span>{block.caption}</span> : null}
+        </figcaption>
+      ) : null}
+    </figure>
+  );
+}
+
+function PosterPage({ id, onBack }: { id: string; onBack: () => void }) {
+  const [poster, setPoster] = useState<PosterDetail | null>(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    setError('');
+    call<PosterDetail>('poster.get', { id })
+      .then((data) => {
+        if (alive) setPoster(data);
+      })
+      .catch((reason: any) => {
+        if (alive) setError(reason?.message || String(reason));
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [id]);
+
+  const blocks = Array.isArray(poster?.blocks) ? poster.blocks : [];
+  const clips = blocks.filter((block) => block.type === 'clip').length;
+  const images = blocks.filter((block) => block.type === 'image').length;
+
+  return (
+    <main className="agent-poster">
+      <div className="agent-poster-nav">
+        <button type="button" className="agent-poster-back" onClick={onBack}>
+          ← 返回赛博湖泊
+        </button>
+        {poster?.source_url ? (
+          <a className="agent-poster-source" href={poster.source_url} target="_blank" rel="noreferrer">
+            原视频
+          </a>
+        ) : null}
+      </div>
+
+      {loading ? (
+        <div className="agent-poster-loading">正在打开画报…</div>
+      ) : error ? (
+        <div className="agent-lake-error">{error}</div>
+      ) : poster ? (
+        <article className="agent-poster-sheet">
+          {poster.cover ? (
+            <img className="agent-poster-hero" src={posterMediaUrl(poster.cover)} alt="" />
+          ) : (
+            <div className="agent-poster-hero agent-poster-hero-empty" />
+          )}
+          <header className="agent-poster-head">
+            <span className="agent-poster-kicker">赛博画报</span>
+            <h1>{poster.title || '未命名画报'}</h1>
+            <p className="agent-poster-byline">
+              {[
+                poster.author,
+                posterDate(Number(poster.created_at || 0)),
+                clips ? `${clips} 段视频` : '',
+                images ? `${images} 张图` : '',
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </p>
+            {poster.summary ? <p className="agent-poster-summary">{poster.summary}</p> : null}
+            {poster.tags?.length ? (
+              <div className="agent-poster-tags">
+                {poster.tags.map((tag, index) => (
+                  <span key={`${tag}-${index}`}>{tag}</span>
+                ))}
+              </div>
+            ) : null}
+          </header>
+          <div className="agent-poster-body">
+            {blocks.map((block, index) => {
+              if (block.type === 'clip') {
+                return <PosterClip key={`block-${index}`} block={block} />;
+              }
+              if (block.type === 'image') {
+                return <PosterImage key={`block-${index}`} block={block} />;
+              }
+              return (
+                <section className="agent-poster-text" key={`block-${index}`}>
+                  {block.title ? <h2>{block.title}</h2> : null}
+                  <PosterText text={block.text} />
+                </section>
+              );
+            })}
+          </div>
+        </article>
+      ) : null}
+    </main>
+  );
+}
+
+function LakePane({ onOpen, status }: { onOpen: (id: string) => void; status?: PosterJobStatus }) {
   const { show } = useToast();
-  const [entries, setEntries] = useState<any[]>([]);
+  const [posters, setPosters] = useState<PosterSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [deleteId, setDeleteId] = useState('');
-  const montage = snapshot?.montage || {};
-  const running = Boolean(montage?.running);
-  const lastJobId = String(montage?.job?.id || '');
+  const [liveJob, setLiveJob] = useState<PosterJobStatus>({});
+  const job = liveJob.running
+    ? liveJob
+    : status?.running
+      ? status
+      : liveJob.error
+        ? liveJob
+        : status || liveJob;
 
   const load = useCallback(async (quiet = false) => {
     if (!quiet) setLoading(true);
     try {
-      const data = await call<any[]>('fish.agent.lake.list');
-      setEntries(Array.isArray(data) ? data : []);
+      const data = await call<PosterSummary[]>('poster.list');
+      setPosters(Array.isArray(data) ? data : []);
       setError('');
     } catch (reason: any) {
       if (!quiet) setError(reason?.message || String(reason));
     } finally {
       if (!quiet) setLoading(false);
+    }
+    try {
+      const live = await call<PosterJobStatus>('poster.status');
+      setLiveJob(live || {});
+    } catch {
+      /* the snapshot fallback can still show the banner */
     }
   }, []);
 
@@ -1520,45 +1709,25 @@ function LakePane({ snapshot, onRefresh }: { snapshot: any; onRefresh: () => voi
     return () => window.clearInterval(timer);
   }, [load]);
 
-  useEffect(() => {
-    if (!running && lastJobId) void load(true);
-  }, [running, lastJobId, load]);
-
   const cancel = async () => {
     try {
-      await call('fish.agent.lake.cancel');
-      onRefresh();
+      await call('poster.cancel');
+      await load(true);
     } catch (reason: any) {
       show(reason?.message || String(reason), true);
     }
   };
 
-  const play = (entry: any) => {
-    if (!entry?.path) return;
-    void window.o11a1.player
-      .launch({ url: entry.path, title: entry.title || '赛博湖泊混剪' }, true)
-      .catch((reason: any) => show(reason?.message || String(reason), true));
-  };
-
-  const reveal = (entry: any) => {
-    try {
-      (window as any).o11a1?.shell?.openPath?.(entry.path);
-    } catch {
-      /* shell bridge is optional in preview */
-    }
-  };
-
-  const remove = async (entry: any) => {
-    if (deleteId !== entry.id) {
-      setDeleteId(entry.id);
-      window.setTimeout(() => setDeleteId((current) => (current === entry.id ? '' : current)), 3000);
+  const remove = async (poster: PosterSummary) => {
+    if (deleteId !== poster.id) {
+      setDeleteId(poster.id);
+      window.setTimeout(() => setDeleteId((current) => (current === poster.id ? '' : current)), 3000);
       return;
     }
     try {
-      await call('fish.agent.lake.delete', { id: entry.id });
+      await call('poster.delete', { id: poster.id });
       setDeleteId('');
       await load(true);
-      onRefresh();
     } catch (reason: any) {
       show(reason?.message || String(reason), true);
     }
@@ -1569,78 +1738,72 @@ function LakePane({ snapshot, onRefresh }: { snapshot: any; onRefresh: () => voi
       <section className="agent-lake-head">
         <div>
           <h2>赛博湖泊</h2>
-          <p>这里只展示已经生成好的混剪和单段琥珀。内容由对话、主动 Agent 和播放器自动收进来，按生成时间倒序排列。</p>
+          <p>Agent 把视频整理成画报收在这里。每份画报单独成页：文字总结里穿插可播放的关键片段和关键画面。</p>
         </div>
-        <span className="agent-lake-count">{entries.length} 条</span>
+        <span className="agent-lake-count">{posters.length} 份</span>
       </section>
 
-      {running ? (
-        <section className="agent-lake-job">
-          <div className="agent-lake-job-head">
-            <span>正在生产混剪</span>
-            <span>{Math.round(Number(montage?.progress || 0))}%</span>
+      {error ? <div className="agent-lake-error">{error}</div> : null}
+
+      {job.running ? (
+        <section className="agent-poster-job">
+          <div className="agent-poster-job-head">
+            <span>正在生成画报</span>
+            <span>{Math.round(Number(job.progress || 0))}%</span>
           </div>
-          <div className="agent-lake-progress">
-            <i style={{ width: `${Math.max(2, Math.min(100, Number(montage?.progress || 0)))}%` }} />
+          <div className="agent-poster-job-bar">
+            <i style={{ width: `${Math.max(2, Math.min(100, Number(job.progress || 0)))}%` }} />
           </div>
-          <div className="agent-lake-job-foot">
-            <span>{montage?.note || '准备素材…'}</span>
+          <div className="agent-poster-job-foot">
+            <span>{job.note || '准备素材…'}</span>
             <button type="button" onClick={() => void cancel()}>取消</button>
           </div>
         </section>
+      ) : job.error ? (
+        <div className="agent-lake-error">{job.error}</div>
       ) : null}
-
-      {montage?.error ? <div className="agent-lake-error">{montage.error}</div> : null}
-      {error ? <div className="agent-lake-error">{error}</div> : null}
 
       <section className="agent-lake-list">
         <div className="agent-lake-section-head">
-          <span>湖泊里的琥珀</span>
-          <span>{loading ? '读取中…' : `${entries.length} 条`}</span>
+          <span>画报</span>
+          <span>{loading ? '读取中…' : `${posters.length} 份`}</span>
         </div>
-        {entries.length ? (
-          <div className="agent-lake-cards">
-            {entries.map((entry) => (
-              <article className="agent-lake-card" key={entry.id}>
-                <div className="agent-lake-card-top">
-                  <span className={`agent-lake-kind ${entry.kind === 'amber' ? 'amber' : ''}`}>
-                    {entry.kind === 'amber' ? '单段' : '混剪'}
+        {posters.length ? (
+          <div className="agent-poster-cards">
+            {posters.map((poster) => (
+              <article className="agent-poster-card" key={poster.id}>
+                <button type="button" className="agent-poster-card-main" onClick={() => onOpen(poster.id)}>
+                  <span className="agent-poster-card-cover">
+                    {poster.cover ? <img src={posterMediaUrl(poster.cover)} alt="" loading="lazy" /> : null}
                   </span>
-                  <span>{lakeClock(Number(entry.duration_s || 0))}</span>
-                  {entry.bvid ? <span>{entry.bvid}</span> : null}
-                </div>
-                <h3>{entry.title || '未命名赛博琥珀'}</h3>
-                <div className="agent-lake-card-segments">
-                  {(Array.isArray(entry.segments) ? entry.segments : []).slice(0, 4).map((segment: any, index: number) => (
-                    <span key={`${entry.id}-${index}`}>
-                      {lakeClock(Number(segment.start_s || 0))}–{lakeClock(Number(segment.end_s || 0))}
-                      {segment.title ? ` · ${segment.title}` : ''}
+                  <span className="agent-poster-card-copy">
+                    <span className="agent-poster-card-kicker">
+                      画报
+                      {poster.clip_count ? ` · ${poster.clip_count} 段视频` : ''}
+                      {poster.image_count ? ` · ${poster.image_count} 张图` : ''}
                     </span>
-                  ))}
-                  {Array.isArray(entry.segments) && entry.segments.length > 4 ? (
-                    <span>+{entry.segments.length - 4} 段</span>
-                  ) : null}
-                </div>
-                <div className="agent-lake-card-actions">
-                  <button type="button" className="agent-lake-play" onClick={() => play(entry)}>
-                    播放
-                  </button>
-                  <button type="button" onClick={() => reveal(entry)}>定位文件</button>
-                  <button
-                    type="button"
-                    className={`agent-lake-delete${deleteId === entry.id ? ' confirm' : ''}`}
-                    onClick={() => void remove(entry)}
-                  >
-                    {deleteId === entry.id ? '确认删除' : <TrashIcon />}
-                  </button>
-                </div>
+                    <strong>{poster.title || '未命名画报'}</strong>
+                    {poster.summary ? <span className="agent-poster-card-summary">{poster.summary}</span> : null}
+                    <span className="agent-poster-card-meta">
+                      {[poster.author, posterDate(Number(poster.created_at || 0))].filter(Boolean).join(' · ')}
+                    </span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className={`agent-poster-delete${deleteId === poster.id ? ' confirm' : ''}`}
+                  title={deleteId === poster.id ? '确认删除' : '删除画报'}
+                  onClick={() => void remove(poster)}
+                >
+                  {deleteId === poster.id ? '确认' : <TrashIcon />}
+                </button>
               </article>
             ))}
           </div>
         ) : (
           <div className="agent-lake-empty">
-            <p>湖泊还是空的。</p>
-            <p>让 Agent 在对话里生成混剪，或在播放器里收藏一段赛博琥珀，完成后会自动出现在这里。</p>
+            <p>还没有画报。</p>
+            <p>在对话里让 Agent 把这个视频做成画报，文字总结和关键片段会自动收进来。</p>
           </div>
         )}
       </section>

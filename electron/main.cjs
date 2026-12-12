@@ -8,7 +8,7 @@ for (const output of [process.stdout, process.stderr]) {
   if (output && typeof output.on === 'function') output.on('error', () => {});
 }
 
-const { app, BrowserWindow, ipcMain, screen, session, Tray, Menu, nativeImage, shell, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, session, Tray, Menu, nativeImage, shell, dialog, protocol } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const net = require('net');
@@ -29,6 +29,23 @@ const APP_VERSION = require(path.join(ROOT, 'package.json')).version;
 if (process.env.O11A1_USER_DATA) {
   app.setPath('userData', path.resolve(process.env.O11A1_USER_DATA));
 }
+
+// Local poster clips and stills are played inside the renderer. A file://
+// page cannot load arbitrary media files, so expose the poster folder through
+// a narrow, read-only scheme. The handler below resolves paths and refuses
+// anything outside `cyber_lake/posters`.
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'o11a1-media',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+    },
+  },
+]);
 
 let mainWindow = null;
 let tray = null;
@@ -1121,6 +1138,29 @@ app.whenReady().then(() => {
   app.setAppUserModelId('com.o11a1.electron');
   cleanInstalledUpdates();
   copyRuntimeAssets();
+  protocol.registerFileProtocol('o11a1-media', (request, callback) => {
+    try {
+      const url = new URL(request.url);
+      if (url.hostname && url.hostname !== 'local') {
+        callback({ error: -10 });
+        return;
+      }
+      let filePath = decodeURIComponent(url.pathname);
+      if (process.platform === 'win32' && /^\/[A-Za-z]:/.test(filePath)) {
+        filePath = filePath.slice(1);
+      }
+      const resolved = path.resolve(filePath);
+      const root = path.resolve(app.getPath('userData'), 'data', 'cyber_lake', 'posters');
+      const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
+      if (resolved !== root && !resolved.startsWith(rootPrefix)) {
+        callback({ error: -10 });
+        return;
+      }
+      callback({ path: resolved });
+    } catch {
+      callback({ error: -2 });
+    }
+  });
   // The feed's hover preview plays a signed Bilibili MP4 in an HTML5 video.
   // A file:// page cannot set a Referer, and the CDN rejects the request
   // without the Bilibili one; add it here, media hosts only.
