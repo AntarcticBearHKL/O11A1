@@ -2522,6 +2522,7 @@
 .agent-poster-loading { padding: 70px 0; color: var(--text-faint); font-size: 12px; text-align: center; }
 .agent-poster-sheet {
   display: flex;
+  flex: none;
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--line);
