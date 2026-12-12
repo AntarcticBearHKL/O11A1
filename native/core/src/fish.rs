@@ -3510,6 +3510,17 @@ impl FishEngine {
             )?
         };
         let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+        self.learn_tags_taste(&tags, liked)
+    }
+
+    /// Fold any topic / quality tags into the taste profile. Poster feedback
+    /// uses the same path as saved patrol findings, so both signals agree.
+    pub fn learn_tags_taste(&self, tags: &[String], liked: bool) -> Result<()> {
+        let tags: Vec<String> = tags
+            .iter()
+            .map(|tag| tag.trim().to_string())
+            .filter(|tag| !tag.is_empty())
+            .collect();
         if tags.is_empty() {
             return Ok(());
         }
@@ -3545,8 +3556,7 @@ impl FishEngine {
             })
             .unwrap_or_default();
         for tag in tags {
-            let tag = tag.trim().to_string();
-            if tag.is_empty() || items.iter().any(|item| item == &tag) {
+            if items.iter().any(|item| item == &tag) {
                 continue;
             }
             items.push(tag);

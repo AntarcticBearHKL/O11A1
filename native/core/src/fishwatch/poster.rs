@@ -94,6 +94,24 @@ pub enum PosterBlock {
     },
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct PosterFeedback {
+    #[serde(default)]
+    pub verdict: String,
+    #[serde(default)]
+    pub rating: u8,
+    #[serde(default)]
+    pub likes: Vec<String>,
+    #[serde(default)]
+    pub dislikes: Vec<String>,
+    #[serde(default)]
+    pub comment: String,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Poster {
     pub id: String,
@@ -109,6 +127,8 @@ pub struct Poster {
     pub source_url: String,
     pub blocks: Vec<PosterBlock>,
     pub created_at: i64,
+    #[serde(default)]
+    pub feedback: Option<PosterFeedback>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -245,6 +265,69 @@ pub fn get(id: &str) -> Result<Poster> {
     let text = std::fs::read_to_string(&path)
         .with_context(|| format!("读取画报失败：{}", path.display()))?;
     serde_json::from_str(&text).with_context(|| format!("画报格式错误：{}", path.display()))
+}
+
+/// Store one reader feedback on the poster itself. The value is also folded
+/// into the knowledge base and taste memory by the engine; keeping it in
+/// `poster.json` makes the page reopen with the previous choice.
+pub fn set_feedback(
+    id: &str,
+    verdict: &str,
+    rating: u8,
+    likes: Vec<String>,
+    dislikes: Vec<String>,
+    comment: &str,
+) -> Result<(Poster, PosterFeedback)> {
+    let id = safe_id(id)?;
+    let verdict = verdict.trim();
+    if !matches!(verdict, "like" | "neutral" | "dislike") {
+        bail!("画报评价状态不正确：{verdict}");
+    }
+    let path = poster_file(id);
+    let text = std::fs::read_to_string(&path)
+        .with_context(|| format!("读取画报失败：{}", path.display()))?;
+    let mut poster: Poster =
+        serde_json::from_str(&text).with_context(|| format!("画报格式错误：{}", path.display()))?;
+    let now = now_secs();
+    let created_at = poster
+        .feedback
+        .as_ref()
+        .map(|feedback| feedback.created_at)
+        .filter(|value| *value > 0)
+        .unwrap_or(now);
+    let feedback = PosterFeedback {
+        verdict: verdict.to_string(),
+        rating: rating.min(5),
+        likes: clean_feedback_tags(likes),
+        dislikes: clean_feedback_tags(dislikes),
+        comment: comment.trim().chars().take(2_000).collect(),
+        created_at,
+        updated_at: now,
+    };
+    poster.feedback = Some(feedback.clone());
+    let text = serde_json::to_string_pretty(&poster)?;
+    std::fs::write(&path, text)
+        .with_context(|| format!("写入画报评价失败：{}", path.display()))?;
+    Ok((poster, feedback))
+}
+
+fn clean_feedback_tags(tags: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for tag in tags {
+        let tag = tag.trim();
+        if tag.is_empty() {
+            continue;
+        }
+        let tag: String = tag.chars().take(24).collect();
+        if out.iter().any(|item| item == &tag) {
+            continue;
+        }
+        out.push(tag);
+        if out.len() >= 8 {
+            break;
+        }
+    }
+    out
 }
 
 pub fn delete(id: &str) -> Result<()> {
@@ -485,6 +568,7 @@ fn build(
         source_url: format!("https://www.bilibili.com/video/{}", draft.bvid),
         blocks,
         created_at: now_secs(),
+        feedback: None,
     };
     set_progress(runner, 96, "写入画报索引…");
     let text = serde_json::to_string_pretty(&poster)?;

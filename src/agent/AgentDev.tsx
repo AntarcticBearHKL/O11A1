@@ -1485,10 +1485,34 @@ type PosterSummary = {
   image_count?: number;
 };
 
+type PosterFeedback = {
+  verdict?: string;
+  rating?: number;
+  likes?: string[];
+  dislikes?: string[];
+  comment?: string;
+  created_at?: number;
+  updated_at?: number;
+};
+
 type PosterDetail = PosterSummary & {
   blocks?: PosterBlock[];
   source_url?: string;
+  feedback?: PosterFeedback;
 };
+
+const FEEDBACK_VERDICTS = [
+  { value: 'like', label: '喜欢' },
+  { value: 'neutral', label: '一般' },
+  { value: 'dislike', label: '不喜欢' },
+];
+
+const FEEDBACK_LIKES = ['有信息量', '观点认同', '讲得清楚', '选题感兴趣'];
+const FEEDBACK_DISLIKES = ['太啰嗦', '标题党', '观点不认同', '早就知道'];
+
+function feedbackLabel(verdict?: string): string {
+  return FEEDBACK_VERDICTS.find((item) => item.value === verdict)?.label || '未评价';
+}
 
 type PosterJobStatus = {
   running?: boolean;
@@ -1569,6 +1593,169 @@ function PosterImage({ block }: { block: PosterBlock }) {
         </figcaption>
       ) : null}
     </figure>
+  );
+}
+
+function PosterFeedbackCard({
+  poster,
+  onSaved,
+}: {
+  poster: PosterDetail;
+  onSaved: (feedback: PosterFeedback) => void;
+}) {
+  const initial = poster.feedback || {};
+  const [verdict, setVerdict] = useState(String(initial.verdict || ''));
+  const [rating, setRating] = useState(Number(initial.rating || 0));
+  const [likes, setLikes] = useState<string[]>(Array.isArray(initial.likes) ? initial.likes : []);
+  const [dislikes, setDislikes] = useState<string[]>(
+    Array.isArray(initial.dislikes) ? initial.dislikes : [],
+  );
+  const [comment, setComment] = useState(String(initial.comment || ''));
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState(
+    initial.verdict ? '已记录，可以继续修改。' : '',
+  );
+  const [error, setError] = useState('');
+
+  const toggle = (setItems: React.Dispatch<React.SetStateAction<string[]>>, tag: string) => {
+    setItems((items) =>
+      items.includes(tag) ? items.filter((item) => item !== tag) : [...items, tag],
+    );
+  };
+
+  const submit = async () => {
+    if (!verdict || saving) return;
+    setSaving(true);
+    setError('');
+    try {
+      const data = await call<{ feedback?: PosterFeedback; warnings?: string[] }>(
+        'poster.feedback',
+        {
+          id: poster.id,
+          verdict,
+          rating,
+          likes,
+          dislikes,
+          comment: comment.trim(),
+        },
+      );
+      const feedback = data?.feedback || {
+        verdict,
+        rating,
+        likes,
+        dislikes,
+        comment: comment.trim(),
+        updated_at: Math.floor(Date.now() / 1000),
+      };
+      onSaved(feedback);
+      const warnings = Array.isArray(data?.warnings) ? data.warnings : [];
+      setNotice(
+        warnings.length
+          ? `已保存；${warnings.join('；')}`
+          : '已记录，会写进知识库和口味记忆，用来调整之后的推荐。',
+      );
+    } catch (reason: any) {
+      setError(reason?.message || String(reason));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const last = Number(initial.updated_at || 0);
+  return (
+    <section className="agent-poster-feedback">
+      <span className="agent-poster-kicker">评价这份画报</span>
+      <h2>这些信息你喜欢吗？</h2>
+      <p>你的选择会写进知识库和口味记忆，用来调整之后的推荐。</p>
+      {last > 0 ? (
+        <p className="agent-poster-feedback-last">
+          上次评价：{feedbackLabel(initial.verdict)}
+          {Number(initial.rating || 0) > 0 ? ` · ${initial.rating} 星` : ''} ·{' '}
+          {new Date(last * 1000).toLocaleString('zh-CN', { hour12: false })}
+        </p>
+      ) : null}
+
+      <div className="agent-poster-feedback-verdicts">
+        {FEEDBACK_VERDICTS.map((item) => (
+          <button
+            key={item.value}
+            type="button"
+            className={verdict === item.value ? 'on' : ''}
+            onClick={() => setVerdict(item.value)}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+
+      <div className="agent-poster-feedback-stars">
+        {[1, 2, 3, 4, 5].map((star) => (
+          <button
+            key={star}
+            type="button"
+            className={rating >= star ? 'on' : ''}
+            aria-label={`${star} 星`}
+            onClick={() => setRating(rating === star ? 0 : star)}
+          >
+            ★
+          </button>
+        ))}
+        <span>{rating > 0 ? `${rating} 星` : '可选评分'}</span>
+      </div>
+
+      <div className="agent-poster-feedback-group">
+        <span>好在哪里（可多选）</span>
+        <div className="agent-poster-feedback-chips">
+          {FEEDBACK_LIKES.map((tag) => (
+            <button
+              key={tag}
+              type="button"
+              className={likes.includes(tag) ? 'on' : ''}
+              onClick={() => toggle(setLikes, tag)}
+            >
+              {tag}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="agent-poster-feedback-group">
+        <span>哪里不好（可多选）</span>
+        <div className="agent-poster-feedback-chips">
+          {FEEDBACK_DISLIKES.map((tag) => (
+            <button
+              key={tag}
+              type="button"
+              className={dislikes.includes(tag) ? 'on' : ''}
+              onClick={() => toggle(setDislikes, tag)}
+            >
+              {tag}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <textarea
+        value={comment}
+        maxLength={2000}
+        placeholder="再说两句：哪些信息有用、哪里不认同、希望以后多推什么…"
+        onChange={(event) => setComment(event.target.value)}
+      />
+
+      {error ? <div className="agent-lake-error">{error}</div> : null}
+
+      <div className="agent-poster-feedback-foot">
+        <button
+          type="button"
+          className="agent-poster-feedback-submit"
+          onClick={() => void submit()}
+          disabled={!verdict || saving}
+        >
+          {saving ? '保存中…' : initial.verdict ? '更新评价' : '保存评价'}
+        </button>
+        {notice ? <span className="agent-poster-feedback-note">{notice}</span> : null}
+      </div>
+    </section>
   );
 }
 
@@ -1662,6 +1849,13 @@ function PosterPage({ id, onBack }: { id: string; onBack: () => void }) {
               );
             })}
           </div>
+          <PosterFeedbackCard
+            key={poster.id}
+            poster={poster}
+            onSaved={(feedback) =>
+              setPoster((current) => (current ? { ...current, feedback } : current))
+            }
+          />
         </article>
       ) : null}
     </main>

@@ -58,6 +58,65 @@ fn unum(params: &Value, key: &str) -> u64 {
     params.get(key).and_then(Value::as_u64).unwrap_or(0)
 }
 
+fn string_list(params: &Value, key: &str) -> Vec<String> {
+    params
+        .get(key)
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn clip_text(text: &str, max: usize) -> String {
+    let mut chars = text.chars();
+    let mut out: String = chars.by_ref().take(max).collect();
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    out
+}
+
+/// Replace this poster's previous feedback line in 口味备注 so reopening a
+/// poster does not stack duplicates. The full evaluation lives in the
+/// knowledge base; the note keeps the latest signal inside the prompt budget.
+fn note_taste(engine: &FishEngine, marker: &str, line: &str) -> Result<()> {
+    let mut taste = engine.taste_get()?;
+    let existing = taste
+        .get("notes")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let mut lines: Vec<String> = existing
+        .lines()
+        .filter(|line| !line.trim_start().starts_with(marker))
+        .map(str::to_string)
+        .collect();
+    lines.push(format!("{marker} {line}"));
+    if lines.len() > 24 {
+        lines.drain(0..lines.len() - 24);
+    }
+    let mut notes = lines.join("\n");
+    if notes.chars().count() > 1_800 {
+        notes = notes
+            .chars()
+            .rev()
+            .take(1_800)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+    }
+    taste["notes"] = Value::String(notes);
+    engine.taste_set(taste)
+}
+
 /// Pick a uniformly random index without adding a crate. `RandomState` seeds
 /// itself from the OS, and the clock keeps two calls in the same process apart.
 fn random_index(len: usize) -> usize {
@@ -1631,6 +1690,108 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
         "poster.get" => {
             let id = text(&params, "id");
             rv(o11a1::fishwatch::poster::get(&id).map_err(e)?)
+        }
+        "poster.feedback" => {
+            let id = text(&params, "id");
+            let verdict = text(&params, "verdict");
+            let rating = unum(&params, "rating").min(5) as u8;
+            let likes = string_list(&params, "likes");
+            let dislikes = string_list(&params, "dislikes");
+            let comment = text(&params, "comment");
+            let (poster, feedback) = o11a1::fishwatch::poster::set_feedback(
+                &id, &verdict, rating, likes, dislikes, &comment,
+            )
+            .map_err(e)?;
+            let label = match feedback.verdict.as_str() {
+                "like" => "喜欢",
+                "dislike" => "不喜欢",
+                _ => "一般",
+            };
+            let mut key = format!(
+                "画报反馈 · {}",
+                if poster.bvid.trim().is_empty() {
+                    poster.id.as_str()
+                } else {
+                    poster.bvid.trim()
+                }
+            );
+            if !poster.title.trim().is_empty() {
+                key.push_str(" · ");
+                key.push_str(poster.title.trim());
+            }
+            if key.chars().count() > 110 {
+                key = key.chars().take(109).collect::<String>() + "…";
+            }
+            let knowledge_value = json!({
+                "type": "poster_feedback",
+                "poster_id": poster.id.clone(),
+                "bvid": poster.bvid.clone(),
+                "title": poster.title.clone(),
+                "author": poster.author.clone(),
+                "source_url": poster.source_url.clone(),
+                "verdict": feedback.verdict.clone(),
+                "verdict_label": label,
+                "rating": feedback.rating,
+                "likes": feedback.likes.clone(),
+                "dislikes": feedback.dislikes.clone(),
+                "poster_tags": poster.tags.clone(),
+                "comment": feedback.comment.clone(),
+                "updated_at": feedback.updated_at,
+            });
+            let mut warnings = Vec::new();
+            if let Err(error) = o11a1::knowledge::upsert(&key, knowledge_value) {
+                warnings.push(format!("知识库写入失败：{error:#}"));
+            }
+            if let Ok(engine) = fish_engine(app).await {
+                // Topic tags move likes/dislikes; the finer reason tags and
+                // comment stay in the note and the knowledge entry so a later
+                // edit cannot leave a stale quality tag behind.
+                let mut liked = Vec::new();
+                let mut disliked = Vec::new();
+                match feedback.verdict.as_str() {
+                    "like" => liked.extend(poster.tags.iter().cloned()),
+                    "dislike" => disliked.extend(poster.tags.iter().cloned()),
+                    _ => {}
+                }
+                if !liked.is_empty() {
+                    if let Err(error) = engine.learn_tags_taste(&liked, true) {
+                        warnings.push(format!("口味喜欢标签写入失败：{error:#}"));
+                    }
+                }
+                if !disliked.is_empty() {
+                    if let Err(error) = engine.learn_tags_taste(&disliked, false) {
+                        warnings.push(format!("口味不喜欢标签写入失败：{error:#}"));
+                    }
+                }
+                let rating_text = if feedback.rating > 0 {
+                    format!(" {}★", feedback.rating)
+                } else {
+                    String::new()
+                };
+                let mut parts = Vec::new();
+                if !feedback.likes.is_empty() {
+                    parts.push(format!("好：{}", feedback.likes.join("、")));
+                }
+                if !feedback.dislikes.is_empty() {
+                    parts.push(format!("差：{}", feedback.dislikes.join("、")));
+                }
+                if !feedback.comment.trim().is_empty() {
+                    parts.push(format!("评价：{}", clip_text(feedback.comment.trim(), 160)));
+                }
+                let details = if parts.is_empty() {
+                    String::new()
+                } else {
+                    format!("｜{}", parts.join("｜"))
+                };
+                let marker = format!("[画报:{}]", poster.id);
+                let line = format!("{label}{rating_text}《{}》{details}", poster.title.trim());
+                if let Err(error) = note_taste(&engine, &marker, &line) {
+                    warnings.push(format!("口味备注写入失败：{error:#}"));
+                }
+            } else {
+                warnings.push("口味记忆暂未写入".to_string());
+            }
+            Ok(json!({ "feedback": feedback, "knowledge_key": key, "warnings": warnings }))
         }
         "poster.status" => rv(o11a1::fishwatch::poster::status()),
         "poster.cancel" => {

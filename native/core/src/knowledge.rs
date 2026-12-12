@@ -115,6 +115,28 @@ pub fn add(key: &str, value: Value) -> Result<KnowledgeItem> {
     })
 }
 
+pub fn upsert(key: &str, value: Value) -> Result<KnowledgeItem> {
+    let key = clean_key(key)?;
+    validate_value(&value)?;
+    let _guard = lock().lock().map_err(|_| anyhow::anyhow!("知识库锁失败"))?;
+    let mut file = load()?;
+    let now = now_secs();
+    file.items.insert(
+        key.clone(),
+        KnowledgeEntry {
+            value: value.clone(),
+            updated_at: now,
+        },
+    );
+    file.updated_at = now;
+    save(&file)?;
+    Ok(KnowledgeItem {
+        key,
+        value,
+        updated_at: now,
+    })
+}
+
 pub fn update(key: &str, value: Value) -> Result<KnowledgeItem> {
     let key = clean_key(key)?;
     validate_value(&value)?;
