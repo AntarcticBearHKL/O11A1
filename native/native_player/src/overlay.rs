@@ -136,7 +136,24 @@ impl SidebarTab {
 }
 
 /// The 设置 tab's rows, in draw/hit-test order.
-pub const SETTINGS_ROWS: usize = 9;
+pub const SETTINGS_ROWS: usize = 8;
+
+/// Right-side 赛博松树 editor page. It is wider than the normal sidebar so
+/// the timeline and option chips have room to breathe.
+pub const CLIP_PAGE_W: f32 = 420.0;
+pub const CLIP_RESOLUTIONS: [u32; 5] = [0, 2160, 1080, 720, 480];
+pub const CLIP_FPS_OPTIONS: [u32; 4] = [24, 30, 60, 120];
+
+pub fn clip_resolution_label(height: u32) -> &'static str {
+    match height {
+        0 => "原始",
+        2160 => "2160P",
+        1080 => "1080P",
+        720 => "720P",
+        480 => "480P",
+        _ => "原始",
+    }
+}
 
 /// Opening-quality choices. `0` means the highest stream the source has.
 pub const DEFAULT_QUALITY_HEIGHTS: [u32; 7] = [0, 2160, 1440, 1080, 720, 480, 360];
@@ -1585,6 +1602,177 @@ pub struct ClipLayout {
     pub content_height: f32,
 }
 
+pub struct ClipPageLayout {
+    pub page: Rect,
+    pub back: Rect,
+    pub timeline: Rect,
+    pub start_status: Rect,
+    pub set_start: Rect,
+    pub end_status: Rect,
+    pub set_end: Rect,
+    pub resolution: [Rect; CLIP_RESOLUTIONS.len()],
+    pub interp: [Rect; 2],
+    pub fps: [Rect; CLIP_FPS_OPTIONS.len()],
+    pub danmaku: [Rect; 2],
+    pub scope: [Rect; 4],
+    pub enhance: [Rect; 3],
+    pub format: [Rect; 3],
+    pub preview: Rect,
+    pub export: Rect,
+    pub progress: Rect,
+    pub status: Rect,
+    pub content_height: f32,
+}
+
+fn clip_chip_row(
+    left: f32,
+    right: f32,
+    y: f32,
+    count: usize,
+    height: f32,
+    scale: f32,
+) -> Vec<Rect> {
+    let gap = 5.0 * scale;
+    let width = ((right - left - gap * (count.saturating_sub(1)) as f32) / count.max(1) as f32)
+        .max(36.0 * scale);
+    (0..count)
+        .map(|index| Rect {
+            left: left + index as f32 * (width + gap),
+            top: y,
+            right: left + index as f32 * (width + gap) + width,
+            bottom: y + height,
+        })
+        .collect()
+}
+
+pub fn clip_page_layout(layout: &Layout, scroll: f32) -> ClipPageLayout {
+    let s = layout.scale;
+    let page_w = (CLIP_PAGE_W * s)
+        .min((layout.width - 280.0 * s).max(300.0 * s))
+        .max(300.0 * s);
+    let page = Rect {
+        left: layout.width - page_w,
+        top: 0.0,
+        right: layout.width,
+        bottom: layout.height,
+    };
+    let pad = 18.0 * s;
+    let left = page.left + pad;
+    let right = page.right - pad;
+    let header_h = 64.0 * s;
+    let back = Rect {
+        left,
+        top: 16.0 * s,
+        right: left + 30.0 * s,
+        bottom: 46.0 * s,
+    };
+    let mut y = page.top + header_h + 22.0 * s - scroll;
+    let timeline = Rect {
+        left,
+        top: y,
+        right,
+        bottom: y + 26.0 * s,
+    };
+    y += 32.0 * s;
+    let row_h = 28.0 * s;
+    let button_w = (right - left - 8.0 * s) * 0.5;
+    let set_width = 82.0 * s;
+    let start_status = Rect {
+        left,
+        top: y,
+        right: right - set_width - 8.0 * s,
+        bottom: y + row_h,
+    };
+    let set_start = Rect {
+        left: start_status.right + 8.0 * s,
+        top: y,
+        right,
+        bottom: y + row_h,
+    };
+    y += row_h + 5.0 * s;
+    let end_status = Rect {
+        left,
+        top: y,
+        right: right - set_width - 8.0 * s,
+        bottom: y + row_h,
+    };
+    let set_end = Rect {
+        left: end_status.right + 8.0 * s,
+        top: y,
+        right,
+        bottom: y + row_h,
+    };
+    y += row_h + 12.0 * s;
+
+    let label_w = 64.0 * s;
+    let chip_left = left + label_w;
+    let chip_h = 28.0 * s;
+    let mut make_row = |count: usize| {
+        let rects = clip_chip_row(chip_left, right, y, count, chip_h, s);
+        y += chip_h + 9.0 * s;
+        rects
+    };
+    let resolution: [Rect; CLIP_RESOLUTIONS.len()] =
+        make_row(CLIP_RESOLUTIONS.len()).try_into().unwrap();
+    let interp: [Rect; 2] = make_row(2).try_into().unwrap();
+    let fps: [Rect; CLIP_FPS_OPTIONS.len()] =
+        make_row(CLIP_FPS_OPTIONS.len()).try_into().unwrap();
+    let danmaku: [Rect; 2] = make_row(2).try_into().unwrap();
+    let scope: [Rect; 4] = make_row(4).try_into().unwrap();
+    let enhance: [Rect; 3] = make_row(3).try_into().unwrap();
+    let format: [Rect; 3] = make_row(3).try_into().unwrap();
+    y += 3.0 * s;
+    let preview = Rect {
+        left,
+        top: y,
+        right: left + button_w,
+        bottom: y + 36.0 * s,
+    };
+    let export = Rect {
+        left: preview.right + 8.0 * s,
+        top: y,
+        right,
+        bottom: y + 36.0 * s,
+    };
+    y += 43.0 * s;
+    let progress = Rect {
+        left,
+        top: y,
+        right,
+        bottom: y + 3.0 * s,
+    };
+    y += 10.0 * s;
+    let status = Rect {
+        left,
+        top: y,
+        right,
+        bottom: y + 46.0 * s,
+    };
+    y += 52.0 * s;
+    ClipPageLayout {
+        page,
+        back,
+        timeline,
+        start_status,
+        set_start,
+        end_status,
+        set_end,
+        resolution,
+        interp,
+        fps,
+        danmaku,
+        scope,
+        enhance,
+        format,
+        preview,
+        export,
+        progress,
+        status,
+        content_height: y - page.top,
+    }
+}
+
+
 /// 赛博松树 panel inside the Settings tab. One column, same width as the
 /// settings list; the two time fields share a row.
 pub fn clip_layout(layout: &Layout, scroll: f32) -> ClipLayout {
@@ -1840,6 +2028,17 @@ pub struct UiModel {
     pub clip_progress: f32,
     pub clip_status: String,
     pub clip_saved: String,
+    pub clip_start_ms: u64,
+    pub clip_end_ms: u64,
+    pub clip_resolution: u8,
+    pub clip_fps_out: u32,
+    pub clip_interp: bool,
+    pub clip_danmaku: bool,
+    pub clip_danmaku_scope: u8,
+    pub clip_enhance: u8,
+    pub clip_mode_index: u8,
+    pub clip_previewing: bool,
+    pub clip_page_scroll: f32,
     pub speed: f32,
     /// Speed shown in the speed panel while dragging/wheeling; equals `speed`
     /// the rest of the time.
@@ -2976,15 +3175,19 @@ impl Overlay {
             if !model.mini
                 && !model.fullscreen
                 && model.chrome_shown
+                && !model.clip_open
                 && !(model.sidebar_open && !model.sidebar_external)
             {
                 self.draw_top_strip(model, &layout);
             }
-            if model.sidebar_open && !model.sidebar_external && !model.mini {
+            if model.sidebar_open && !model.sidebar_external && !model.mini && !model.clip_open {
                 self.draw_sidebar(model, &layout);
             }
-            if !model.mini && (model.chrome_shown || model.precision_mix > 0.001) {
+            if !model.mini && !model.clip_open && (model.chrome_shown || model.precision_mix > 0.001) {
                 self.draw_bottom_panel(model, &layout);
+            }
+            if !model.mini && model.clip_open {
+                self.draw_clip_page(model, &layout);
             }
             self.draw_volume_osd(model, &layout);
             if !model.mini {
@@ -6259,7 +6462,343 @@ impl Overlay {
         );
     }
 
-    unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
+    unsafe fn draw_clip_page(&self, model: &UiModel, layout: &Layout) {
+    let s = layout.scale;
+    let geom = clip_page_layout(layout, model.clip_page_scroll);
+    let page = D2D1_ROUNDED_RECT {
+        rect: to_d2d(geom.page),
+        radiusX: 16.0 * s,
+        radiusY: 16.0 * s,
+    };
+    self.d2d.FillRoundedRectangle(&page, &self.sidebar_panel_bg);
+    self.d2d.FillRectangle(
+        &to_d2d(Rect {
+            left: geom.page.left,
+            top: geom.page.top,
+            right: geom.page.left + 1.0 * s,
+            bottom: geom.page.bottom,
+        }),
+        &self.sidebar_panel_line,
+    );
+
+    let hot = |rect: Rect| {
+        model
+            .pointer
+            .map(|(x, y)| rect.contains(x, y))
+            .unwrap_or(false)
+    };
+    let chip = |rect: Rect, label: &str, on: bool| {
+        let rounded = D2D1_ROUNDED_RECT {
+            rect: to_d2d(rect),
+            radiusX: 8.0 * s,
+            radiusY: 8.0 * s,
+        };
+        self.d2d.FillRoundedRectangle(&rounded, &self.sidebar_chip);
+        self.d2d.DrawRoundedRectangle(
+            &rounded,
+            if on {
+                &self.accent_blue
+            } else {
+                &self.sidebar_panel_line
+            },
+            if on { 1.3 * s } else { 1.0 * s },
+            None,
+        );
+        self.text_centered(
+            label,
+            rect,
+            &self.comment_meta_format,
+            if on { &self.text } else { &self.text_faint },
+        );
+    };
+
+    // Header: back, title and a compact description.
+    let back = D2D1_ROUNDED_RECT {
+        rect: to_d2d(geom.back),
+        radiusX: 9.0 * s,
+        radiusY: 9.0 * s,
+    };
+    self.d2d.FillRoundedRectangle(&back, &self.sidebar_chip);
+    self.d2d.DrawRoundedRectangle(
+        &back,
+        if hot(geom.back) {
+            &self.accent_blue
+        } else {
+            &self.sidebar_panel_line
+        },
+        1.0 * s,
+        None,
+    );
+    self.text_centered("←", geom.back, &self.comment_body_format, &self.text);
+    self.text_box(
+        "赛博松树",
+        Rect {
+            left: geom.back.right + 10.0 * s,
+            top: geom.page.top + 15.0 * s,
+            right: geom.page.right - 16.0 * s,
+            bottom: geom.page.top + 38.0 * s,
+        },
+        &self.title_format,
+        &self.text,
+        0,
+    );
+    self.text_box(
+        "剪辑 · 赛博琥珀",
+        Rect {
+            left: geom.back.right + 10.0 * s,
+            top: geom.page.top + 38.0 * s,
+            right: geom.page.right - 16.0 * s,
+            bottom: geom.page.top + 56.0 * s,
+        },
+        &self.comment_meta_format,
+        &self.text_faint,
+        0,
+    );
+
+    self.text_box(
+        "左侧画面为实时预览；拖动时间轴或滚轮定位",
+        Rect {
+            left: geom.page.left + 18.0 * s,
+            top: geom.timeline.top - 22.0 * s,
+            right: geom.page.right - 18.0 * s,
+            bottom: geom.timeline.top - 4.0 * s,
+        },
+        &self.comment_meta_format,
+        &self.text_faint,
+        0,
+    );
+
+    // Timeline: full track, selected range, two handles and the playhead.
+    let total = model.duration_ms.max(1) as f32;
+    let start_frac = (model.clip_start_ms as f32 / total).clamp(0.0, 1.0);
+    let end_frac = (model.clip_end_ms as f32 / total).clamp(0.0, 1.0);
+    let play_frac = (model.position_ms as f32 / total).clamp(0.0, 1.0);
+    let track_top = geom.timeline.top + 9.0 * s;
+    let track = Rect {
+        left: geom.timeline.left,
+        top: track_top,
+        right: geom.timeline.right,
+        bottom: track_top + 8.0 * s,
+    };
+    let track_round = D2D1_ROUNDED_RECT {
+        rect: to_d2d(track),
+        radiusX: 4.0 * s,
+        radiusY: 4.0 * s,
+    };
+    self.d2d.FillRoundedRectangle(&track_round, &self.sidebar_chip);
+    self.d2d.DrawRoundedRectangle(
+        &track_round,
+        &self.sidebar_panel_line,
+        1.0 * s,
+        None,
+    );
+    if end_frac > start_frac {
+        let selection = D2D1_ROUNDED_RECT {
+            rect: to_d2d(Rect {
+                left: track.left + track.width() * start_frac,
+                top: track.top,
+                right: track.left + track.width() * end_frac,
+                bottom: track.bottom,
+            }),
+            radiusX: 4.0 * s,
+            radiusY: 4.0 * s,
+        };
+        self.d2d.FillRoundedRectangle(&selection, &self.accent_blue);
+    }
+    for (fraction, active) in [(start_frac, true), (end_frac, false)] {
+        let x = track.left + track.width() * fraction;
+        let handle = Rect {
+            left: x - 4.0 * s,
+            top: track.top - 7.0 * s,
+            right: x + 4.0 * s,
+            bottom: track.bottom + 7.0 * s,
+        };
+        let rounded = D2D1_ROUNDED_RECT {
+            rect: to_d2d(handle),
+            radiusX: 4.0 * s,
+            radiusY: 4.0 * s,
+        };
+        self.d2d.FillRoundedRectangle(
+            &rounded,
+            if active { &self.text } else { &self.text_dim },
+        );
+    }
+    let play_x = track.left + track.width() * play_frac;
+    self.d2d.FillRectangle(
+        &to_d2d(Rect {
+            left: play_x - 1.0 * s,
+            top: track.top - 11.0 * s,
+            right: play_x + 1.0 * s,
+            bottom: track.bottom + 11.0 * s,
+        }),
+        &self.accent_fg,
+    );
+
+    // Precise start / end readouts and the two "set to current" buttons.
+    self.text_box(
+        &format!("起点  {}", crate::format::format_time_ms(model.clip_start_ms)),
+        geom.start_status,
+        &self.comment_body_format,
+        &self.text,
+        0,
+    );
+    chip(geom.set_start, "设为当前", false);
+    self.text_box(
+        &format!("终点  {}", crate::format::format_time_ms(model.clip_end_ms)),
+        geom.end_status,
+        &self.comment_body_format,
+        &self.text,
+        0,
+    );
+    chip(geom.set_end, "设为当前", false);
+
+    let labels = [
+        ("分辨率", geom.resolution.first().map(|rect| rect.top).unwrap_or(0.0)),
+        ("插帧", geom.interp.first().map(|rect| rect.top).unwrap_or(0.0)),
+        ("帧率", geom.fps.first().map(|rect| rect.top).unwrap_or(0.0)),
+        ("弹幕", geom.danmaku.first().map(|rect| rect.top).unwrap_or(0.0)),
+        ("范围", geom.scope.first().map(|rect| rect.top).unwrap_or(0.0)),
+        ("增强", geom.enhance.first().map(|rect| rect.top).unwrap_or(0.0)),
+        ("格式", geom.format.first().map(|rect| rect.top).unwrap_or(0.0)),
+    ];
+    for (label, top) in labels {
+        self.text_box(
+            label,
+            Rect {
+                left: geom.page.left + 18.0 * s,
+                top,
+                right: geom.page.left + 18.0 * s + 62.0 * s,
+                bottom: top + 28.0 * s,
+            },
+            &self.comment_meta_format,
+            &self.text_faint,
+            0,
+        );
+    }
+
+    for (index, rect) in geom.resolution.iter().enumerate() {
+        chip(
+            *rect,
+            clip_resolution_label(CLIP_RESOLUTIONS[index]),
+            model.clip_resolution as usize == index,
+        );
+    }
+    for (index, rect) in geom.interp.iter().enumerate() {
+        chip(*rect, if index == 0 { "关闭" } else { "开启" }, model.clip_interp == (index == 1));
+    }
+    for (index, rect) in geom.fps.iter().enumerate() {
+        chip(
+            *rect,
+            &CLIP_FPS_OPTIONS[index].to_string(),
+            model.clip_fps_out == CLIP_FPS_OPTIONS[index],
+        );
+    }
+    for (index, rect) in geom.danmaku.iter().enumerate() {
+        chip(
+            *rect,
+            if index == 0 { "关闭" } else { "显示" },
+            model.clip_danmaku == (index == 1),
+        );
+    }
+    for (index, rect) in geom.scope.iter().enumerate() {
+        chip(
+            *rect,
+            ["全部", "滚动", "顶部", "底部"][index],
+            model.clip_danmaku_scope as usize == index,
+        );
+    }
+    for (index, rect) in geom.enhance.iter().enumerate() {
+        chip(
+            *rect,
+            ["关闭", "CAS", "Anime4K"][index],
+            model.clip_enhance as usize == index,
+        );
+    }
+    for (index, rect) in geom.format.iter().enumerate() {
+        chip(
+            *rect,
+            ["MP4", "GIF", "WebM"][index],
+            model.clip_mode_index as usize == index,
+        );
+    }
+
+    let preview_round = D2D1_ROUNDED_RECT {
+        rect: to_d2d(geom.preview),
+        radiusX: 9.0 * s,
+        radiusY: 9.0 * s,
+    };
+    self.d2d.FillRoundedRectangle(&preview_round, &self.sidebar_chip);
+    self.d2d.DrawRoundedRectangle(
+        &preview_round,
+        if model.clip_previewing || hot(geom.preview) {
+            &self.accent_blue
+        } else {
+            &self.sidebar_panel_line
+        },
+        1.0 * s,
+        None,
+    );
+    self.text_centered(
+        if model.clip_previewing { "停止预览" } else { "预览选中" },
+        geom.preview,
+        &self.comment_body_format,
+        if model.clip_previewing { &self.text } else { &self.text_dim },
+    );
+
+    let export_round = D2D1_ROUNDED_RECT {
+        rect: to_d2d(geom.export),
+        radiusX: 9.0 * s,
+        radiusY: 9.0 * s,
+    };
+    self.d2d.FillRoundedRectangle(&export_round, &self.accent_blue);
+    self.text_centered(
+        if model.clip_exporting { "取消导出" } else { "开始导出" },
+        geom.export,
+        &self.comment_body_format,
+        &self.accent_fg,
+    );
+
+    let progress_round = D2D1_ROUNDED_RECT {
+        rect: to_d2d(geom.progress),
+        radiusX: 2.0 * s,
+        radiusY: 2.0 * s,
+    };
+    self.d2d.FillRoundedRectangle(&progress_round, &self.sidebar_chip);
+    if model.clip_progress > 0.0 {
+        let width = geom.progress.width() * model.clip_progress.clamp(0.0, 1.0);
+        let fill = D2D1_ROUNDED_RECT {
+            rect: to_d2d(Rect {
+                left: geom.progress.left,
+                top: geom.progress.top,
+                right: geom.progress.left + width,
+                bottom: geom.progress.bottom,
+            }),
+            radiusX: 2.0 * s,
+            radiusY: 2.0 * s,
+        };
+        self.d2d.FillRoundedRectangle(&fill, &self.accent_blue);
+    }
+    let status = if !model.clip_saved.is_empty() {
+        format!("已保存：{}", model.clip_saved)
+    } else if !model.clip_status.is_empty() {
+        model.clip_status.clone()
+    } else {
+        "拖动时间轴或滚轮选范围，预览后开始导出。".to_string()
+    };
+    self.text_box(
+        &status,
+        geom.status,
+        &self.comment_meta_format,
+        if model.clip_status.contains("失败") || model.clip_status.contains("错误") {
+            &self.danger_soft
+        } else {
+            &self.text_dim
+        },
+        0,
+    );
+}
+
+unsafe fn draw_clip(&self, model: &UiModel, layout: &Layout) {
         let s = layout.scale;
         let geom = clip_layout(layout, model.sidebar_scroll);
         self.text_centered("‹", geom.back, &self.comment_body_format, &self.text_dim);
@@ -6456,10 +6995,6 @@ impl Overlay {
     }
 
     unsafe fn draw_settings(&self, model: &UiModel, layout: &Layout) {
-        if model.clip_open {
-            self.draw_clip(model, layout);
-            return;
-        }
         if model.audio_fx_open {
             self.draw_audio_fx(model, layout);
             return;
@@ -6485,7 +7020,6 @@ impl Overlay {
                     true,
                 ),
                 ("音量均衡 / EQ", model.audio_fx.summary(), true),
-                ("赛博松树", "视频切片 / GIF".to_string(), true),
             ]
         } else {
             vec![
@@ -6509,7 +7043,6 @@ impl Overlay {
                     if model.audio_only { "开" } else { "关" }.to_string(),
                     true,
                 ),
-                ("赛博松树", "视频切片 / GIF".to_string(), true),
             ]
         };
         let menu_state = if model.is_live {

@@ -520,6 +520,74 @@ impl Player {
         self.send(Command::Screenshot);
     }
 
+    /// 赛博松树: the native toolbar bumps this so the shell can open the
+    /// separate clip editor window.
+    pub fn clip_request_seq(&self) -> u64 {
+        self.shared
+            .clip_request_seq
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Start an export requested by the separate clip editor. The native
+    /// window owns the source, danmaku and encoder, so the editor only sends
+    /// options over the command channel.
+    pub fn export_clip(&self, options: serde_json::Value) {
+        self.send(Command::ExportClip(options));
+    }
+
+    pub fn cancel_clip(&self) {
+        self.send(Command::CancelClip);
+    }
+
+    pub fn preview_frame(&self, at_ms: u64, end: bool) {
+        self.send(Command::PreviewFrame { at_ms, end });
+    }
+
+    pub fn clip_start_frame(&self) -> String {
+        self.shared
+            .clip_start_frame
+            .lock()
+            .map(|value| value.1.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn clip_end_frame(&self) -> String {
+        self.shared
+            .clip_end_frame
+            .lock()
+            .map(|value| value.1.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn clip_exporting(&self) -> bool {
+        self.shared
+            .clip_exporting
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn clip_progress(&self) -> f32 {
+        self.shared
+            .clip_progress_tenths
+            .load(std::sync::atomic::Ordering::SeqCst) as f32
+            / 1000.0
+    }
+
+    pub fn clip_status(&self) -> String {
+        self.shared
+            .clip_status
+            .lock()
+            .map(|value| value.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn clip_saved(&self) -> String {
+        self.shared
+            .clip_saved
+            .lock()
+            .map(|value| value.clone())
+            .unwrap_or_default()
+    }
+
     /// Step through 0.5/0.75/1.0/1.25/1.5/2.0× (`[` / `]`).
     pub fn speed_down(&self) {
         self.send(Command::CycleSpeed(-1));

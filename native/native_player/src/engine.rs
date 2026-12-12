@@ -43,12 +43,14 @@ use crate::overlay::{
     AudioRowUi, ChoiceRowUi, ClipFocus, CommentEmoteUi, CommentPictureUi, CommentPreviewUi, CommentUi,
     CueLayout, CueUi, DanmakuMenuUi, FavFolderUi, FavPickerUi, ImageData, InfoUi, MediaImageData,
     MediaFrame,
+    Layout,
     Overlay, OwnerUi, PageUi, QualityRowUi, Rect, RelatedVideoUi, ReplyUi, SettingsMenu, SidebarTab,
     StoryboardCellUi,
     ToastUi, UiModel, UndoToastUi, DM_MENU_BLOCK, DM_MENU_COPY, DM_MENU_LABELS, DM_MENU_LIKE,
     DM_MENU_REPORT, DM_REPORT_LABELS, HEAT_BUCKETS, PERFORMANCE_CONTENT_H, SETTINGS_ROWS,
     TB_CLIP, TB_COMMENTS, TB_DANMAKU, TB_INFO, TB_MUTE, TB_PERF, TB_PRECISION, TB_SERIES,
     TB_SETTINGS, TB_SPEED, DEFAULT_QUALITY_HEIGHTS, quality_height_label,
+    clip_page_layout, ClipPageLayout, CLIP_FPS_OPTIONS, CLIP_RESOLUTIONS,
 };
 use crate::source::{MediaSource, TrackRequest};
 use crate::state::{PlayerState, SaveDebouncer, SAVE_DEBOUNCE};
@@ -199,6 +201,15 @@ pub enum Command {
         mode: u32,
         progress_ms: u64,
     },
+    /// Start one clip export from the separate Electron clip editor.
+    ExportClip(serde_json::Value),
+    CancelClip,
+    /// Still frame for the clip editor: `end=false` start edge, `end=true`
+    /// end edge.
+    PreviewFrame {
+        at_ms: u64,
+        end: bool,
+    },
     Close,
 }
 
@@ -251,6 +262,18 @@ pub struct SharedState {
     /// settings file. The engine watches it and re-broadcasts the resulting
     /// settings so every UI stays in sync with the native popup.
     pub settings_revision: AtomicU64,
+    /// 赛博松树: the native toolbar asks Electron to open the separate clip
+    /// editor window by bumping this sequence.
+    pub clip_request_seq: AtomicU64,
+    pub clip_exporting: AtomicBool,
+    pub clip_progress_tenths: AtomicU32,
+    pub clip_status: std::sync::Mutex<String>,
+    pub clip_saved: std::sync::Mutex<String>,
+    /// `(request sequence, still-frame path)` for the clip editor's two edge
+    /// previews. Requests are latest-wins, so an older ffmpeg seek can never
+    /// overwrite the frame the editor is waiting for.
+    pub clip_start_frame: std::sync::Mutex<(u64, String)>,
+    pub clip_end_frame: std::sync::Mutex<(u64, String)>,
 }
 
 impl SharedState {
@@ -281,6 +304,18 @@ impl SharedState {
         self.loop_mode.store(engine.loop_mode, Ordering::SeqCst);
         self.speed_milli
             .store((engine.speed * 1000.0).round() as u32, Ordering::SeqCst);
+        self.clip_exporting
+            .store(engine.clip_exporting, Ordering::SeqCst);
+        self.clip_progress_tenths.store(
+            (engine.clip_progress.clamp(0.0, 1.0) * 1000.0).round() as u32,
+            Ordering::SeqCst,
+        );
+        if let Ok(mut status) = self.clip_status.lock() {
+            *status = engine.clip_status.clone();
+        }
+        if let Ok(mut saved) = self.clip_saved.lock() {
+            *saved = engine.clip_saved.clone();
+        }
     }
 }
 
@@ -389,6 +424,13 @@ enum AudioFxDrag {
     Band(usize),
     Strength,
     Preamp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClipDrag {
+    Start,
+    End,
+    Playhead,
 }
 
 /// Everything needed to open the audio side of a source without borrowing the
@@ -636,6 +678,18 @@ struct Engine {
     clip_start_ms: u64,
     clip_end_ms: u64,
     clip_worker: Option<ClipWorker>,
+    clip_resolution: u8,
+    clip_fps_out: u32,
+    clip_interp: bool,
+    clip_danmaku: bool,
+    clip_danmaku_scope: u8,
+    clip_enhance: u8,
+    clip_algorithm: u8,
+    clip_quality: u8,
+    clip_danmaku_percent: u8,
+    clip_previewing: bool,
+    clip_page_scroll: f32,
+    clip_drag: Option<ClipDrag>,
     /// Requested interpolation grid: 0 follows the display refresh, otherwise
     /// a fixed target in Hz (bounded by `INTERP_MAX_OUT_HZ`).
     interp_hz: u32,
@@ -1389,7 +1443,11 @@ impl Engine {
         } else {
             None
         };
-        let qa = parse_qa(duration_ms);
+        let qa = if host.is_some() {
+            Vec::new()
+        } else {
+            parse_qa(duration_ms)
+        };
         let auto_exit = std::env::var("BILI_PLAYER_SECONDS")
             .ok()
             .and_then(|value| value.trim().parse::<u64>().ok())
@@ -1512,6 +1570,18 @@ impl Engine {
             clip_start_ms: 0,
             clip_end_ms: 0,
             clip_worker: None,
+            clip_resolution: 0,
+            clip_fps_out: 30,
+            clip_interp: false,
+            clip_danmaku: true,
+            clip_danmaku_scope: 0,
+            clip_enhance: 0,
+            clip_algorithm: 0,
+            clip_quality: 1,
+            clip_danmaku_percent: 100,
+            clip_previewing: false,
+            clip_page_scroll: 0.0,
+            clip_drag: None,
             interp_hz: 0,
             interp_out_hz,
             monitor_hz: display_hz,
@@ -4748,7 +4818,8 @@ impl Engine {
         self.ui_dirty = true;
     }
 
-    fn advance_comment_animations(&mut self) {        let now = Instant::now();
+    fn advance_comment_animations(&mut self) {
+        let now = Instant::now();
         let dt = now
             .duration_since(self.comments_anim_last)
             .as_secs_f32()
@@ -5864,6 +5935,7 @@ impl Engine {
                 Err(TryRecvError::Disconnected) => {}
             }
             self.poll_clip();
+            self.poll_clip_page();
             self.tick_player_state();
             self.tick_queue_next();
             self.tick_volume_wheel();
@@ -7492,9 +7564,7 @@ impl Engine {
                 }
             }
             Command::SetVisible(visible) => {
-                if self.external {
-                    window::set_visible(self.hwnd, visible);
-                }
+                window::set_visible(self.hwnd, visible);
             }
             Command::Focus => {
                 if !self.external {
@@ -7532,6 +7602,12 @@ impl Engine {
                     self.redraw_danmaku_now();
                 }
             }
+            Command::ExportClip(options) => {
+                self.apply_clip_options(&options);
+                self.start_clip_export();
+            }
+            Command::CancelClip => self.cancel_clip_export(),
+            Command::PreviewFrame { at_ms, end } => self.request_clip_frame(at_ms, end),
             Command::Close => self.quit = true,
         }
     }
@@ -7736,6 +7812,23 @@ impl Engine {
             InputEvent::MouseMove { x, y } => {
                 self.note_activity();
                 self.pointer = Some((x as f32, y as f32));
+                if self.clip_open {
+                    let layout = self.overlay.layout;
+                    let geom = clip_page_layout(&layout, self.clip_page_scroll);
+                    if let Some(drag) = self.clip_drag {
+                        let target = self.clip_page_time(&geom, x as f32);
+                        match drag {
+                            ClipDrag::Start => self.set_clip_start(target),
+                            ClipDrag::End => self.set_clip_end(target),
+                            ClipDrag::Playhead => {
+                                self.drag_preview = Some(target);
+                            }
+                        }
+                        self.clip_previewing = false;
+                    }
+                    self.ui_dirty = true;
+                    return;
+                }
                 if let Some(drag) = self.audio_fx_drag {
                     self.drag_audio_fx(drag, x as f32, y as f32);
                     return;
@@ -7859,6 +7952,18 @@ impl Engine {
             }
             InputEvent::LeftDown { x, y } => self.handle_click(x, y),
             InputEvent::LeftUp => {
+                if self.clip_open {
+                    let drag = self.clip_drag.take();
+                    if matches!(drag, Some(ClipDrag::Playhead)) {
+                        if let Some(target) = self.drag_preview.take() {
+                            self.seek(target);
+                        }
+                    } else {
+                        self.drag_preview = None;
+                    }
+                    self.ui_dirty = true;
+                    return;
+                }
                 if self.audio_fx_drag.take().is_some() {
                     self.save_audio_fx();
                     return;
@@ -7933,6 +8038,50 @@ impl Engine {
                 self.toggle_fullscreen();
             }
             InputEvent::Wheel(delta) => {
+                if self.clip_open {
+                    let layout = self.overlay.layout;
+                    let geom = clip_page_layout(&layout, self.clip_page_scroll);
+                    let Some((px, py)) = self.pointer else {
+                        return;
+                    };
+                    if geom.page.contains(px, py) {
+                        let step = (delta as f32 / 120.0).round() as i64;
+                        if step != 0 {
+                            if geom.timeline.contains(px, py) {
+                                match self.clip_focus {
+                                    ClipFocus::Start => {
+                                        let next = (self.clip_start_ms as i64 + step * 500)
+                                            .max(0) as u64;
+                                        self.set_clip_start(next);
+                                    }
+                                    ClipFocus::End => {
+                                        let next = (self.clip_end_ms as i64 + step * 500)
+                                            .max(0) as u64;
+                                        self.set_clip_end(next);
+                                    }
+                                    _ => {
+                                        let base = self.drag_preview.unwrap_or_else(|| self.position_now());
+                                        let target = (base as i64 + step * 1_000)
+                                            .clamp(0, self.duration_ms as i64)
+                                            as u64;
+                                        self.drag_preview = Some(target);
+                                        self.pending_wheel_seek =
+                                            Some((target, Instant::now()));
+                                        self.clip_previewing = false;
+                                    }
+                                }
+                            } else {
+                                let viewport = geom.page.height();
+                                let max = (geom.content_height - viewport).max(0.0);
+                                self.clip_page_scroll = (self.clip_page_scroll
+                                    - step as f32 * 48.0 * layout.scale)
+                                    .clamp(0.0, max);
+                            }
+                            self.ui_dirty = true;
+                        }
+                    }
+                    return;
+                }
                 if let Some(preview) = &mut self.comment_preview {
                     let factor = if delta > 0 { 1.12 } else { 1.0 / 1.12 };
                     preview.scale = (preview.scale * factor).clamp(0.4, 6.0);
@@ -8075,6 +8224,13 @@ impl Engine {
         let layout = self.overlay.layout;
         let px = x as f32;
         let py = y as f32;
+        if self.clip_open {
+            self.pointer = Some((px, py));
+            if self.handle_clip_page_click(px, py, &layout) {
+                return;
+            }
+            return;
+        }
         if let Some(preview) = &mut self.comment_preview {
             let close = crate::overlay::comment_preview_close_rect(&layout);
             if close.contains(px, py) {
@@ -8452,7 +8608,7 @@ impl Engine {
             TB_SERIES => self.open_sidebar_tab(SidebarTab::Episodes),
             TB_PERF => self.open_sidebar_tab(SidebarTab::Performance),
             TB_SETTINGS => self.open_sidebar_tab(SidebarTab::Settings),
-            TB_CLIP => self.open_clip_panel(),
+            TB_CLIP => self.request_clip_window(),
             _ => {}
         }
     }
@@ -9865,30 +10021,349 @@ impl Engine {
         self.start_playlist_prefetch();
     }
 
-    fn open_clip_panel(&mut self) {
-        self.set_sidebar(true, SidebarTab::Settings);
-        self.audio_fx_open = false;
-        self.audio_fx_drag = None;
-        self.settings_menu = None;
-        self.clip_open = true;
+    fn request_clip_window(&mut self) {
+        self.shared
+            .clip_request_seq
+            .fetch_add(1, Ordering::SeqCst);
+        self.show_toast("剪辑窗口已打开", false);
+        log::line("clip window requested");
+    }
+
+    fn close_clip_page(&mut self) {
+        self.clip_open = false;
         self.clip_focus = ClipFocus::None;
-        if !self.clip_exporting {
-            self.clip_mode = ClipMode::Mp4;
-        }
-        self.clip_start = crate::format::format_time(self.position_now());
-        let end = (self.position_now() + 10_000).min(self.duration_ms.saturating_sub(500));
-        self.clip_end = crate::format::format_time(end);
-        if self.clip_fps.trim().is_empty() {
-            self.clip_fps = "12".to_string();
-        }
-        if !self.clip_exporting {
-            self.clip_status.clear();
-            self.clip_saved.clear();
-            self.clip_progress = 0.0;
-        }
-        self.sidebar_scroll = 0.0;
+        self.clip_previewing = false;
+        self.clip_drag = None;
+        self.chrome_shown = true;
         self.ui_dirty = true;
-        log::line("clip panel opened");
+        log::line("clip page closed");
+    }
+
+    /// Options arrive from the separate Electron clip editor. The native
+    /// window only owns the source and the encoder; it does not draw an editor
+    /// page any more.
+    fn apply_clip_options(&mut self, options: &serde_json::Value) {
+        let number = |key: &str| options.get(key).and_then(|value| value.as_u64());
+        let flag = |key: &str, fallback: bool| {
+            options
+                .get(key)
+                .and_then(|value| value.as_bool())
+                .unwrap_or(fallback)
+        };
+        let duration = self.duration_ms.max(1_000);
+        let start = number("start_ms")
+            .unwrap_or_else(|| self.position_now())
+            .min(duration.saturating_sub(500));
+        let mut end = number("end_ms").unwrap_or_else(|| start + 15_000).min(duration);
+        if end <= start + 400 {
+            end = (start + 1_000).min(duration);
+        }
+        self.clip_start_ms = start;
+        self.clip_end_ms = end.max(start + 400);
+        self.clip_resolution = options
+            .get("resolution")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(0)
+            .min((CLIP_RESOLUTIONS.len() - 1) as u64) as u8;
+        self.clip_fps_out = options
+            .get("fps")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(30)
+            .clamp(1, 120) as u32;
+        self.clip_interp = flag("interpolate", true);
+        self.clip_danmaku = flag("danmaku", true);
+        self.clip_danmaku_scope = options
+            .get("danmaku_scope")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(0)
+            .min(3) as u8;
+        self.clip_danmaku_percent = options
+            .get("danmaku_percent")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(100)
+            .min(100) as u8;
+        self.clip_enhance = options
+            .get("enhance")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(0)
+            .min(2) as u8;
+        self.clip_algorithm = options
+            .get("algorithm")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(0)
+            .min(3) as u8;
+        self.clip_quality = options
+            .get("quality")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(1)
+            .min(2) as u8;
+        self.clip_mode = match options.get("format").and_then(|value| value.as_str()) {
+            Some("gif") => ClipMode::Gif,
+            Some("webm") => ClipMode::Webm,
+            _ => ClipMode::Mp4,
+        };
+        self.clip_open = false;
+        self.clip_previewing = false;
+        self.clip_drag = None;
+        self.clip_saved.clear();
+        self.clip_status.clear();
+        self.clip_progress = 0.0;
+        self.ui_dirty = true;
+    }
+
+    fn clip_page_time(&self, layout: &ClipPageLayout, x: f32) -> u64 {
+        let width = layout.timeline.width().max(1.0);
+        let fraction = ((x - layout.timeline.left) / width).clamp(0.0, 1.0);
+        (fraction as f64 * self.duration_ms.max(1) as f64).round() as u64
+    }
+
+    fn set_clip_start(&mut self, value: u64) {
+        let end = self.clip_end_ms;
+        self.clip_start_ms = value
+            .min(end.saturating_sub(500))
+            .min(self.duration_ms.saturating_sub(500));
+    }
+
+    fn set_clip_end(&mut self, value: u64) {
+        let start = self.clip_start_ms;
+        self.clip_end_ms = value
+            .max(start.saturating_add(500))
+            .min(self.duration_ms.max(1));
+    }
+
+    fn toggle_clip_preview(&mut self) {
+        if self.clip_exporting {
+            return;
+        }
+        if self.clip_previewing {
+            self.clip_previewing = false;
+            self.pause();
+            self.clip_status = "预览已停止".to_string();
+        } else {
+            self.clip_previewing = true;
+            self.clip_status = "预览选中片段".to_string();
+            self.seek(self.clip_start_ms);
+            self.play();
+        }
+        self.ui_dirty = true;
+    }
+
+    fn handle_clip_page_click(&mut self, x: f32, y: f32, layout: &Layout) -> bool {
+        if !self.clip_open {
+            return false;
+        }
+        let s = layout.scale;
+        let geom = clip_page_layout(layout, self.clip_page_scroll);
+        if geom.back.contains(x, y) {
+            self.close_clip_page();
+            return true;
+        }
+        let total = self.duration_ms.max(1) as f32;
+        let start_x = geom.timeline.left + geom.timeline.width() * (self.clip_start_ms as f32 / total);
+        let end_x = geom.timeline.left + geom.timeline.width() * (self.clip_end_ms as f32 / total);
+        if y >= geom.timeline.top - 6.0 * s && y <= geom.timeline.bottom + 6.0 * s {
+            if (x - start_x).abs() <= 9.0 * s {
+                self.clip_focus = ClipFocus::Start;
+                self.clip_drag = Some(ClipDrag::Start);
+                self.clip_previewing = false;
+                return true;
+            }
+            if (x - end_x).abs() <= 9.0 * s {
+                self.clip_focus = ClipFocus::End;
+                self.clip_drag = Some(ClipDrag::End);
+                self.clip_previewing = false;
+                return true;
+            }
+            if geom.timeline.contains(x, y) {
+                let target = self.clip_page_time(&geom, x);
+                self.drag_preview = Some(target);
+                self.clip_drag = Some(ClipDrag::Playhead);
+                self.clip_focus = ClipFocus::None;
+                self.clip_previewing = false;
+                self.ui_dirty = true;
+                return true;
+            }
+        }
+        if geom.set_start.contains(x, y) {
+            self.set_clip_start(self.position_now());
+            self.ui_dirty = true;
+            return true;
+        }
+        if geom.set_end.contains(x, y) {
+            self.set_clip_end(self.position_now());
+            self.ui_dirty = true;
+            return true;
+        }
+        if !self.clip_exporting {
+            for (index, rect) in geom.resolution.iter().enumerate() {
+                if rect.contains(x, y) {
+                    self.clip_resolution = index as u8;
+                    self.ui_dirty = true;
+                    return true;
+                }
+            }
+            for (index, rect) in geom.interp.iter().enumerate() {
+                if rect.contains(x, y) {
+                    self.clip_interp = index == 1;
+                    self.ui_dirty = true;
+                    return true;
+                }
+            }
+            for (index, rect) in geom.fps.iter().enumerate() {
+                if rect.contains(x, y) {
+                    self.clip_fps_out = CLIP_FPS_OPTIONS[index];
+                    self.ui_dirty = true;
+                    return true;
+                }
+            }
+            for (index, rect) in geom.danmaku.iter().enumerate() {
+                if rect.contains(x, y) {
+                    self.clip_danmaku = index == 1;
+                    self.ui_dirty = true;
+                    return true;
+                }
+            }
+            for (index, rect) in geom.scope.iter().enumerate() {
+                if rect.contains(x, y) {
+                    self.clip_danmaku_scope = index as u8;
+                    self.ui_dirty = true;
+                    return true;
+                }
+            }
+            for (index, rect) in geom.enhance.iter().enumerate() {
+                if rect.contains(x, y) {
+                    self.clip_enhance = index as u8;
+                    self.ui_dirty = true;
+                    return true;
+                }
+            }
+            for (index, rect) in geom.format.iter().enumerate() {
+                if rect.contains(x, y) {
+                    self.clip_mode = match index {
+                        0 => ClipMode::Mp4,
+                        1 => ClipMode::Gif,
+                        _ => ClipMode::Webm,
+                    };
+                    self.ui_dirty = true;
+                    return true;
+                }
+            }
+        }
+        if geom.preview.contains(x, y) {
+            self.toggle_clip_preview();
+            return true;
+        }
+        if geom.export.contains(x, y) {
+            self.start_clip_export();
+            return true;
+        }
+        if x < geom.page.left && y > layout.top_bar.bottom {
+            // The picture remains the live preview; a click outside the page
+            // toggles playback without dismissing the editor.
+            self.toggle_play();
+            return true;
+        }
+        // The page is modal: clicks inside it never fall through to the video
+        // or toolbar underneath.
+        geom.page.contains(x, y) || x < geom.page.left
+    }
+
+    fn poll_clip_page(&mut self) {
+        if !self.clip_open {
+            return;
+        }
+        if self.requested_play {
+            self.ui_dirty = true;
+        }
+        if !self.clip_previewing {
+            return;
+        }
+        if self.position_now() + 40 >= self.clip_end_ms {
+            self.clip_previewing = false;
+            self.pause();
+            self.seek(self.clip_start_ms);
+            self.clip_status = "预览结束".to_string();
+            self.ui_dirty = true;
+        }
+    }
+
+    fn request_clip_frame(&mut self, at_ms: u64, end: bool) {
+        if self.source.video_url.trim().is_empty() {
+            return;
+        }
+        // Bump the slot generation under the same lock the worker writes with,
+        // so one stale seek finishing late simply drops its JPEG.
+        let slot = if end {
+            &self.shared.clip_end_frame
+        } else {
+            &self.shared.clip_start_frame
+        };
+        let seq = match slot.lock() {
+            Ok(mut value) => {
+                value.0 += 1;
+                value.0
+            }
+            Err(_) => return,
+        };
+        let at = at_ms.min(self.duration_ms.saturating_sub(1));
+        let (video_url, _) = clip::source_urls(&self.source);
+        let headers = self.source.headers.clone();
+        let shared = self.shared.clone();
+        let directory = o11a1::paths::root().join("cache").join("clip_frames");
+        let prefix = if end { "end-" } else { "start-" };
+        let path = directory.join(format!("{prefix}{seq}.jpg"));
+        // Keep the previous still per edge alive; the UI may still be showing
+        // it while the new seek decodes.
+        if let Ok(entries) = std::fs::read_dir(&directory) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                let Some(number) = name
+                    .strip_prefix(prefix)
+                    .and_then(|rest| rest.strip_suffix(".jpg"))
+                    .and_then(|rest| rest.parse::<u64>().ok())
+                else {
+                    continue;
+                };
+                if number + 1 < seq {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+        std::thread::Builder::new()
+            .name("clip-frame".into())
+            .spawn(move || match clip::extract_preview_frame(&video_url, &headers, at, &path) {
+                Ok(()) => {
+                    let text = path.display().to_string();
+                    let slot = if end {
+                        &shared.clip_end_frame
+                    } else {
+                        &shared.clip_start_frame
+                    };
+                    if let Ok(mut value) = slot.lock() {
+                        if value.0 == seq {
+                            value.1 = text;
+                        } else {
+                            let _ = std::fs::remove_file(&path);
+                        }
+                    }
+                }
+                Err(error) => log::line(&format!(
+                    "clip frame failed at_ms={at} end={end} err={error:#}"
+                )),
+            })
+            .ok();
+    }
+
+    fn cancel_clip_export(&mut self) {
+        if let Some(worker) = self.clip_worker.as_ref() {
+            worker.cancel();
+        }
+        self.clip_exporting = false;
+        self.clip_progress = 0.0;
+        self.clip_status = "已取消导出".to_string();
+        self.clip_saved.clear();
+        self.ui_dirty = true;
+        self.sync_shared();
     }
 
     fn start_clip_export(&mut self) {
@@ -9902,38 +10377,58 @@ impl Engine {
             return;
         }
         if self.source.video_url.trim().is_empty() {
-            self.clip_status = "视频还没有准备好，请等画面出现后再试。".to_string();
+            self.clip_status = "视频还没有准备好，请等画面出现后再试".to_string();
             self.ui_dirty = true;
             return;
         }
-        let Some(start) = crate::format::parse_time_ms(&self.clip_start) else {
-            self.clip_status = "开始时间格式不对，用 mm:ss 或秒数。".to_string();
+        let start = self
+            .clip_start_ms
+            .min(self.duration_ms.saturating_sub(500).max(1_000));
+        let end = self.clip_end_ms.min(self.duration_ms.max(1));
+        if end <= start + 400 {
+            self.clip_status = "截取范围太短，至少 0.5 秒".to_string();
             self.ui_dirty = true;
             return;
+        }
+        let source_w = self.source.width.max(2);
+        let source_h = self.source.height.max(2);
+        let target_h = CLIP_RESOLUTIONS
+            .get(self.clip_resolution as usize)
+            .copied()
+            .unwrap_or(0);
+        let mut out_h = if target_h == 0 { source_h } else { target_h };
+        if self.clip_mode == ClipMode::Gif && target_h == 0 {
+            out_h = 480;
+        }
+        let even = |value: u32| (value.max(2) / 2 * 2).max(2);
+        let mut out_w = even(
+            (source_w as f64 * out_h as f64 / source_h as f64).round() as u32,
+        );
+        out_h = even(out_h);
+        if self.clip_mode == ClipMode::Gif && out_w > 640 {
+            let scale = 640.0 / out_w as f64;
+            out_w = 640;
+            out_h = even((out_h as f64 * scale).round() as u32);
+        }
+        let fps = if self.clip_mode == ClipMode::Gif {
+            self.clip_fps_out.clamp(1, 30)
+        } else {
+            self.clip_fps_out.clamp(1, 120)
         };
-        let Some(end) = crate::format::parse_time_ms(&self.clip_end) else {
-            self.clip_status = "截至时间格式不对，用 mm:ss 或秒数。".to_string();
-            self.ui_dirty = true;
-            return;
+        let danmaku_ass = if self.clip_danmaku {
+            crate::danmaku::export_ass(
+                self.danmaku.items(),
+                start,
+                end,
+                out_w,
+                out_h,
+                self.clip_danmaku_scope,
+                self.clip_danmaku_percent,
+            )
+        } else {
+            None
         };
-        if end <= start {
-            self.clip_status = "截至位置必须大于开始位置。".to_string();
-            self.ui_dirty = true;
-            return;
-        }
-        let start = start.min(self.duration_ms.saturating_sub(500).max(1_000));
-        let end = end.min(self.duration_ms.max(1));
-        if end <= start {
-            self.clip_status = "截取范围太短。".to_string();
-            self.ui_dirty = true;
-            return;
-        }
-        let fps = self
-            .clip_fps
-            .trim()
-            .parse::<u32>()
-            .unwrap_or(12)
-            .clamp(1, 30);
+        let has_danmaku = danmaku_ass.is_some();
         let (video_url, audio_url) = clip::source_urls(&self.source);
         let request = clip::ClipRequest {
             title: self.source.title.clone(),
@@ -9945,25 +10440,38 @@ impl Engine {
             end_ms: end,
             mode: self.clip_mode,
             fps,
+            width: out_w,
+            height: out_h,
+            interpolate: self.clip_interp && self.clip_mode != ClipMode::Gif,
+            enhance: self.clip_enhance.min(2),
+            algorithm: self.clip_algorithm.min(3),
+            quality: self.clip_quality.min(2),
+            danmaku_ass,
         };
         match clip::start(request) {
             Ok(worker) => {
                 self.clip_worker = Some(worker);
                 self.clip_exporting = true;
+                self.clip_previewing = false;
                 self.clip_progress = 0.0;
                 self.clip_start_ms = start;
                 self.clip_end_ms = end;
                 self.clip_saved.clear();
-                self.clip_status = if self.clip_mode == ClipMode::Gif {
-                    "正在生产赛博琥珀（GIF）…".to_string()
-                } else {
-                    "正在生产赛博琥珀（MP4）…".to_string()
-                };
+                self.clip_status = format!(
+                    "正在导出 {} · {}×{} · {} fps{}",
+                    self.clip_mode.label(),
+                    out_w,
+                    out_h,
+                    fps,
+                    if has_danmaku { " · 含弹幕" } else { "" }
+                );
                 self.ui_dirty = true;
+                self.sync_shared();
             }
             Err(error) => {
                 self.clip_status = format!("启动导出失败：{error:#}");
                 self.ui_dirty = true;
+                self.sync_shared();
             }
         }
     }
@@ -10006,6 +10514,7 @@ impl Engine {
                             self.clip_status = format!("保存失败：{error:#}");
                         }
                     }
+                    clip::cleanup_temp(&temp);
                     self.ui_dirty = true;
                     break;
                 }
@@ -10033,6 +10542,7 @@ impl Engine {
         if keep {
             self.clip_worker = Some(worker);
         }
+        self.sync_shared();
     }
 
     fn settings_action(&mut self, index: usize) {
@@ -10049,7 +10559,6 @@ impl Engine {
                         self.audio_fx.summary()
                     ));
                 }
-                4 => self.open_clip_panel(),
                 _ => {}
             }
             return;
@@ -10143,7 +10652,6 @@ impl Engine {
             }
             6 => self.toggle_ontop(),
             7 => self.toggle_audio_only(),
-            8 => self.open_clip_panel(),
             _ => {}
         }
     }
@@ -11123,40 +11631,21 @@ impl Engine {
     }
 
     fn handle_key(&mut self, key: u32) {
-        if self.clip_open && self.clip_focus != ClipFocus::None {
-            match self.clip_focus {
-                ClipFocus::Start => match key {
-                    0x1B => self.clip_focus = ClipFocus::None,
-                    0x0D => self.start_clip_export(),
-                    0x08 => {
-                        self.clip_start.pop();
-                    }
-                    _ => {}
-                },
-                ClipFocus::End => match key {
-                    0x1B => self.clip_focus = ClipFocus::None,
-                    0x0D => self.start_clip_export(),
-                    0x08 => {
-                        self.clip_end.pop();
-                    }
-                    _ => {}
-                },
-                ClipFocus::Fps => match key {
-                    0x1B => self.clip_focus = ClipFocus::None,
-                    0x0D => self.start_clip_export(),
-                    0x08 => {
-                        self.clip_fps.pop();
-                    }
-                    _ => {}
-                },
-                ClipFocus::None => {}
+        if self.clip_open {
+            match key {
+                0x1B => self.close_clip_page(),
+                0x20 => self.toggle_play(),
+                0x0D => self.start_clip_export(),
+                0x25 => {
+                    let target = self.position_now().saturating_sub(1_000);
+                    self.seek(target);
+                }
+                0x27 => {
+                    let target = (self.position_now() + 1_000).min(self.duration_ms);
+                    self.seek(target);
+                }
+                _ => {}
             }
-            self.ui_dirty = true;
-            return;
-        }
-        if self.clip_open && key == 0x1B {
-            self.clip_open = false;
-            self.sidebar_scroll = 0.0;
             self.ui_dirty = true;
             return;
         }
@@ -12011,6 +12500,21 @@ impl Engine {
             clip_progress: self.clip_progress,
             clip_status: self.clip_status.clone(),
             clip_saved: self.clip_saved.clone(),
+            clip_start_ms: self.clip_start_ms,
+            clip_end_ms: self.clip_end_ms,
+            clip_resolution: self.clip_resolution,
+            clip_fps_out: self.clip_fps_out,
+            clip_interp: self.clip_interp,
+            clip_danmaku: self.clip_danmaku,
+            clip_danmaku_scope: self.clip_danmaku_scope,
+            clip_enhance: self.clip_enhance,
+            clip_mode_index: match self.clip_mode {
+                ClipMode::Mp4 => 0,
+                ClipMode::Gif => 1,
+                ClipMode::Webm => 2,
+            },
+            clip_previewing: self.clip_previewing,
+            clip_page_scroll: self.clip_page_scroll,
             speed: self.speed,
             speed_preview: self.speed_preview,
             speed_base: self.speed_base,
@@ -12401,22 +12905,20 @@ impl Engine {
                     self.open_sidebar_tab(SidebarTab::Settings);
                 }
                 QaKind::Clip => {
-                    self.open_clip_panel();
-                    log::line("qa clip panel");
+                    self.request_clip_window();
+                    log::line("qa clip window");
                 }
                 QaKind::ClipExport => {
-                    self.open_clip_panel();
-                    self.clip_start = "00:10".to_string();
-                    self.clip_end = "00:15".to_string();
+                    self.clip_start_ms = 10_000;
+                    self.clip_end_ms = 15_000;
                     self.start_clip_export();
                     log::line("qa clip export");
                 }
                 QaKind::ClipGifExport => {
-                    self.open_clip_panel();
                     self.clip_mode = ClipMode::Gif;
-                    self.clip_start = "00:10".to_string();
-                    self.clip_end = "00:13".to_string();
-                    self.clip_fps = "8".to_string();
+                    self.clip_start_ms = 10_000;
+                    self.clip_end_ms = 13_000;
+                    self.clip_fps_out = 8;
                     self.start_clip_export();
                     log::line("qa clip gif export");
                 }

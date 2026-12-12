@@ -49,6 +49,7 @@ contextBridge.exposeInMainWorld('o11a1', {
     rect: (rect) => ipcRenderer.invoke('player:rect', rect),
     visible: (visible) => ipcRenderer.invoke('player:visible', visible),
     command: (cmd, value) => ipcRenderer.invoke('player:command', cmd, value),
+    commandFor: (playerId, cmd, value) => ipcRenderer.invoke('player:command-for', playerId, cmd, value),
     close: () => ipcRenderer.invoke('player:close'),
     detach: () => ipcRenderer.invoke('player:detach'),
     onState: (callback) => on('player:state', callback),

@@ -52,6 +52,8 @@ let tray = null;
 let playerSeq = 0;
 /** playerId -> { window, playerId, options, cssRect, opened, lastFocused } */
 const playerWindows = new Map();
+/** 赛博松树 editor windows, one per native player. */
+const clipWindows = new Map();
 /** Native Rust player windows. They have no BrowserWindow entry. */
 const nativePlayers = new Map();
 let engineProcess = null;
@@ -653,10 +655,16 @@ function handleEngineEvent(message) {
     sendToPlayer(entry, 'player:danmaku', data);
   } else if (message.event === 'player.longpress') {
     sendToPlayer(entry, 'player:longpress', data);
+  } else if (message.event === 'player.clip') {
+    if (data.id) openClipWindow(String(data.id));
   } else if (message.event === 'player.closed') {
     // The window closed itself: manually (title-bar close, Alt+F4, taskbar)
     // or it went away before the advance path picked it up. Either way its
     // queue row is done and leaves the list.
+    if (data.id) {
+      const clip = clipWindows.get(String(data.id));
+      if (clip && !clip.isDestroyed()) clip.close();
+    }
     if (native) {
       nativePlayers.delete(native.playerId);
       if (!quitting) void retireNativeQueueEntry(native);
@@ -851,6 +859,51 @@ function loadRenderer(win, hash) {
   } else {
     win.loadFile(path.join(ROOT, 'dist', 'index.html'), hash ? { hash: `/${hash}` } : {});
   }
+}
+
+/// 赛博松树 editor: a separate window beside the native video. The video
+/// window owns decoding, danmaku and the encoder; this window only draws the
+/// timeline and sends commands / export options to that playerId.
+function openClipWindow(playerId) {
+  const existing = clipWindows.get(playerId);
+  if (existing && !existing.isDestroyed()) {
+    if (existing.isMinimized()) existing.restore();
+    existing.show();
+    existing.focus();
+    return existing;
+  }
+  const work = screen.getPrimaryDisplay().workArea;
+  const width = 960;
+  const height = 880;
+  const win = new BrowserWindow({
+    width,
+    height,
+    minWidth: 760,
+    minHeight: 640,
+    x: Math.max(work.x + 20, work.x + work.width - width - 36),
+    y: work.y + 36,
+    frame: false,
+    show: false,
+    backgroundColor: '#f6f1e7',
+    icon: fs.existsSync(ICON) ? ICON : undefined,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      spellcheck: false,
+    },
+  });
+  clipWindows.set(playerId, win);
+  // The editor shows still frames, not playback. Pause the video window so the
+  // moving playhead cannot pull the timeline away from the user's selection.
+  engineCall('player.command', { playerId, cmd: 'pause' }).catch(() => {});
+  win.on('closed', () => {
+    clipWindows.delete(playerId);
+  });
+  win.once('ready-to-show', () => win.show());
+  loadRenderer(win, `clip?playerId=${encodeURIComponent(playerId)}`);
+  return win;
 }
 
 function createPlayerWindow(options) {
@@ -1150,9 +1203,16 @@ app.whenReady().then(() => {
         filePath = filePath.slice(1);
       }
       const resolved = path.resolve(filePath);
-      const root = path.resolve(app.getPath('userData'), 'data', 'cyber_lake', 'posters');
-      const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
-      if (resolved !== root && !resolved.startsWith(rootPrefix)) {
+      const data = path.resolve(app.getPath('userData'), 'data');
+      const roots = [
+        path.join(data, 'cyber_lake', 'posters'),
+        path.join(data, 'cache', 'clip_frames'),
+      ].map((root) => path.resolve(root));
+      const inside = roots.some((root) => {
+        const prefix = root.endsWith(path.sep) ? root : root + path.sep;
+        return resolved === root || resolved.startsWith(prefix);
+      });
+      if (!inside) {
         callback({ error: -10 });
         return;
       }
@@ -1654,6 +1714,11 @@ ipcMain.handle('player:command', async (event, cmd, value) => {
   const entry = entryForEvent(event);
   if (!entry) throw new Error('播放器窗口未创建');
   return engineCall('player.command', { playerId: entry.playerId, cmd, value });
+});
+ipcMain.handle('player:command-for', async (_event, playerId, cmd, value) => {
+  const id = String(playerId || '');
+  if (!id) throw new Error('播放器未打开');
+  return engineCall('player.command', { playerId: id, cmd, value });
 });
 ipcMain.handle('player:status', async (event) => {
   const entry = entryForEvent(event);

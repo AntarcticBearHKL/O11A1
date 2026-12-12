@@ -332,6 +332,13 @@ fn player_json(id: &str, player: &Player) -> Value {
         "focusSeq": player.focus_seq(),
         "moveSeq": player.move_seq(),
         "longPressSeq": player.long_press_seq(),
+        "clipSeq": player.clip_request_seq(),
+        "clipExporting": player.clip_exporting(),
+        "clipProgress": player.clip_progress(),
+        "clipStatus": player.clip_status(),
+        "clipSaved": player.clip_saved(),
+        "clipStartFrame": player.clip_start_frame(),
+        "clipEndFrame": player.clip_end_frame(),
     })
 }
 
@@ -412,6 +419,7 @@ async fn main() -> Result<()> {
         let app = app.clone();
         tokio::spawn(async move {
             let mut counters: HashMap<String, (u64, u64, u64)> = HashMap::new();
+            let mut clip_counters: HashMap<String, u64> = HashMap::new();
             let mut settings_revisions: HashMap<String, u64> = HashMap::new();
             loop {
                 tokio::time::sleep(Duration::from_millis(150)).await;
@@ -487,6 +495,18 @@ async fn main() -> Result<()> {
                         );
                     }
                     counters.insert(id.clone(), (click, double, moved));
+                    let clip = state
+                        .get("clipSeq")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let last_clip = clip_counters.get(&id).copied().unwrap_or(0);
+                    if clip > last_clip {
+                        app.emit(
+                            "player.clip",
+                            json!({ "id": id, "count": clip - last_clip }),
+                        );
+                    }
+                    clip_counters.insert(id.clone(), clip);
                     app.emit("player.state", state);
                 }
                 counters.retain(|id, _| live.contains(id));
@@ -2491,6 +2511,10 @@ async fn player_command(app: &Arc<App>, params: Value) -> Rpc<Value> {
         "speed_up" => player.speed_up(),
         "speed_down" => player.speed_down(),
         "preview" => player.set_preview(value.as_u64()),
+        "clip" => player.export_clip(value),
+        "clip_cancel" => player.cancel_clip(),
+        "frame_start" => player.preview_frame(value.as_u64().unwrap_or(0), false),
+        "frame_end" => player.preview_frame(value.as_u64().unwrap_or(0), true),
         other => return Err(format!("unknown player command: {other}")),
     }
     drop(guard);

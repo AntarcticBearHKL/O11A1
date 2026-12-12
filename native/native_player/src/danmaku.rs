@@ -57,6 +57,198 @@ pub struct DanmakuItem {
     pub dmid: String,
 }
 
+/// Build a compact ASS file for the clip exporter. `scope`: 0 all, 1 scroll,
+/// 2 top, 3 bottom. Times are relative to `start_ms`; the caller passes the
+/// same range to FFmpeg.
+pub fn export_ass(
+    items: &[DanmakuItem],
+    start_ms: u64,
+    end_ms: u64,
+    width: u32,
+    height: u32,
+    scope: u8,
+    percent: u8,
+) -> Option<String> {
+    let segment = end_ms.saturating_sub(start_ms) as f32 / 1000.0;
+    if segment <= 0.1 || items.is_empty() || percent == 0 {
+        return None;
+    }
+    let width = width.max(320) as f32;
+    let height = height.max(240) as f32;
+    let lane_h = (height * 0.052).max(30.0);
+    let lanes = (((height * 0.78) / lane_h).floor() as usize).clamp(3, 18);
+    let mut lanes_free = vec![0.0f32; lanes];
+    let mut top_free = [0.0f32; 3];
+    let mut bottom_free = [0.0f32; 3];
+    let mut events = String::new();
+    let mut count = 0usize;
+    for (index, item) in items.iter().enumerate() {
+        if count >= 500 || item.progress_ms < start_ms || item.progress_ms > end_ms {
+            continue;
+        }
+        if percent < 100 {
+            let hash = index
+                .wrapping_mul(37)
+                .wrapping_add(item.progress_ms as usize / 100);
+            if hash % 100 >= percent as usize {
+                continue;
+            }
+        }
+        if item.text.trim().is_empty() {
+            continue;
+        }
+        let in_scope = match scope {
+            1 => matches!(item.mode, 1 | 2 | 3),
+            2 => item.mode == 5,
+            3 => item.mode == 4,
+            _ => matches!(item.mode, 1 | 2 | 3 | 4 | 5),
+        };
+        if !in_scope {
+            continue;
+        }
+        let at = (item.progress_ms - start_ms) as f32 / 1000.0;
+        let text = ass_text(&item.text);
+        if text.is_empty() {
+            continue;
+        }
+        let font = (item.fontsize.max(18) as f32 * (height / 720.0) * 1.15).clamp(30.0, 100.0);
+        let units: f32 = text
+            .chars()
+            .map(|ch| if ch.is_ascii() { 0.58 } else { 1.0 })
+            .sum();
+        let text_w = (units * font + 16.0).max(40.0);
+        let color = ass_color(item.color);
+        let outline = ass_outline(item.color);
+        match item.mode {
+            1 | 2 | 3 => {
+                let Some(lane) = lanes_free.iter().position(|free| *free <= at) else {
+                    continue;
+                };
+                let duration = 8.0f32;
+                let speed = (width + text_w + 20.0) / duration;
+                lanes_free[lane] = at + (text_w + 20.0) / speed + 0.15;
+                let y = 8.0 + lane as f32 * lane_h;
+                let end = (at + duration).min(segment);
+                if end <= at + 0.1 {
+                    continue;
+                }
+                events.push_str(&format!(
+                    "Dialogue: 0,{},{},DM,,0,0,0,,{{\\an7\\move({:.0},{:.0},{:.0},{:.0})\\fs{:.0}\\c{}\\3c{}\\bord1.2\\shad0\\q2}}{}\n",
+                    ass_time(at),
+                    ass_time(end),
+                    width + 10.0,
+                    y,
+                    -text_w - 10.0,
+                    y,
+                    font,
+                    color,
+                    outline,
+                    text
+                ));
+                count += 1;
+            }
+            4 | 5 => {
+                let top = item.mode == 5;
+                let slots = if top { &mut top_free } else { &mut bottom_free };
+                let Some(lane) = slots.iter().position(|free| *free <= at) else {
+                    continue;
+                };
+                let duration = 4.0f32;
+                slots[lane] = at + duration;
+                let y = if top {
+                    8.0 + lane as f32 * lane_h
+                } else {
+                    height - 8.0 - lane as f32 * lane_h
+                };
+                let align = if top { "\\an8" } else { "\\an2" };
+                let end = (at + duration).min(segment);
+                if end <= at + 0.1 {
+                    continue;
+                }
+                events.push_str(&format!(
+                    "Dialogue: 0,{},{},DM,,0,0,0,,{{{}\\pos({:.0},{:.0})\\fs{:.0}\\c{}\\3c{}\\bord1.2\\shad0\\q2}}{}\n",
+                    ass_time(at),
+                    ass_time(end),
+                    align,
+                    width * 0.5,
+                    y,
+                    font,
+                    color,
+                    outline,
+                    text
+                ));
+                count += 1;
+            }
+            _ => {}
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    let header = format!(
+        "[Script Info]\n\
+         ScriptType: v4.00+\n\
+         PlayResX: {:.0}\n\
+         PlayResY: {:.0}\n\
+         WrapStyle: 2\n\
+         ScaledBorderAndShadow: yes\n\
+         \n\
+         [V4+ Styles]\n\
+         Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
+         Style: DM,Microsoft YaHei,42,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,1.2,0,7,0,0,0,1\n\
+         \n\
+         [Events]\n\
+         Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+        width, height
+    );
+    Some(format!("{header}{events}"))
+}
+
+fn ass_text(text: &str) -> String {
+    let mut out = String::new();
+    for ch in text
+        .replace('\r', " ")
+        .replace('\n', " ")
+        .chars()
+        .take(80)
+    {
+        match ch {
+            '{' => out.push_str("\\{"),
+            '}' => out.push_str("\\}"),
+            '\\' => out.push(' '),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn ass_color(color: u32) -> String {
+    let red = (color >> 16) & 0xff;
+    let green = (color >> 8) & 0xff;
+    let blue = color & 0xff;
+    format!("&H00{blue:02X}{green:02X}{red:02X}&")
+}
+
+fn ass_outline(color: u32) -> &'static str {
+    let red = (color >> 16) & 0xff;
+    let green = (color >> 8) & 0xff;
+    let blue = color & 0xff;
+    if red + green + blue < 240 {
+        "&H00FFFFFF&"
+    } else {
+        "&H00000000&"
+    }
+}
+
+fn ass_time(seconds: f32) -> String {
+    let cs = (seconds.max(0.0) * 100.0).round() as u64;
+    let hours = cs / 360_000;
+    let minutes = (cs / 6_000) % 60;
+    let secs = (cs / 100) % 60;
+    let centis = cs % 100;
+    format!("{hours}:{minutes:02}:{secs:02}.{centis:02}")
+}
+
 /// `dmid`/`mid_hash` of one comment under the pointer, plus the rendered box.
 #[derive(Clone, Debug, Default)]
 pub struct DanmakuHit {

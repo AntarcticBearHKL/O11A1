@@ -29,6 +29,7 @@ use crate::source::MediaSource;
 pub enum ClipMode {
     Mp4,
     Gif,
+    Webm,
 }
 
 impl ClipMode {
@@ -36,6 +37,15 @@ impl ClipMode {
         match self {
             ClipMode::Mp4 => "mp4",
             ClipMode::Gif => "gif",
+            ClipMode::Webm => "webm",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ClipMode::Mp4 => "MP4",
+            ClipMode::Gif => "GIF",
+            ClipMode::Webm => "WebM",
         }
     }
 }
@@ -50,6 +60,20 @@ pub struct ClipRequest {
     pub end_ms: u64,
     pub mode: ClipMode,
     pub fps: u32,
+    /// Final picture size; both zero keeps the decoded source size.
+    pub width: u32,
+    pub height: u32,
+    /// Blend intermediate frames to the requested fps (otherwise duplicate /
+    /// drop frames). GIF always uses plain fps sampling.
+    pub interpolate: bool,
+    /// 0 off, 1 CAS, 2 Anime4K stand-in.
+    pub enhance: u8,
+    /// 0 H.264, 1 HEVC, 2 AV1, 3 VP9.
+    pub algorithm: u8,
+    /// 0 high quality, 1 balanced, 2 small.
+    pub quality: u8,
+    /// Pre-generated ASS text for the selected danmaku range.
+    pub danmaku_ass: Option<String>,
 }
 
 pub enum ClipEvent {
@@ -105,21 +129,30 @@ fn run(
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
-    let temp = std::env::temp_dir().join(format!(
-        "o11a1-clip-{stamp}.{}",
-        request.mode.extension()
-    ));
-    let first = if request.mode == ClipMode::Mp4 {
-        pick_encoder()
-    } else {
-        "gif"
-    };
+    let work = std::env::temp_dir().join(format!("o11a1-clip-{stamp}"));
+    std::fs::create_dir_all(&work)
+        .map_err(|error| format!("创建剪辑临时目录失败：{error}"))?;
+    let temp = work.join(format!("clip.{}", request.mode.extension()));
+    if let Some(ass) = request.danmaku_ass.as_deref() {
+        if !ass.trim().is_empty() {
+            std::fs::write(work.join("danmaku.ass"), ass)
+                .map_err(|error| format!("写入弹幕字幕失败：{error}"))?;
+        }
+    }
+    let first = pick_encoder_for(request.mode, request.algorithm);
+    let fallback = software_encoder_for(request.mode, request.algorithm);
     crate::log::line(&format!(
-        "clip export mode={:?} start_ms={} end_ms={} encoder={} source={}",
+        "clip export mode={:?} start_ms={} end_ms={} encoder={} algorithm={} quality={} fps={} interp={} enhance={} danmaku={} source={}",
         request.mode,
         request.start_ms,
         request.end_ms,
         first,
+        request.algorithm,
+        request.quality,
+        request.fps,
+        request.interpolate,
+        request.enhance,
+        request.danmaku_ass.is_some(),
         if request.video_url.starts_with("http://127.0.0.1")
             || !request.video_url.starts_with("http")
         {
@@ -128,20 +161,78 @@ fn run(
             "remote"
         }
     ));
-    let result = run_once(request, first, cancel, child, tx, &temp);
-    if request.mode == ClipMode::Mp4
-        && result.is_err()
-        && first != "libx264"
+    let result = run_once(request, first, cancel, child, tx, &temp, &work);
+    if result.is_err()
+        && fallback != first
         && !cancel.load(Ordering::SeqCst)
     {
-        crate::log::line(&format!("clip export fallback encoder=libx264 after={first}"));
+        crate::log::line(&format!("clip export fallback encoder={fallback} after={first}"));
         let _ = std::fs::remove_file(&temp);
-        run_once(request, "libx264", cancel, child, tx, &temp)
+        run_once(request, fallback, cancel, child, tx, &temp, &work)
     } else {
         result
     }
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| {
+        let _ = std::fs::remove_dir_all(&work);
+        error.to_string()
+    })?;
     Ok(temp)
+}
+
+/// Extract one still frame for the clip editor's start/end preview. This runs
+/// ffmpeg directly against the same source/headers the exporter uses, so the
+/// editor never needs the playback window on screen.
+pub fn extract_preview_frame(
+    video_url: &str,
+    headers: &[(String, String)],
+    at_ms: u64,
+    output: &Path,
+) -> Result<()> {
+    if let Some(dir) = output.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut command = proc::command("ffmpeg.exe");
+    command.args(["-y", "-hide_banner", "-loglevel", "error"]);
+    command.args(["-ss", &format!("{:.3}", at_ms as f64 / 1000.0)]);
+    command.args(input_header_args(video_url, headers));
+    command.args(["-i", video_url]);
+    command.args([
+        "-frames:v",
+        "1",
+        "-vf",
+        "scale=960:-2",
+        "-q:v",
+        "3",
+        "-an",
+        output.to_string_lossy().as_ref(),
+    ]);
+    let result = command.output().context("启动帧预览失败")?;
+    if !result.status.success() {
+        let detail = String::from_utf8_lossy(&result.stderr);
+        bail!(
+            "{}",
+            detail
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .last()
+                .unwrap_or("截取帧预览失败")
+        );
+    }
+    Ok(())
+}
+
+/// Remove the per-export working directory after the UI has copied the result
+/// (or the user cancelled the save dialog). The returned file lives inside it.
+pub fn cleanup_temp(temp: &Path) {
+    let Some(parent) = temp.parent() else {
+        return;
+    };
+    let Some(name) = parent.file_name().and_then(|name| name.to_str()) else {
+        return;
+    };
+    if name.starts_with("o11a1-clip-") {
+        let _ = std::fs::remove_dir_all(parent);
+    }
 }
 
 fn run_once(
@@ -151,10 +242,60 @@ fn run_once(
     child_slot: &Arc<Mutex<Option<Child>>>,
     tx: &Sender<ClipEvent>,
     temp: &Path,
+    workdir: &Path,
 ) -> Result<()> {
     let duration_ms = request.end_ms.saturating_sub(request.start_ms).max(100);
     let duration_s = duration_ms as f64 / 1000.0;
     let start_s = request.start_ms as f64 / 1000.0;
+
+    let even = |value: u32| (value.max(2) / 2 * 2).max(2);
+    let mut filters: Vec<String> = Vec::new();
+    if request.width >= 2 && request.height >= 2 {
+        filters.push(format!(
+            "scale={}:{}:flags=lanczos",
+            even(request.width),
+            even(request.height)
+        ));
+    }
+    match request.enhance {
+        1 => filters.push("cas=strength=0.55".to_string()),
+        2 => filters.push("unsharp=5:5:0.9:3:3:0.35,cas=strength=0.35".to_string()),
+        _ => {}
+    }
+    if request.fps >= 1 {
+        if request.mode != ClipMode::Gif && request.interpolate {
+            filters.push(format!(
+                "framerate=fps={}:interp_start=0:interp_end=255:scene=100:flags=0",
+                request.fps.clamp(24, 120)
+            ));
+        } else if request.mode == ClipMode::Gif {
+            filters.push(format!("fps={}", request.fps.clamp(1, 30)));
+        } else {
+            filters.push(format!("fps={}", request.fps.clamp(1, 240)));
+        }
+    }
+    if request
+        .danmaku_ass
+        .as_deref()
+        .map(|text| !text.trim().is_empty())
+        .unwrap_or(false)
+    {
+        // The ASS lives beside the output, so the filter graph can use the
+        // bare filename on every Windows drive and folder.
+        filters.push("ass=danmaku.ass".to_string());
+    }
+    let filter_text = if request.mode == ClipMode::Gif {
+        let mut pre = filters.join(",");
+        if !pre.is_empty() {
+            pre.push(',');
+        }
+        format!(
+            "{pre}split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5"
+        )
+    } else {
+        filters.join(",")
+    };
+
     let mut args = vec![
         "-y".to_string(),
         "-hide_banner".to_string(),
@@ -174,15 +315,10 @@ fn run_once(
     args.push("-i".to_string());
     args.push(request.video_url.clone());
     if request.mode == ClipMode::Gif {
-        args.extend([
-            "-vf".to_string(),
-            format!(
-                "fps={},scale=640:-2:flags=lanczos,format=rgb24,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709,split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5",
-                request.fps.clamp(1, 30)
-            ),
-            "-loop".to_string(),
-            "0".to_string(),
-        ]);
+        if !filter_text.is_empty() {
+            args.extend(["-vf".to_string(), filter_text]);
+        }
+        args.extend(["-loop".to_string(), "0".to_string()]);
     } else {
         if let Some(audio) = request.audio_url.as_ref() {
             args.extend([
@@ -202,28 +338,50 @@ fn run_once(
         } else {
             args.extend(["-map".to_string(), "0:v:0".to_string()]);
         }
-        args.extend(video_codec_args(encoder));
-        args.extend([
-            "-pix_fmt".to_string(),
-            "yuv420p".to_string(),
-        ]);
-        if request.audio_url.is_some() {
-            args.extend([
-                "-c:a".to_string(),
-                "aac".to_string(),
-                "-b:a".to_string(),
-                "192k".to_string(),
-            ]);
+        if !filter_text.is_empty() {
+            args.extend(["-vf".to_string(), filter_text]);
         }
-        args.extend([
-            "-movflags".to_string(),
-            "+faststart".to_string(),
-        ]);
+        args.extend(video_codec_args(
+            encoder,
+            request.width,
+            request.height,
+            request.fps,
+            request.quality,
+        ));
+        if request.mode == ClipMode::Mp4 && encoder.starts_with("hevc") {
+            args.extend(["-tag:v".to_string(), "hvc1".to_string()]);
+        }
+        if encoder.starts_with("libvpx") {
+            args.extend(["-row-mt".to_string(), "1".to_string()]);
+        }
+        args.extend(["-pix_fmt".to_string(), "yuv420p".to_string()]);
+        if request.audio_url.is_some() {
+            if request.mode == ClipMode::Webm {
+                args.extend([
+                    "-c:a".to_string(),
+                    "libopus".to_string(),
+                    "-b:a".to_string(),
+                    "128k".to_string(),
+                ]);
+            } else {
+                args.extend([
+                    "-c:a".to_string(),
+                    "aac".to_string(),
+                    "-b:a".to_string(),
+                    "192k".to_string(),
+                ]);
+            }
+        }
+        if request.mode == ClipMode::Mp4 {
+            args.extend(["-movflags".to_string(), "+faststart".to_string()]);
+        }
+        args.extend(["-fps_mode".to_string(), "cfr".to_string()]);
     }
     args.push(temp.to_string_lossy().to_string());
 
     let mut command = proc::command("ffmpeg.exe");
     command
+        .current_dir(workdir)
         .args(&args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -344,35 +502,84 @@ fn header_args(headers: &[(String, String)]) -> Vec<String> {
     args
 }
 
-fn video_codec_args(encoder: &str) -> Vec<String> {
+fn video_codec_args(
+    encoder: &str,
+    width: u32,
+    height: u32,
+    fps: u32,
+    quality: u8,
+) -> Vec<String> {
+    let q = quality.min(2) as usize;
+    let pixels = (width.max(640) as f64) * (height.max(360) as f64);
+    let base = (pixels * fps.max(24) as f64 * 0.08 / 1_000_000.0).clamp(12.0, 90.0);
+    let mbps = (base * [1.0, 0.72, 0.48][q]).clamp(8.0, 90.0);
+    let bitrate = format!("{mbps:.0}M");
+    let maxrate = format!("{:.0}M", mbps * 1.3);
+    let bufsize = format!("{:.0}M", mbps * 2.0);
+    let h264_cq = [18, 23, 27][q];
+    let hevc_cq = [20, 25, 29][q];
+    let av1_cq = [24, 30, 36][q];
+    let x264_crf = [18, 22, 26][q];
+    let x265_crf = [20, 25, 30][q];
+    let vp9_crf = [28, 34, 40][q];
     match encoder {
-        "h264_nvenc" => ["h264_nvenc", "p4", "20"]
-            .iter()
-            .enumerate()
-            .flat_map(|(index, value)| {
-                if index == 0 {
-                    vec!["-c:v".to_string(), value.to_string()]
-                } else if index == 1 {
-                    vec!["-preset".to_string(), value.to_string()]
-                } else {
-                    vec![
-                        "-cq".to_string(),
-                        value.to_string(),
-                        "-b:v".to_string(),
-                        "0".to_string(),
-                    ]
-                }
-            })
-            .collect(),
+        "h264_nvenc" => vec![
+            "-c:v".to_string(),
+            "h264_nvenc".to_string(),
+            "-preset".to_string(),
+            "p4".to_string(),
+            "-rc".to_string(),
+            "vbr".to_string(),
+            "-cq".to_string(),
+            h264_cq.to_string(),
+            "-b:v".to_string(),
+            bitrate,
+            "-maxrate".to_string(),
+            maxrate,
+            "-bufsize".to_string(),
+            bufsize,
+        ],
+        "hevc_nvenc" => vec![
+            "-c:v".to_string(),
+            "hevc_nvenc".to_string(),
+            "-preset".to_string(),
+            "p4".to_string(),
+            "-rc".to_string(),
+            "vbr".to_string(),
+            "-cq".to_string(),
+            hevc_cq.to_string(),
+            "-b:v".to_string(),
+            bitrate,
+            "-maxrate".to_string(),
+            maxrate,
+            "-bufsize".to_string(),
+            bufsize,
+        ],
+        "av1_nvenc" => vec![
+            "-c:v".to_string(),
+            "av1_nvenc".to_string(),
+            "-preset".to_string(),
+            "p4".to_string(),
+            "-rc".to_string(),
+            "vbr".to_string(),
+            "-cq".to_string(),
+            av1_cq.to_string(),
+            "-b:v".to_string(),
+            bitrate,
+            "-maxrate".to_string(),
+            maxrate,
+            "-bufsize".to_string(),
+            bufsize,
+        ],
         "h264_amf" => vec![
             "-c:v".to_string(),
             "h264_amf".to_string(),
             "-quality".to_string(),
             "speed".to_string(),
             "-qp_i".to_string(),
-            "20".to_string(),
+            h264_cq.to_string(),
             "-qp_p".to_string(),
-            "20".to_string(),
+            h264_cq.to_string(),
         ],
         "h264_qsv" => vec![
             "-c:v".to_string(),
@@ -380,7 +587,47 @@ fn video_codec_args(encoder: &str) -> Vec<String> {
             "-preset".to_string(),
             "veryfast".to_string(),
             "-global_quality".to_string(),
-            "20".to_string(),
+            h264_cq.to_string(),
+        ],
+        "libx265" => vec![
+            "-c:v".to_string(),
+            "libx265".to_string(),
+            "-preset".to_string(),
+            "medium".to_string(),
+            "-crf".to_string(),
+            x265_crf.to_string(),
+            "-maxrate".to_string(),
+            maxrate,
+            "-bufsize".to_string(),
+            bufsize,
+        ],
+        "libsvtav1" => vec![
+            "-c:v".to_string(),
+            "libsvtav1".to_string(),
+            "-preset".to_string(),
+            "8".to_string(),
+            "-crf".to_string(),
+            av1_cq.to_string(),
+            "-b:v".to_string(),
+            "0".to_string(),
+        ],
+        "libaom-av1" => vec![
+            "-c:v".to_string(),
+            "libaom-av1".to_string(),
+            "-cpu-used".to_string(),
+            "6".to_string(),
+            "-crf".to_string(),
+            av1_cq.to_string(),
+            "-b:v".to_string(),
+            "0".to_string(),
+        ],
+        "libvpx-vp9" => vec![
+            "-c:v".to_string(),
+            "libvpx-vp9".to_string(),
+            "-b:v".to_string(),
+            "0".to_string(),
+            "-crf".to_string(),
+            vp9_crf.to_string(),
         ],
         _ => vec![
             "-c:v".to_string(),
@@ -388,33 +635,88 @@ fn video_codec_args(encoder: &str) -> Vec<String> {
             "-preset".to_string(),
             "veryfast".to_string(),
             "-crf".to_string(),
-            "20".to_string(),
+            x264_crf.to_string(),
+            "-maxrate".to_string(),
+            maxrate,
+            "-bufsize".to_string(),
+            bufsize,
         ],
     }
 }
 
+fn encoder_text() -> &'static str {
+    static TEXT: OnceLock<String> = OnceLock::new();
+    TEXT.get_or_init(|| {
+        let mut command = proc::command("ffmpeg.exe");
+        command.args(["-hide_banner", "-encoders"]);
+        command
+            .output()
+            .ok()
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+            .unwrap_or_default()
+    })
+    .as_str()
+}
+
+fn has_encoder(name: &str) -> bool {
+    encoder_text().contains(name)
+}
+
 fn pick_encoder() -> &'static str {
-    static ENCODER: OnceLock<String> = OnceLock::new();
-    ENCODER
-        .get_or_init(|| {
-            let mut command = proc::command("ffmpeg.exe");
-            command.args(["-hide_banner", "-encoders"]);
-            let output = command.output();
-            let text = output
-                .ok()
-                .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
-                .unwrap_or_default();
-            if text.contains("h264_nvenc") {
-                "h264_nvenc".to_string()
-            } else if text.contains("h264_amf") {
-                "h264_amf".to_string()
-            } else if text.contains("h264_qsv") {
-                "h264_qsv".to_string()
+    if has_encoder("h264_nvenc") {
+        "h264_nvenc"
+    } else if has_encoder("h264_amf") {
+        "h264_amf"
+    } else if has_encoder("h264_qsv") {
+        "h264_qsv"
+    } else {
+        "libx264"
+    }
+}
+
+fn pick_encoder_for(mode: ClipMode, algorithm: u8) -> &'static str {
+    match mode {
+        ClipMode::Gif => "gif",
+        ClipMode::Webm => match algorithm {
+            2 if has_encoder("av1_nvenc") => "av1_nvenc",
+            2 if has_encoder("libsvtav1") => "libsvtav1",
+            2 if has_encoder("libaom-av1") => "libaom-av1",
+            _ => "libvpx-vp9",
+        },
+        ClipMode::Mp4 => match algorithm {
+            1 if has_encoder("hevc_nvenc") => "hevc_nvenc",
+            1 if has_encoder("libx265") => "libx265",
+            2 if has_encoder("av1_nvenc") => "av1_nvenc",
+            2 if has_encoder("libsvtav1") => "libsvtav1",
+            2 if has_encoder("libaom-av1") => "libaom-av1",
+            _ => pick_encoder(),
+        },
+    }
+}
+
+fn software_encoder_for(mode: ClipMode, algorithm: u8) -> &'static str {
+    match mode {
+        ClipMode::Gif => "gif",
+        ClipMode::Webm => {
+            if algorithm == 2 {
+                if has_encoder("libsvtav1") {
+                    "libsvtav1"
+                } else if has_encoder("libaom-av1") {
+                    "libaom-av1"
+                } else {
+                    "libvpx-vp9"
+                }
             } else {
-                "libx264".to_string()
+                "libvpx-vp9"
             }
-        })
-        .as_str()
+        }
+        ClipMode::Mp4 => match algorithm {
+            1 if has_encoder("libx265") => "libx265",
+            2 if has_encoder("libsvtav1") => "libsvtav1",
+            2 if has_encoder("libaom-av1") => "libaom-av1",
+            _ => "libx264",
+        },
+    }
 }
 
 /// Prefer a local cache/file URL when this representation is already active or
@@ -566,6 +868,7 @@ fn save_dialog(hwnd: HWND, default_name: &str, mode: ClipMode) -> Option<PathBuf
     let filter: Vec<u16> = match mode {
         ClipMode::Gif => "GIF 动图\0*.gif\0所有文件\0*.*\0\0",
         ClipMode::Mp4 => "MP4 视频\0*.mp4\0所有文件\0*.*\0\0",
+        ClipMode::Webm => "WebM 视频\0*.webm\0所有文件\0*.*\0\0",
     }
     .encode_utf16()
     .collect();
