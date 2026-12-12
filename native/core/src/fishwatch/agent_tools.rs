@@ -538,6 +538,7 @@ fn extra_chat_tools() -> serde_json::Value {
                         "bvid": { "type": "string", "description": "省略时用当前打开的视频" },
                         "title": { "type": "string", "description": "混剪标题，省略时用视频标题 + 值得看混剪" },
                         "transition_s": { "type": "number", "minimum": 0.1, "maximum": 0.5, "description": "段间交叉淡化秒数，默认 0.3" },
+                        "danmaku": { "type": "boolean", "description": "把弹幕融合进视频，默认 true" },
                         "segments": {
                             "type": "array",
                             "minItems": 1,

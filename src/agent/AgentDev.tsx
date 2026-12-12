@@ -1473,9 +1473,10 @@ function LakePane({ snapshot, onRefresh }: { snapshot: any; onRefresh: () => voi
   const [error, setError] = useState('');
   const [bvid, setBvid] = useState('');
   const [title, setTitle] = useState('');
-  const [segments, setSegments] = useState<LakeSegmentDraft[]>([
+        const [segments, setSegments] = useState<LakeSegmentDraft[]>([
     { start: '00:00', end: '00:15', title: '' },
   ]);
+  const [danmaku, setDanmaku] = useState(true);
   const [makeBusy, setMakeBusy] = useState(false);
   const [deleteId, setDeleteId] = useState('');
   const montage = snapshot?.montage || {};
@@ -1550,6 +1551,7 @@ function LakePane({ snapshot, onRefresh }: { snapshot: any; onRefresh: () => voi
         title: title.trim(),
         segments: rows,
         transition_s: 0.3,
+        danmaku,
       });
       show('已开始生产赛博混剪');
       onRefresh();
@@ -1695,6 +1697,14 @@ function LakePane({ snapshot, onRefresh }: { snapshot: any; onRefresh: () => voi
           <button type="button" className="agent-lake-add" onClick={addSegment} disabled={segments.length >= 6}>
             + 添加片段
           </button>
+          <label className="agent-lake-danmaku">
+            <input
+              type="checkbox"
+              checked={danmaku}
+              onChange={(event) => setDanmaku(event.target.checked)}
+            />
+            融合弹幕
+          </label>
           <span className="agent-lake-transition">过渡：0.3 秒交叉淡化（画面 + 声音）</span>
           <button
             type="button"

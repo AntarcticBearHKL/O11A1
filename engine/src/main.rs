@@ -1630,6 +1630,10 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                     .get("transition_s")
                     .and_then(Value::as_f64)
                     .unwrap_or(o11a1::fishwatch::montage::TRANSITION_S),
+                danmaku: params
+                    .get("danmaku")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
             };
             engine.montage_start(session, request).map_err(e)?;
             Ok(json!({ "snapshot": engine.snapshot() }))

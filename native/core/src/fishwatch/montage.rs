@@ -3,6 +3,7 @@
 //! the Agent can produce a montage without a player window; the UI only polls
 //! status and lists the finished files.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,10 +40,16 @@ pub struct MontageRequest {
     pub segments: Vec<MontageSegment>,
     #[serde(default = "default_transition")]
     pub transition_s: f64,
+    #[serde(default = "default_true")]
+    pub danmaku: bool,
 }
 
 fn default_transition() -> f64 {
     TRANSITION_S
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -329,13 +336,7 @@ fn build(
         .iter()
         .find(|track| !track.vip && !track.dolby && !track.hi_res)
         .or_else(|| info.audio_tracks.first());
-    let audio_url = audio.map(|track| {
-        track
-            .urls
-            .first()
-            .cloned()
-            .unwrap_or_else(|| track.url.clone())
-    });
+    let audio_urls: Vec<String> = audio.map(audio_track_urls).unwrap_or_default();
     let referer = format!("https://www.bilibili.com/video/{}", request.bvid);
     let headers = session.ffmpeg_headers(&referer);
 
@@ -387,28 +388,69 @@ fn build(
             cleanup_dir(&temp);
             bail!("已取消");
         }
+        let progress = 8 + (index as u32 * 58 / count.max(1) as u32);
+        let ass_name = if request.danmaku {
+            set_progress(
+                runner,
+                progress,
+                format!("读取第 {}/{} 段弹幕…", index + 1, count),
+            );
+            match write_danmaku_ass(
+                session,
+                cid,
+                track.width,
+                track.height,
+                segment,
+                &temp,
+                index,
+            ) {
+                Ok(name) => name,
+                Err(error) => {
+                    crate::debug_log(&format!(
+                        "montage danmaku skipped segment={index} err={error:#}"
+                    ));
+                    None
+                }
+            }
+        } else {
+            None
+        };
         set_progress(
             runner,
-            8 + (index as u32 * 58 / count.max(1) as u32),
-            format!("剪切第 {}/{} 段…", index + 1, count),
+            progress,
+            if ass_name.is_some() {
+                format!("剪切第 {}/{} 段（含弹幕）…", index + 1, count)
+            } else {
+                format!("剪切第 {}/{} 段…", index + 1, count)
+            },
         );
         let mut last_error = None;
-        for video in track_urls(track) {
-            match cut_segment(
-                ffmpeg,
-                &video,
-                audio_url.as_deref(),
-                &headers,
-                segment.start_s,
-                segment.end_s - segment.start_s,
-                path,
-                runner,
-            ) {
-                Ok(()) => {
-                    last_error = None;
-                    break;
+        let videos = track_urls(track);
+        let audios: Vec<Option<&str>> = if audio_urls.is_empty() {
+            vec![None]
+        } else {
+            audio_urls.iter().map(|url| Some(url.as_str())).collect()
+        };
+        'sources: for video in &videos {
+            for audio in &audios {
+                match cut_segment(
+                    ffmpeg,
+                    video,
+                    *audio,
+                    &headers,
+                    segment.start_s,
+                    segment.end_s - segment.start_s,
+                    path,
+                    ass_name.as_deref(),
+                    &temp,
+                    runner,
+                ) {
+                    Ok(()) => {
+                        last_error = None;
+                        break 'sources;
+                    }
+                    Err(error) => last_error = Some(error),
                 }
-                Err(error) => last_error = Some(error),
             }
         }
         if let Some(error) = last_error {
@@ -457,6 +499,14 @@ fn track_urls(track: &crate::bilibili::VideoTrack) -> Vec<String> {
     urls
 }
 
+fn audio_track_urls(track: &crate::bilibili::AudioTrack) -> Vec<String> {
+    let mut urls = track.urls.clone();
+    if urls.is_empty() {
+        urls.push(track.url.clone());
+    }
+    urls
+}
+
 fn cut_segment(
     ffmpeg: &str,
     video_url: &str,
@@ -465,10 +515,13 @@ fn cut_segment(
     start_s: f64,
     length_s: f64,
     output: &Path,
+    ass: Option<&str>,
+    workdir: &Path,
     runner: &Arc<Runner>,
 ) -> Result<()> {
     let header_args = input_header_args(headers);
     let mut command = proc::command(ffmpeg);
+    command.current_dir(workdir);
     command.args(["-y", "-hide_banner", "-loglevel", "error"]);
     command.args(["-ss", &format!("{start_s:.3}"), "-t", &format!("{length_s:.3}")]);
     command.args(&header_args);
@@ -493,6 +546,9 @@ fn cut_segment(
             "-shortest",
         ]);
     }
+    if let Some(ass) = ass {
+        command.args(["-vf", &format!("subtitles={ass}")]);
+    }
     command.args([
         "-c:v",
         "libx264",
@@ -516,6 +572,197 @@ fn cut_segment(
 /// FFmpeg adds its own `User-Agent` when one is supplied through `-headers`;
 /// the CDN then sees two and answers 403. Pass the browser UA through
 /// `-user_agent` and keep only Referer/Cookie in the CRLF header block.
+fn write_danmaku_ass(
+    session: &Session,
+    cid: u64,
+    width: u32,
+    height: u32,
+    segment: &MontageSegment,
+    dir: &Path,
+    index: usize,
+) -> Result<Option<String>> {
+    if cid == 0 {
+        return Ok(None);
+    }
+    let items = runtime().block_on(session.danmaku_range(
+        cid,
+        segment.start_s.max(0.0) as u64,
+        segment.end_s.max(segment.start_s) as u64 + 1,
+    ));
+    if items.is_empty() {
+        return Ok(None);
+    }
+    let width = width.max(640) as f32;
+    let height = height.max(360) as f32;
+    let lane_h = (height * 0.052).max(34.0);
+    let lanes = (((height * 0.78) / lane_h).floor() as usize).clamp(4, 18);
+    let mut lanes_free = vec![0.0f32; lanes];
+    let mut top_free = vec![0.0f32; 3];
+    let mut bottom_free = vec![0.0f32; 3];
+    let segment_len = (segment.end_s - segment.start_s).max(0.0) as f32;
+    let mut events = String::new();
+    let mut count = 0usize;
+    let buckets = (segment_len.ceil() as usize + 2).clamp(1, 200);
+    let mut per_second = vec![0u8; buckets];
+    for item in items {
+        if count >= 300 {
+            break;
+        }
+        if item.text.trim().is_empty() {
+            continue;
+        }
+        let at = item.progress_ms as f32 / 1000.0 - segment.start_s as f32;
+        if at < -0.5 || at > segment_len + 0.5 {
+            continue;
+        }
+        let start = at.max(0.0);
+        let bucket = start as usize;
+        if bucket < per_second.len() && per_second[bucket] >= 5 {
+            continue;
+        }
+        let text = ass_text(&item.text);
+        if text.is_empty() {
+            continue;
+        }
+        let font = (item.fontsize.max(18) as f32 * (height / 720.0) * 1.15)
+            .clamp(30.0, 100.0);
+        let units: f32 = text
+            .chars()
+            .map(|ch| if ch.is_ascii() { 0.58 } else { 1.0 })
+            .sum();
+        let text_w = (units * font + 16.0).max(40.0);
+        let color = ass_color(item.color);
+        let outline = ass_outline(item.color);
+        match item.mode {
+            1 | 2 | 3 => {
+                let Some(lane) = lanes_free.iter().position(|free| *free <= start) else {
+                    continue;
+                };
+                let duration = 8.0f32;
+                let speed = (width + text_w + 20.0) / duration;
+                lanes_free[lane] = start + (text_w + 20.0) / speed + 0.15;
+                let y = 8.0 + lane as f32 * lane_h;
+                let end = start + duration;
+                let _ = write!(
+                    events,
+                    "Dialogue: 0,{},{},DM,,0,0,0,,{{\\an7\\move({:.0},{:.0},{:.0},{:.0})\\fs{:.0}\\c{}\\3c{}\\bord1.2\\shad0\\q2}}{}\n",
+                    ass_time(start),
+                    ass_time(end),
+                    width + 10.0,
+                    y,
+                    -text_w - 10.0,
+                    y,
+                    font,
+                    color,
+                    outline,
+                    text
+                );
+                if let Some(slot) = per_second.get_mut(bucket) { *slot += 1; }
+                count += 1;
+            }
+            4 | 5 => {
+                let top = item.mode == 5;
+                let slots = if top { &mut top_free } else { &mut bottom_free };
+                let Some(lane) = slots.iter().position(|free| *free <= start) else {
+                    continue;
+                };
+                let duration = 4.0f32;
+                slots[lane] = start + duration;
+                let y = if top {
+                    8.0 + lane as f32 * lane_h
+                } else {
+                    height - 8.0 - lane as f32 * lane_h
+                };
+                let align = if top { "\\an8" } else { "\\an2" };
+                let end = start + duration;
+                let _ = write!(
+                    events,
+                    "Dialogue: 0,{},{},DM,,0,0,0,,{{{}\\pos({:.0},{:.0})\\fs{:.0}\\c{}\\3c{}\\bord1.2\\shad0\\q2}}{}\n",
+                    ass_time(start),
+                    ass_time(end),
+                    align,
+                    width * 0.5,
+                    y,
+                    font,
+                    color,
+                    outline,
+                    text
+                );
+                if let Some(slot) = per_second.get_mut(bucket) { *slot += 1; }
+                count += 1;
+            }
+            _ => {}
+        }
+    }
+    if count == 0 {
+        return Ok(None);
+    }
+    let file = format!("seg-{index}.ass");
+    let header = format!(
+        "[Script Info]\n\
+         ScriptType: v4.00+\n\
+         PlayResX: {:.0}\n\
+         PlayResY: {:.0}\n\
+         WrapStyle: 2\n\
+         ScaledBorderAndShadow: yes\n\
+         \n\
+         [V4+ Styles]\n\
+         Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
+         Style: DM,Microsoft YaHei,42,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,1.2,0,7,0,0,0,1\n\
+         \n\
+         [Events]\n\
+         Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+        width, height
+    );
+    std::fs::write(dir.join(&file), format!("{header}{events}"))?;
+    Ok(Some(file))
+}
+
+fn ass_text(text: &str) -> String {
+    let mut out = String::new();
+    for ch in text
+        .replace('\r', " ")
+        .replace('\n', " ")
+        .chars()
+        .take(80)
+    {
+        match ch {
+            '{' => out.push_str("\\{"),
+            '}' => out.push_str("\\}"),
+            '\\' => out.push(' '),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn ass_color(color: u32) -> String {
+    let red = (color >> 16) & 0xff;
+    let green = (color >> 8) & 0xff;
+    let blue = color & 0xff;
+    format!("&H00{blue:02X}{green:02X}{red:02X}&")
+}
+
+fn ass_outline(color: u32) -> &'static str {
+    let red = (color >> 16) & 0xff;
+    let green = (color >> 8) & 0xff;
+    let blue = color & 0xff;
+    if red + green + blue < 240 {
+        "&H00FFFFFF&"
+    } else {
+        "&H00000000&"
+    }
+}
+
+fn ass_time(seconds: f32) -> String {
+    let cs = (seconds.max(0.0) * 100.0).round() as u64;
+    let hours = cs / 360_000;
+    let minutes = (cs / 6_000) % 60;
+    let secs = (cs / 100) % 60;
+    let centis = cs % 100;
+    format!("{hours}:{minutes:02}:{secs:02}.{centis:02}")
+}
+
 fn input_header_args(headers: &str) -> Vec<String> {
     let mut user_agent = None;
     let mut rest = String::new();

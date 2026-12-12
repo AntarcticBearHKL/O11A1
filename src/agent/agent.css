@@ -2582,3 +2582,19 @@
   cursor: pointer;
 }
 .agent-active-montage-foot button:hover { border-color: var(--line-strong); color: var(--text); }
+
+.agent-lake-danmaku {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-faint);
+  font-size: 10px;
+  cursor: pointer;
+  user-select: none;
+}
+.agent-lake-danmaku input {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: var(--accent);
+}

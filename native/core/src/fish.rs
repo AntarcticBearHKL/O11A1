@@ -7274,6 +7274,10 @@ impl FishEngine {
             title,
             segments,
             transition_s,
+            danmaku: args
+                .get("danmaku")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(true),
         };
         montage::start(session.clone(), config.watch.ffmpeg.clone(), request)?;
         Ok(plain_tool_outcome(
@@ -11918,6 +11922,7 @@ fn montage_request_from_highlights(
         title: format!("{} · 值得看混剪", opened.title.trim()),
         segments,
         transition_s: montage::TRANSITION_S,
+        danmaku: true,
     })
 }
 
