@@ -467,7 +467,7 @@ function VideoCardItem({ item, index, onPlay, onQueue, getProgress, renderAction
       }}
     >
       <div className="cover">
-        <CoverImage src={item.pic || item.cover} alt="" eager={index < 24} />
+        <CoverImage src={item.pic || item.cover} alt="" eager={index < 12} />
         {preview ? (
           <video
             ref={previewVideo}

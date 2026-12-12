@@ -28,6 +28,18 @@ const SCROLL_IDLE_MS = 140;
 /// still consumes the fast startup batch.
 let homeVisited = false;
 
+/// Returning to 首页 used to rebuild the stream from the network, which reads
+/// as "首页加载太慢" even when the app is warm. Keep the last first screen for
+/// a few minutes so the tab returns instantly; 换一换 / the global refresh still
+/// asks for new recommendations immediately.
+const HOME_REUSE_MS = 5 * 60_000;
+let lastFeedSnapshot: FeedVideo[] | null = null;
+let lastFeedCursor = 1;
+let lastFeedMid: number | null = null;
+let lastFeedAt = 0;
+let lastFeedWatchedFiltered = false;
+let lastFeedTimeFilter = 'off';
+
 type FeedBlock = { id: number; items: FeedVideo[] };
 type FeedPage = { items: FeedVideo[]; next: number; has_more: boolean };
 
@@ -113,7 +125,7 @@ function focusCard(feed: HTMLElement, scroll: HTMLElement): HTMLElement | null {
 }
 
 export default function Home() {
-  const { launch, toast, settings } = useApp();
+  const { launch, toast, settings, account } = useApp();
   const firstVisitRef = useRef<boolean | null>(null);
   if (firstVisitRef.current === null) {
     firstVisitRef.current = !homeVisited;
@@ -126,9 +138,22 @@ export default function Home() {
   const watchedRef = useRef<Set<string>>(new Set());
   const preloadedRef = useRef<FeedVideo[] | null>(null);
   if (preloadedRef.current === null) {
-    preloadedRef.current = firstVisit ? takePreloadedFeed() ?? [] : [];
+    const reusable = !firstVisit &&
+      lastFeedSnapshot &&
+      lastFeedSnapshot.length > 0 &&
+      lastFeedMid === (account?.mid ?? null) &&
+      Date.now() - lastFeedAt < HOME_REUSE_MS
+      ? lastFeedSnapshot
+      : null;
+    preloadedRef.current = firstVisit ? takePreloadedFeed() ?? [] : reusable ?? [];
   }
-  const preloadedAlreadyFiltered = preloadedFeedFiltered();
+  const usingLastFeed = preloadedRef.current === lastFeedSnapshot;
+  const timeFilter = String(settings.feed_time_filter || 'off');
+  const preloadedAlreadyFiltered = firstVisit
+    ? preloadedFeedFiltered()
+    : usingLastFeed &&
+      lastFeedWatchedFiltered === Boolean(settings.feed_filter_watched) &&
+      lastFeedTimeFilter === timeFilter;
   const [initial] = useState(() => {
     const seen = new Set<string>();
     const source = filterActive && needsWatched && !preloadedAlreadyFiltered
@@ -137,11 +162,20 @@ export default function Home() {
         filterActive ? feedAllows(item, settings, new Set()) : true
       ));
     const clean = dedupe(source, seen);
-    return {
-      clean,
-      cursor: clean.length ? Math.ceil(clean.length / PAGE_SIZE) + 1 : 1,
-      seen,
-    };
+    const cursor = usingLastFeed && lastFeedCursor > 0
+      ? lastFeedCursor
+      : clean.length
+        ? Math.ceil(clean.length / PAGE_SIZE) + 1
+        : 1;
+    if (clean.length) {
+      lastFeedSnapshot = clean;
+      lastFeedCursor = cursor;
+      lastFeedMid = account?.mid ?? null;
+      lastFeedAt = Date.now();
+      lastFeedWatchedFiltered = Boolean(settings.feed_filter_watched);
+      lastFeedTimeFilter = timeFilter;
+    }
+    return { clean, cursor, seen };
   });
   const [blocks, setBlocks] = useState<FeedBlock[]>(() => (
     initial.clean.length ? [{ id: 0, items: initial.clean }] : []
@@ -405,6 +439,14 @@ export default function Home() {
     const split = splitFullRows(clean, Math.max(1, columnsRef.current || 4), 0);
     seen.current = nextSeen;
     cursor.current = clean.length ? Math.ceil(clean.length / PAGE_SIZE) + 1 : 1;
+    if (clean.length) {
+      lastFeedSnapshot = clean;
+      lastFeedCursor = cursor.current;
+      lastFeedMid = account?.mid ?? null;
+      lastFeedAt = Date.now();
+      lastFeedWatchedFiltered = Boolean(settings.feed_filter_watched);
+      lastFeedTimeFilter = String(settings.feed_time_filter || 'off');
+    }
     nextBlockId.current = split.nextId;
     pendingRef.current = split.pending;
     hasMoreRef.current = true;
@@ -419,7 +461,13 @@ export default function Home() {
     const feed = feedRef.current;
     const scroll = feed?.closest('.page') as HTMLElement | null;
     if (scroll) scroll.scrollTop = 0;
-  }, [applyCover, allowsItem]);
+  }, [
+    applyCover,
+    allowsItem,
+    account?.mid,
+    settings.feed_filter_watched,
+    settings.feed_time_filter,
+  ]);
 
   const refresh = useCallback(async () => {
     if (needsWatched) await syncWatched();
@@ -470,7 +518,10 @@ export default function Home() {
     const short = scroll.scrollHeight <= scroll.clientHeight + 240;
     const nearBottom =
       scroll.scrollTop + scroll.clientHeight >= scroll.scrollHeight - PREFETCH_PX;
-    if ((blocks.length < 2 || short || nearBottom) && hasMoreRef.current && !loadingRef.current) {
+    // Do not fetch the next page just because only one block is mounted. The
+    // first block can already fill the viewport; an immediate second request
+    // used to compete with its covers on the first paint.
+    if ((short || nearBottom) && hasMoreRef.current && !loadingRef.current) {
       void loadPage(false);
     }
   }, [blocks, loadPage]);
@@ -602,13 +653,18 @@ export default function Home() {
   }, [refresh]);
 
   useEffect(() => {
-    // Preload the first few hover previews of the block below the viewport.
+    // Preload the first few hover previews of the block below the viewport,
+    // after the first screen has painted. `video.preview` is a network call
+    // and must not compete with the initial cover batch.
     const last = blocks[blocks.length - 1];
-    if (last) prewarmFeedPreviews(last.items);
+    const timer = last
+      ? window.setTimeout(() => prewarmFeedPreviews(last.items), 1_000)
+      : 0;
     applyCover(blocks[0]?.items ?? []);
     // Only for the initial preloaded batch; later blocks are warmed when they
     // are appended by `loadPage`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => window.clearTimeout(timer);
   }, []);
 
   const retryInitial = useCallback(() => {

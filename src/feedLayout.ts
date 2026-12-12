@@ -4,6 +4,10 @@
 
 export const FEED_ROWS = 7;
 export const MAX_FEED_COLUMNS = 8;
+/// One Bilibili recommendation page holds 30 cards but ads leave ~28. Ask for
+/// 26 so the first page satisfies the request and startup never waits for a
+/// second signed page. The rest arrives after entry when the feed prefetches.
+export const STARTUP_FEED_COUNT = 26;
 
 /// Match the CSS grid breakpoints in redesign.css:
 /// - <=720px: two fixed columns

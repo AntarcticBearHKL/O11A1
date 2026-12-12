@@ -361,6 +361,23 @@ fn hit_json(id: &str, hit: &native_player::DanmakuHit) -> Value {
     })
 }
 
+/// Warm the calls every boot needs anyway. `nav` must run before the first feed
+/// page so its WBI keys and the account check share one response; the slower
+/// risk-control ticket minting continues in the background.
+fn warm_session(session: Arc<Session>) {
+    let nav = session.clone();
+    tokio::spawn(async move {
+        if let Err(error) = nav.nav().await {
+            o11a1::debug_log(&format!("session nav prewarm failed: {error:#}"));
+        }
+    });
+    // Start the slow risk-control ticket immediately too; it no longer gates
+    // the first feed page, and running both in parallel gets it ready sooner.
+    tokio::spawn(async move {
+        let _ = session.ensure_fingerprints().await;
+    });
+}
+
 fn player_json(id: &str, player: &Player) -> Value {
     let (owner_mid, owner_click_seq) = player.owner_click();
     json!({
@@ -460,6 +477,7 @@ async fn main() -> Result<()> {
                 Ok(session) => {
                     let session = Arc::new(session);
                     *app.session.lock().await = Some(session.clone());
+                    warm_session(session.clone());
                     o11a1::bilibili::set_shared_session(boot_mid, session);
                 }
                 Err(error) => {
@@ -768,6 +786,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                     Ok(session) => {
                         let session = Arc::new(session);
                         *app.session.lock().await = Some(session.clone());
+                        warm_session(session.clone());
                         o11a1::bilibili::set_shared_session(mid, session);
                         app.session_note.notify_waiters();
                     }
@@ -805,6 +824,9 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 if !poll.cross_url.is_empty() {
                     let _ = session.visit(&poll.cross_url).await;
                 }
+                // The QR confirmation just changed the cookie jar; the guest
+                // `nav` answer cached during boot is stale now.
+                session.clear_nav_cache();
                 let user = match session.nav().await.map_err(e)? {
                     NavOutcome::LoggedIn(user) => user,
                     NavOutcome::NotLoggedIn { code, message } => {
@@ -827,6 +849,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 let token = accounts::to_token(&account);
                 let new_session = Arc::new(Session::from_token(&token).await.map_err(e)?);
                 *app.session.lock().await = Some(new_session.clone());
+                warm_session(new_session.clone());
                 o11a1::bilibili::set_shared_session(account.mid, new_session);
                 *app.account.lock().await = Some(account.clone());
                 app.session_note.notify_waiters();
@@ -844,6 +867,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
             *app.account.lock().await = None;
             let anonymous = Arc::new(Session::new().await.map_err(e)?);
             *app.session.lock().await = Some(anonymous.clone());
+            warm_session(anonymous.clone());
             o11a1::bilibili::set_shared_session(0, anonymous);
             app.emit("account.changed", Value::Null);
             Ok(json!(null))

@@ -2,7 +2,7 @@ import { call, callRaw, cardCover, cover } from './api';
 import { feedAllows, feedFilterActive } from './feedFilter';
 import { clearPageCache, putPageCache } from './pageCache';
 import { resetFreshFeedCache, warmFreshFeeds } from './feedCache';
-import { feedBatchCount } from './feedLayout';
+import { feedBatchCount, STARTUP_FEED_COUNT } from './feedLayout';
 import type { Account, FeedVideo, Settings } from './types';
 
 export interface BootstrapData {
@@ -75,7 +75,7 @@ export async function refreshFeedAfterLogin(account?: Account | null): Promise<F
   // Always fetch a fresh signed-in feed; a page-cache entry from the anonymous
   // preload must not be served here.
   resetFreshFeedCache();
-  const feed = await callRaw<FeedVideo[]>('feed.home', { fresh: 0, count: feedBatchCount() });
+  const feed = await callRaw<FeedVideo[]>('feed.home', { fresh: 0, count: STARTUP_FEED_COUNT });
   if (feed[0]?.pic) {
     localStorage.setItem('o11a1:vinyl-cover', feed[0].pic);
   }
@@ -196,17 +196,39 @@ export async function preloadPages(
   }
   let done = 0;
   const warmed: any[] = [];
-  await Promise.all(jobs.map(async (job) => {
-    const data = await prefetchPage(job);
-    if (data !== null) warmed.push(data);
-    done += 1;
-    onProgress?.(done, jobs.length);
-  }));
+  // Page warming is background work. Three concurrent jobs keep it from
+  // saturating the same connection pool the home feed and its covers need.
+  let jobCursor = 0;
+  const jobWorker = async () => {
+    while (true) {
+      const index = jobCursor;
+      jobCursor += 1;
+      if (index >= jobs.length) return;
+      const data = await prefetchPage(jobs[index]);
+      if (data !== null) warmed.push(data);
+      done += 1;
+      onProgress?.(done, jobs.length);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(3, jobs.length) }, () => jobWorker()),
+  );
 
   const urls: string[] = [];
   for (const data of warmed) collectCovers(data, urls, 6);
-  const covers = [...new Set(urls)].slice(0, 64).map((url) => cardCover(url)).filter(Boolean);
-  await Promise.all(covers.map(waitImage));
+  const covers = [...new Set(urls)].slice(0, 32).map((url) => cardCover(url)).filter(Boolean);
+  let coverCursor = 0;
+  const coverWorker = async () => {
+    while (true) {
+      const index = coverCursor;
+      coverCursor += 1;
+      if (index >= covers.length) return;
+      await waitImage(covers[index]);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(8, covers.length) }, () => coverWorker()),
+  );
 }
 
 /// Warm everything that is not the home feed after the shell is already on
@@ -246,6 +268,11 @@ function delay(ms: number): Promise<void> {
 /// timeout so one dead CDN edge cannot hold the shell forever.
 const COVER_TIMEOUT_MS = 3000;
 const COVER_CONCURRENCY = 10;
+/// The boot screen only waits for the cards that can be on the first screen.
+/// Loading every cover before entering was the largest fixed startup delay on
+/// a slow CDN: 35–56 images at 10 concurrent, each with a 3s timeout.
+const BOOT_COVER_COUNT = 12;
+const BOOT_COVER_BUDGET_MS = 1_500;
 
 function loadCoverImage(url: string): Promise<boolean> {
   return new Promise((resolve) => {
@@ -284,6 +311,7 @@ async function preloadFeedCovers(
   report: (progress: PreloadProgress) => void,
 ): Promise<void> {
   const targets = feed
+    .slice(0, BOOT_COVER_COUNT)
     .map((item) => ({
       thumb: cardCover(item.pic || ''),
       full: cover(item.pic || ''),
@@ -293,6 +321,7 @@ async function preloadFeedCovers(
   if (!total) return;
   let done = 0;
   let cursor = 0;
+  let closed = false;
   const worker = async () => {
     while (true) {
       const index = cursor;
@@ -304,15 +333,24 @@ async function preloadFeedCovers(
         ok = await loadCoverImage(target.full);
       }
       done += 1;
-      report({
-        value: 0.76 + 0.22 * (done / total),
-        step: `正在加载首页预览 ${done}/${total}…`,
-      });
+      if (!closed) {
+        report({
+          value: 0.76 + 0.22 * (done / total),
+          step: `正在加载首页预览 ${done}/${total}…`,
+        });
+      }
     }
   };
-  await Promise.all(
+  const work = Promise.all(
     Array.from({ length: Math.min(COVER_CONCURRENCY, total) }, () => worker()),
   );
+  // Never let one slow CDN edge hold the shell. The workers keep warming the
+  // remaining first-screen covers while the home page paints.
+  await Promise.race([
+    work,
+    new Promise<void>((resolve) => window.setTimeout(resolve, BOOT_COVER_BUDGET_MS)),
+  ]);
+  closed = true;
 }
 
 async function bootstrapWithRetry(report: (progress: PreloadProgress) => void): Promise<BootstrapData> {
@@ -352,10 +390,20 @@ export async function preloadAll(
   // never delay the first screen again.
   let feed: FeedVideo[] = [];
   let feedError = '';
+  // The account check is independent of the feed. Start it now and await it
+  // after the feed so the two server calls overlap instead of serialising.
+  const navCheck = bootstrap.account
+    ? call<any>('account.nav')
+        .then((nav) => ({ nav }))
+        .catch(() => null)
+    : Promise.resolve(null);
   report({ value: 0.34, step: '正在加载首页推荐…' });
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      feed = await callRaw<FeedVideo[]>('feed.home', { fresh: 0, count: feedBatchCount() });
+      feed = await callRaw<FeedVideo[]>('feed.home', {
+        fresh: 0,
+        count: STARTUP_FEED_COUNT,
+      });
       if (feed.length) break;
     } catch (error: any) {
       feedError = error?.message || String(error);
@@ -369,15 +417,11 @@ export async function preloadAll(
   let sessionExpired = false;
   if (bootstrap.account) {
     report({ value: 0.72, step: `正在确认 ${bootstrap.account.uname} 的账号…` });
-    try {
-      const nav = await call<any>('account.nav');
-      if (nav?.NotLoggedIn) {
-        await call('login.logout').catch(() => {});
-        bootstrap.account = null;
-        sessionExpired = true;
-      }
-    } catch {
-      /* transient network failure: keep the saved account */
+    const result = await navCheck;
+    if (result?.nav?.NotLoggedIn) {
+      await call('login.logout').catch(() => {});
+      bootstrap.account = null;
+      sessionExpired = true;
     }
   }
 

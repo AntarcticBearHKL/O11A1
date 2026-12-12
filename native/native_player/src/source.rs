@@ -365,6 +365,10 @@ fn resolve_bilibili(bvid: &str, config: &PlayerConfig) -> Result<ResolvedSource>
                 built
             }
         };
+        // The sidecar warms this in the background. Wait for that same gate
+        // here so a very fast first click cannot start playurl before the
+        // ticket is installed; after the warm it is a pure cookie check.
+        let _ = session.ensure_fingerprints().await;
         let session_ms = session_started.elapsed().as_millis();
         let parallel_started = Instant::now();
         // A feed card already knows the cid. Start video metadata and playurl

@@ -5,6 +5,11 @@ use futures::StreamExt;
 use serde::Serialize;
 use std::collections::HashMap;
 
+/// `nav` is needed both for WBI keys and the boot account check. Share one
+/// response long enough to cover startup, but short enough that a coin/level
+/// change still appears promptly.
+const NAV_CACHE_TTL: Duration = Duration::from_secs(20);
+
 /// Folder list cache TTL (one entry per `mid`).
 const FAV_FOLDER_TTL: Duration = Duration::from_secs(10 * 60);
 
@@ -343,10 +348,26 @@ pub(crate) fn videoshot_from(data: ShotData) -> Result<VideoShot> {
 }
 
 impl Session {
+    fn cached_nav(&self) -> Option<NavOutcome> {
+        let guard = self.nav_cache.lock().ok()?;
+        let (at, outcome) = guard.as_ref()?;
+        (at.elapsed() < NAV_CACHE_TTL).then(|| outcome.clone())
+    }
+
     /// Returns [`NavOutcome::NotLoggedIn`] when the cookie set is not (or no
     /// longer) logged in; this is not an error, so the caller can surface the
     /// API `code`/`message` for diagnosis.
     pub async fn nav(&self) -> Result<NavOutcome> {
+        if let Some(outcome) = self.cached_nav() {
+            return Ok(outcome);
+        }
+        // The feed needs the same call for WBI keys. Serialise the fetch so a
+        // boot prewarm / account check / first feed page share one response.
+        let _gate = self.nav_gate.lock().await;
+        if let Some(outcome) = self.cached_nav() {
+            return Ok(outcome);
+        }
+
         let resp: NavResp = self.client.get(NAV_URL).send().await?.json().await?;
 
         // The nav payload carries the WBI keys whether or not a user is logged
@@ -357,54 +378,58 @@ impl Session {
             }
         }
 
-        if resp.code != 0 {
-            return Ok(NavOutcome::NotLoggedIn {
+        let outcome = if resp.code != 0 {
+            NavOutcome::NotLoggedIn {
                 code: resp.code,
-                message: resp.message,
-            });
-        }
-        let Some(data) = resp.data else {
-            return Ok(NavOutcome::NotLoggedIn {
-                code: resp.code,
-                message: resp.message,
-            });
-        };
-        if !data.is_login {
-            return Ok(NavOutcome::NotLoggedIn {
-                code: resp.code,
-                message: resp.message,
-            });
-        }
-
-        let vip_text = match &data.vip {
-            Some(v) => {
-                let label = v.label.as_ref().map(|l| l.text.clone()).unwrap_or_default();
-                if !label.is_empty() {
-                    label
-                } else if v.status == 1 {
-                    "大会员".to_string()
-                } else {
-                    "普通用户".to_string()
-                }
+                message: resp.message.clone(),
             }
-            None => "普通用户".to_string(),
+        } else {
+            let Some(data) = resp.data else {
+                return Ok(NavOutcome::NotLoggedIn {
+                    code: resp.code,
+                    message: resp.message,
+                });
+            };
+            if !data.is_login {
+                NavOutcome::NotLoggedIn {
+                    code: resp.code,
+                    message: resp.message.clone(),
+                }
+            } else {
+                let vip_text = match &data.vip {
+                    Some(v) => {
+                        let label = v.label.as_ref().map(|l| l.text.clone()).unwrap_or_default();
+                        if !label.is_empty() {
+                            label
+                        } else if v.status == 1 {
+                            "大会员".to_string()
+                        } else {
+                            "普通用户".to_string()
+                        }
+                    }
+                    None => "普通用户".to_string(),
+                };
+                let vip_status = data.vip.as_ref().map(|v| v.status == 1).unwrap_or(false);
+                NavOutcome::LoggedIn(NavUser {
+                    uname: data.uname,
+                    face: data.face,
+                    mid: data.mid,
+                    money: data.money,
+                    moral: data.moral,
+                    level: data
+                        .level_info
+                        .as_ref()
+                        .map(|l| l.current_level)
+                        .unwrap_or(0),
+                    vip_text,
+                    vip_status,
+                })
+            }
         };
-        let vip_status = data.vip.as_ref().map(|v| v.status == 1).unwrap_or(false);
-
-        Ok(NavOutcome::LoggedIn(NavUser {
-            uname: data.uname,
-            face: data.face,
-            mid: data.mid,
-            money: data.money,
-            moral: data.moral,
-            level: data
-                .level_info
-                .as_ref()
-                .map(|l| l.current_level)
-                .unwrap_or(0),
-            vip_text,
-            vip_status,
-        }))
+        if let Ok(mut guard) = self.nav_cache.lock() {
+            *guard = Some((Instant::now(), outcome.clone()));
+        }
+        Ok(outcome)
     }
 }
 

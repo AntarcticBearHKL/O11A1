@@ -316,10 +316,12 @@ export default function Startup() {
         if (result.bootstrap.account) {
           setEntered(true);
           // Let the home screen paint first; page/search warming must never
-          // delay the first frame of the shell.
+          // delay the first frame of the shell. A short delay lets the first
+          // screen's covers and the feed's next page use the connection pool
+          // before the twelve background page jobs start.
           setTimeout(() => {
             if (!cancelled) warmAfterEnter(result.bootstrap.account);
-          }, 0);
+          }, 1_800);
         }
       })
       .catch((reason: any) => {

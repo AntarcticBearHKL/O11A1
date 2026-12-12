@@ -319,6 +319,12 @@ pub struct Session {
     pub(super) raw_client: reqwest::Client,
     jar: Arc<Jar>,
     wbi: Mutex<Option<WbiKeys>>,
+    /// One recent `nav` answer. The feed's WBI-key lookup and the renderer's
+    /// account check both need it; sharing the result removes a duplicate
+    /// signed request from startup.
+    pub(super) nav_cache: Mutex<Option<(Instant, NavOutcome)>>,
+    pub(super) nav_gate: tokio::sync::Mutex<()>,
+    pub(super) fingerprint_gate: tokio::sync::Mutex<()>,
     /// Short-lived copies of the two requests the native player repeats on
     /// every open. A hover prefetch fills them, so the click path can reuse
     /// the exact same playurl/view response instead of paying the network
@@ -384,10 +390,13 @@ impl Session {
             raw_client: build_raw_client(jar.clone())?,
             jar,
             wbi: Mutex::new(None),
+            nav_cache: Mutex::new(None),
+            nav_gate: tokio::sync::Mutex::new(()),
+            fingerprint_gate: tokio::sync::Mutex::new(()),
             sources: SourceCaches::default(),
         };
-        // Best-effort device fingerprint; never abort the session.
-        let _ = session.ensure_fingerprints().await;
+        // Risk-control cookies are warmed by the caller in the background; the
+        // session itself must be ready for nav/feed without a 1.5s detour.
         Ok(session)
     }
 }
@@ -411,10 +420,12 @@ impl Session {
             raw_client: build_raw_client(jar.clone())?,
             jar,
             wbi: Mutex::new(None),
+            nav_cache: Mutex::new(None),
+            nav_gate: tokio::sync::Mutex::new(()),
+            fingerprint_gate: tokio::sync::Mutex::new(()),
             sources: SourceCaches::default(),
         };
-        // Best-effort device fingerprint; never abort the session.
-        let _ = session.ensure_fingerprints().await;
+        // See `new`: fingerprinting is a background warm-up, not a gate.
         Ok(session)
     }
 }
@@ -425,6 +436,10 @@ impl Session {
     /// idempotent and skips itself when the cookie already exists, so this may be
     /// called any number of times. Never aborts the session (callers ignore it).
     pub async fn ensure_fingerprints(&self) -> Result<()> {
+        // The boot warm and a fast first click both ask for the same cookies.
+        // Serialise the work; the second caller then sees the installed values
+        // and returns without another ticket POST.
+        let _gate = self.fingerprint_gate.lock().await;
         let started = Instant::now();
         let _ = self.ensure_buvid().await;
         let _ = self.ensure_b_nut().await;
@@ -519,6 +534,15 @@ impl Session {
             }
         }
         Ok(())
+    }
+}
+
+impl Session {
+    /// Drop the shared `nav` answer after a login step changed the cookies.
+    pub fn clear_nav_cache(&self) {
+        if let Ok(mut guard) = self.nav_cache.lock() {
+            *guard = None;
+        }
     }
 }
 
