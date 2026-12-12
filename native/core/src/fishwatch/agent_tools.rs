@@ -77,6 +77,24 @@ pub fn tool_catalog() -> Vec<AgentToolSpec> {
             timeout_s: 30,
         },
         AgentToolSpec {
+            name: "knowledge_add",
+            label: "新增知识",
+            description: "向本地 JSON 知识库新增一条 key → value 知识；key 必须唯一。",
+            timeout_s: 30,
+        },
+        AgentToolSpec {
+            name: "knowledge_update",
+            label: "修改知识",
+            description: "修改知识库里已存在 key 的内容。",
+            timeout_s: 30,
+        },
+        AgentToolSpec {
+            name: "knowledge_delete",
+            label: "删除知识",
+            description: "按 key 删除一条知识。",
+            timeout_s: 30,
+        },
+        AgentToolSpec {
             name: "video_peaks",
             label: "高能时刻",
             description: "按弹幕密度找视频高潮。",
@@ -250,6 +268,9 @@ pub fn tool_label(name: &str) -> &'static str {
         "comments" => "评论",
         "watch_clip" => "分段切片",
         "make_montage" => "生产混剪",
+        "knowledge_add" => "新增知识",
+        "knowledge_update" => "修改知识",
+        "knowledge_delete" => "删除知识",
         "rate_video" => "点评打分",
         "search_videos" => "搜索视频",
         "search_users" => "搜索 UP",
@@ -458,6 +479,9 @@ pub fn active_tool_definitions() -> serde_json::Value {
         "search_in_video",
         "watch_clip",
         "make_montage",
+        "knowledge_add",
+        "knowledge_update",
+        "knowledge_delete",
     ];
     if let Some(items) = tools.as_array_mut() {
         items.retain(|tool| {
@@ -556,6 +580,50 @@ fn extra_chat_tools() -> serde_json::Value {
                         }
                     },
                     "required": ["segments"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "knowledge_add",
+                "description": "向本地 JSON 知识库新增一条 key → value 知识；key 必须唯一。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "key": { "type": "string", "description": "唯一 key" },
+                        "value": { "type": "string", "description": "知识内容" }
+                    },
+                    "required": ["key", "value"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "knowledge_update",
+                "description": "修改知识库里已存在 key 的内容。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "key": { "type": "string", "description": "要修改的 key" },
+                        "value": { "type": "string", "description": "新的知识内容" }
+                    },
+                    "required": ["key", "value"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "knowledge_delete",
+                "description": "按 key 删除一条知识。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "key": { "type": "string", "description": "要删除的 key" }
+                    },
+                    "required": ["key"]
                 }
             }
         },
@@ -1539,6 +1607,9 @@ mod tests {
         let watch = names(&tool_definitions());
         for name in [
             "make_montage",
+            "knowledge_add",
+            "knowledge_update",
+            "knowledge_delete",
             "subtitles",
             "danmaku",
             "comments",
@@ -1578,9 +1649,10 @@ mod tests {
             assert!(!chat.iter().any(|item| item == removed), "chat schema kept {removed}");
         }
         assert!(watch.iter().any(|item| item == "rate_video"), "watch schema lost rate_video");
-        assert_eq!(chat.len(), 35);
+        assert_eq!(chat.len(), 38);
         assert_eq!(tool_label("web_search"), "网页搜索");
         assert_eq!(tool_label("make_montage"), "生产混剪");
+        assert_eq!(tool_label("knowledge_add"), "新增知识");
         assert_eq!(tool_label("video_peaks"), "高能时刻");
         assert_eq!(tool_label("history"), "历史");
         assert_eq!(tool_label("favorites"), "收藏夹");

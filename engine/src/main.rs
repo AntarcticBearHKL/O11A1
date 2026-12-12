@@ -1552,6 +1552,7 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Value) -> Rpc<Value> {
                 "model": settings.fish_model,
             }))
         }
+        "knowledge.list" => rv(o11a1::knowledge::list().map_err(e)?),
         "fish.agent.chats" => {
             let engine = fish_engine(app).await?;
             engine.chat_list().map_err(e)

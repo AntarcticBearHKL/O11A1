@@ -785,9 +785,11 @@ function AgentChat() {
   const [switchingChat, setSwitchingChat] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState('');
   const [panel, setPanel] = useState<'tools' | 'inbox' | 'memory' | 'trace' | null>(null);
-  const [mode, setMode] = useState<'active' | 'chat' | 'watch' | 'lake'>(() => {
+  const [mode, setMode] = useState<'active' | 'chat' | 'watch' | 'lake' | 'knowledge'>(() => {
     const saved = localStorage.getItem('o11a1:agent-mode');
-    return saved === 'active' || saved === 'watch' || saved === 'lake' ? saved : 'chat';
+    return saved === 'active' || saved === 'watch' || saved === 'lake' || saved === 'knowledge'
+      ? saved
+      : 'chat';
   });
   const [watchStarting, setWatchStarting] = useState(false);
   const [watchError, setWatchError] = useState('');
@@ -998,7 +1000,7 @@ function AgentChat() {
     }
   };
 
-  const switchMode = (next: 'active' | 'chat' | 'watch' | 'lake') => {
+  const switchMode = (next: 'active' | 'chat' | 'watch' | 'lake' | 'knowledge') => {
     setMode(next);
     try {
       localStorage.setItem('o11a1:agent-mode', next);
@@ -1161,6 +1163,15 @@ function AgentChat() {
                 onClick={() => switchMode('lake')}
               >
                 赛博湖泊
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'knowledge'}
+                className={mode === 'knowledge' ? 'on' : ''}
+                onClick={() => switchMode('knowledge')}
+              >
+                知识库
               </button>
             </div>
             {mode === 'chat' && tokensTotal > 0 ? (
@@ -1399,6 +1410,8 @@ function AgentChat() {
             />
           ) : mode === 'lake' ? (
             <LakePane snapshot={snapshot} onRefresh={() => void load(true)} />
+          ) : mode === 'knowledge' ? (
+            <KnowledgePane />
           ) : (
             <ActiveLoopPane
               snapshot={snapshot}
@@ -1765,6 +1778,151 @@ function LakePane({ snapshot, onRefresh }: { snapshot: any; onRefresh: () => voi
           <div className="agent-lake-empty">
             <p>湖泊还是空的。</p>
             <p>在播放器里生产一段赛博琥珀，或在上面的新建混剪里填几段时间。</p>
+          </div>
+        )}
+      </section>
+    </main>
+  );
+}
+
+function knowledgeValue(value: any): any {
+  if (typeof value !== 'string') return value;
+  const text = value.trim();
+  if (
+    (text.startsWith('{') && text.endsWith('}')) ||
+    (text.startsWith('[') && text.endsWith(']'))
+  ) {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return value;
+    }
+  }
+  return value;
+}
+
+function KnowledgeValueView({ value, depth = 0 }: { value: any; depth?: number }) {
+  if (depth > 6) return <span className="agent-knowledge-scalar">…</span>;
+  if (value === null || value === undefined) {
+    return <span className="agent-knowledge-scalar">空</span>;
+  }
+  if (typeof value === 'string') {
+    return <div className="agent-knowledge-text">{value}</div>;
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return <span className="agent-knowledge-scalar">{String(value)}</span>;
+  }
+  if (Array.isArray(value)) {
+    return (
+      <ul className="agent-knowledge-array">
+        {value.map((item, index) => (
+          <li key={index}>
+            <KnowledgeValueView value={item} depth={depth + 1} />
+          </li>
+        ))}
+      </ul>
+    );
+  }
+  return (
+    <div className="agent-knowledge-object">
+      {Object.entries(value).map(([key, item]) => (
+        <div className="agent-knowledge-row" key={key}>
+          <span className="agent-knowledge-field">{key}</span>
+          <div className="agent-knowledge-value">
+            <KnowledgeValueView value={item} depth={depth + 1} />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/// 养鱼 › 知识库: a read-only, parsed view of the JSON knowledge file. The
+/// Agent owns add/update/delete; this page never exposes raw JSON.
+function KnowledgePane() {
+  const [items, setItems] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [filter, setFilter] = useState('');
+
+  const load = useCallback(async (quiet = false) => {
+    if (!quiet) setLoading(true);
+    try {
+      const data = await call<any[]>('knowledge.list');
+      setItems(Array.isArray(data) ? data : []);
+      setError('');
+    } catch (reason: any) {
+      if (!quiet) setError(reason?.message || String(reason));
+    } finally {
+      if (!quiet) setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+    const timer = window.setInterval(() => void load(true), 5000);
+    return () => window.clearInterval(timer);
+  }, [load]);
+
+  const term = filter.trim().toLowerCase();
+  const visible = term
+    ? items.filter((item) => {
+        if (String(item.key || '').toLowerCase().includes(term)) return true;
+        try {
+          return JSON.stringify(item.value || '').toLowerCase().includes(term);
+        } catch {
+          return false;
+        }
+      })
+    : items;
+
+  return (
+    <main className="agent-knowledge">
+      <section className="agent-lake-head">
+        <div>
+          <h2>知识库</h2>
+          <p>Agent 维护的知识，按 key 查看；页面只显示解析后的内容。</p>
+        </div>
+        <span className="agent-lake-count">{items.length} 条</span>
+      </section>
+
+      <section className="agent-knowledge-toolbar">
+        <input
+          className="input"
+          value={filter}
+          placeholder="按 key 或内容筛选…"
+          onChange={(event) => setFilter(event.target.value)}
+        />
+        <button type="button" onClick={() => void load()}>
+          {loading ? '刷新中…' : '刷新'}
+        </button>
+      </section>
+
+      {error ? <div className="agent-lake-error">{error}</div> : null}
+
+      <section className="agent-knowledge-list">
+        {visible.length ? (
+          visible.map((item) => (
+            <article className="agent-knowledge-card" key={item.key}>
+              <header>
+                <code>{item.key}</code>
+                <span>
+                  {item.updated_at
+                    ? new Date(Number(item.updated_at) * 1000).toLocaleString('zh-CN', {
+                        hour12: false,
+                      })
+                    : ''}
+                </span>
+              </header>
+              <div className="agent-knowledge-body">
+                <KnowledgeValueView value={knowledgeValue(item.value)} />
+              </div>
+            </article>
+          ))
+        ) : (
+          <div className="agent-lake-empty">
+            <p>{term ? '没有匹配的知识。' : '知识库还是空的。'}</p>
+            <p>{term ? '换个关键词试试。' : '让 Agent 用 knowledge_add 新增第一条知识。'}</p>
           </div>
         )}
       </section>

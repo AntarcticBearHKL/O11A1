@@ -2598,3 +2598,118 @@
   margin: 0;
   accent-color: var(--accent);
 }
+
+/* 养鱼 › 知识库 */
+.agent-knowledge {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto;
+  padding: 6px 0 26px;
+  overflow-y: auto;
+  -webkit-app-region: no-drag;
+}
+.agent-knowledge-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.agent-knowledge-toolbar .input {
+  flex: 1;
+  min-width: 0;
+}
+.agent-knowledge-toolbar button {
+  flex: none;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-faint);
+  font: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.agent-knowledge-toolbar button:hover { border-color: var(--line-strong); color: var(--text); }
+.agent-knowledge-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: none;
+}
+.agent-knowledge-card {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--card) 72%, transparent);
+}
+.agent-knowledge-card > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 13px;
+  border-bottom: 1px solid var(--line);
+}
+.agent-knowledge-card > header code {
+  overflow: hidden;
+  color: var(--accent);
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-knowledge-card > header span {
+  flex: none;
+  color: var(--text-faint);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+}
+.agent-knowledge-body {
+  padding: 11px 13px 13px;
+  color: var(--text-dim);
+  font-size: 11.5px;
+  line-height: 1.7;
+}
+.agent-knowledge-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.agent-knowledge-scalar { color: var(--text); font-variant-numeric: tabular-nums; }
+.agent-knowledge-object { display: flex; flex-direction: column; gap: 5px; }
+.agent-knowledge-row {
+  display: grid;
+  grid-template-columns: minmax(80px, 0.28fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+.agent-knowledge-row + .agent-knowledge-row {
+  padding-top: 5px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+}
+.agent-knowledge-field {
+  overflow-wrap: anywhere;
+  color: var(--text-faint);
+  font-size: 10.5px;
+}
+.agent-knowledge-value { min-width: 0; }
+.agent-knowledge-value .agent-knowledge-object,
+.agent-knowledge-value .agent-knowledge-array {
+  padding-left: 9px;
+  border-left: 1px solid var(--line);
+}
+.agent-knowledge-array {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  padding-left: 18px;
+  list-style: disc;
+}
+.agent-knowledge-array li { padding-left: 2px; }

@@ -6794,6 +6794,9 @@ impl FishEngine {
             "comments" => self.tool_comments(session, state, &args),
             "watch_clip" => self.tool_watch_clip(config, session, state, &args),
             "make_montage" => self.tool_make_montage(session, state, &args),
+            "knowledge_add" => self.tool_knowledge_add(&args),
+            "knowledge_update" => self.tool_knowledge_update(&args),
+            "knowledge_delete" => self.tool_knowledge_delete(&args),
             "rate_video" => self.tool_rate_video(state, &args),
             "search_videos" => self.tool_search_videos(session, &args),
             "search_users" => self.tool_search_users(session, &args),
@@ -7220,6 +7223,71 @@ impl FishEngine {
         Ok(plain_tool_outcome(
             output,
             format!("评论 · {} 条 · 共 {} 条", count, total),
+        ))
+    }
+
+    fn tool_knowledge_add(&self, args: &serde_json::Value) -> Result<AgentToolOutcome> {
+        let key = args
+            .get("key")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .trim();
+        let value = args
+            .get("value")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .trim();
+        if key.is_empty() {
+            bail!("knowledge_add 需要 key");
+        }
+        if value.is_empty() {
+            bail!("knowledge_add 需要 value");
+        }
+        let item = crate::knowledge::add(key, serde_json::Value::String(value.to_string()))?;
+        Ok(plain_tool_outcome(
+            serde_json::json!({ "action": "add", "key": item.key }),
+            format!("已新增知识：{}", item.key),
+        ))
+    }
+
+    fn tool_knowledge_update(&self, args: &serde_json::Value) -> Result<AgentToolOutcome> {
+        let key = args
+            .get("key")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .trim();
+        let value = args
+            .get("value")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .trim();
+        if key.is_empty() {
+            bail!("knowledge_update 需要 key");
+        }
+        if value.is_empty() {
+            bail!("knowledge_update 需要 value");
+        }
+        let item =
+            crate::knowledge::update(key, serde_json::Value::String(value.to_string()))?;
+        Ok(plain_tool_outcome(
+            serde_json::json!({ "action": "update", "key": item.key }),
+            format!("已修改知识：{}", item.key),
+        ))
+    }
+
+    fn tool_knowledge_delete(&self, args: &serde_json::Value) -> Result<AgentToolOutcome> {
+        let key = args
+            .get("key")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .trim();
+        if key.is_empty() {
+            bail!("knowledge_delete 需要 key");
+        }
+        crate::knowledge::delete(key)?;
+        Ok(plain_tool_outcome(
+            serde_json::json!({ "action": "delete", "key": key }),
+            format!("已删除知识：{key}"),
         ))
     }
 

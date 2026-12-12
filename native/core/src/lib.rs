@@ -29,6 +29,7 @@ pub mod danmaku;
 pub mod feed_stats;
 pub mod fish;
 pub mod fishwatch;
+pub mod knowledge;
 pub mod models_dl;
 pub mod paths;
 pub mod settings;
