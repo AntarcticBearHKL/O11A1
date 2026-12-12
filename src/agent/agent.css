@@ -2588,6 +2588,17 @@
   font-size: 13.5px;
   line-height: 1.85;
 }
+.agent-poster-take {
+  margin: 15px 0 0;
+  padding: 10px 14px;
+  border-left: 3px solid var(--accent);
+  border-radius: 0 10px 10px 0;
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.85;
+}
 .agent-poster-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 15px; }
 .agent-poster-tags span {
   padding: 2px 8px;

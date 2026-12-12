@@ -555,7 +555,7 @@ fn extra_chat_tools() -> serde_json::Value {
             "type": "function",
             "function": {
                 "name": "make_poster",
-                "description": "把一个视频做成信息型画报，而不是按视频顺序写流水账分析。先判断 content_type，再按类型提取价值：recipe / game / knowledge 必须尽量给出 takeaways 和 actionables（菜谱、游戏教程、步骤、清单、关键数字）；performance（舞蹈、音乐、纯欣赏）只写 appreciation，不要强行总结知识；story / lifestyle / news 按各自结构写。blocks 负责阅读结构：不重要的过程用 text 快速带过，关键过程/演示用 clip（1–20 秒，最多 5 段），单帧证据/图表/关键画面用 image（最多 6 张）。末尾只问一个「下一条推荐」问题。省略 bvid 时用当前打开的视频。",
+                "description": "你是一个刚看完这个视频的人，正在给朋友讲它到底有什么价值，不是写平台审核报告，也不是按视频顺序报流水账。先判断 content_type，再按类型提炼：知识/菜谱/游戏必须给出 takeaways 和 actionables（菜谱、游戏教程、步骤、清单、关键数字）；故事/生活/资讯按人物冲突、体验、事实时间线组织；performance（舞蹈/音乐/纯欣赏）只写 appreciation，不要强行总结知识。summary、take、text 要有自己的判断和情绪，用第一人称讲人话。绝对不要写「第几分几秒」「4:42」「视频里说」这类时间戳和复述；clip 的 start_s/end_s 只给后台剪片用，不能出现在任何可见文字里。blocks 按论点/体验排列，不按视频时间线。末尾只问一个「下一条推荐」问题。省略 bvid 时用当前打开的视频。",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -566,8 +566,9 @@ fn extra_chat_tools() -> serde_json::Value {
                             "description": "先判断视频的主要价值类型：知识解释 / 菜谱 / 游戏教程 / 故事 / 生活体验 / 表演欣赏 / 资讯观点 / 其他。混合型选主导类型。"
                         },
                         "title": { "type": "string", "description": "画报标题，省略时用视频标题 + 画报" },
-                        "summary": { "type": "string", "description": "一句话价值主张：看完这份画报能得到什么；不要写成视频剧情梗概" },
+                        "summary": { "type": "string", "description": "一句话结论/价值：看完这份画报能得到什么；不要写成视频剧情梗概，不要出现时间戳" },
                         "value_note": { "type": "string", "description": "一句话说明这份画报的用途，例如「可以直接照做的菜谱」「10 分钟看懂一个行业」「纯欣赏，不用做知识总结」" },
+                        "take": { "type": "string", "description": "你看完后的第一人称判断/情绪，一句话，有立场，例如「这期最值钱的是它把账算明白了，但结论我还是不完全买账」。不要中立摘要。" },
                         "cover_s": { "type": "number", "minimum": 0, "description": "封面取帧时间（秒），默认 1" },
                         "tags": { "type": "array", "items": { "type": "string" }, "description": "最多 8 个短标签" },
                         "takeaways": {
@@ -613,15 +614,15 @@ fn extra_chat_tools() -> serde_json::Value {
                             "type": "array",
                             "minItems": 1,
                             "maxItems": 12,
-                            "description": "按阅读顺序排列。text 用于背景/低信息段/结论；clip 只用于过程、演示、情绪或运动（1–20 秒，最多 5 段）；image 用于单帧证据、图表、关键画面（最多 6 张）。",
+                            "description": "按论点/体验排列，不要按视频时间线。text 用于背景/低信息段/结论；clip 只用于过程、演示、情绪或运动（1–20 秒，最多 5 段）；image 用于单帧证据、图表、关键画面（最多 6 张）。所有可见文字（title/text/caption）都不能写时间戳、几分几秒或「视频里说」。",
                             "items": {
                                 "type": "object",
                                 "properties": {
                                     "type": { "type": "string", "enum": ["text", "clip", "image"] },
                                     "title": { "type": "string", "description": "这一段的小标题" },
                                     "text": { "type": "string", "description": "text 块填总结正文；clip 块填为什么看这一段" },
-                                    "start_s": { "type": "number", "minimum": 0, "description": "clip 开始时间（秒）" },
-                                    "end_s": { "type": "number", "minimum": 1, "description": "clip 结束时间（秒）" },
+                                    "start_s": { "type": "number", "minimum": 0, "description": "clip 开始时间（秒），只给后台剪片用，不要写进文字" },
+                                    "end_s": { "type": "number", "minimum": 1, "description": "clip 结束时间（秒），只给后台剪片用，不要写进文字" },
                                     "at_s": { "type": "number", "minimum": 0, "description": "image 取帧时间（秒）" },
                                     "caption": { "type": "string", "description": "image 的图注" }
                                 },
@@ -1202,7 +1203,7 @@ pub const CHAT_SYSTEM_PROMPT: &str = "你是 O11A1 的 Bilibili Agent，和用�
 - 私信操作：先用 dm_sessions 找到对方的 talker_id，再用 dm_thread 读取上下文；只有用户明确要求回复某人、且收件人和内容都清楚时才用 dm_send。收件人不确定时先问用户，不要猜。\n\
 - 一起看：开局第一件事只调用 watch_bootstrap，一次拿到视频信息、当前窗口字幕/弹幕和 30 帧拼图，不要再逐个调用 player_now / open_video / subtitles / danmaku / watch_clip。把计划用 cue_plan 写到同一个 player_id。必须边看边打点：每看完一个时间窗口就立即 cue_plan 提交该窗口，不要等整部视频看完再一次性输出。skip_offer 只提案，等用户确认，不要直接控制播放器。\n\
 - 用户要求评分时，按评分卡给出分数、看 / 不看、一句话结论和依据。\n\
-- 画报：用户要让视频变成画报时，用 make_poster。先判断 content_type：知识/菜谱/游戏教程要提取 takeaways 和 actionables（菜谱写食材、用量、步骤、火候；游戏写出装、连招、时间点、思路）；故事/生活/资讯按人物冲突、场景经验、事实时间线组织；舞蹈/音乐/纯欣赏只写 appreciation（风格、氛围、看点、适合谁），不要强行总结知识。低信息过程用 text 快速带过；需要过程/演示/运动才用 clip，单帧证据/图表用 image；末尾只问一个「下一条推荐」问题。\n\
+- 画报：用 make_poster。你是一个刚看完视频的人，正在给朋友讲它到底有什么价值，要有判断和情绪，不要写中立报告。先判断 content_type：知识/菜谱/游戏教程要提取 takeaways 和 actionables（菜谱写食材、用量、步骤、火候；游戏写出装、连招、思路）；故事/生活/资讯按人物冲突、体验、事实时间线组织；舞蹈/音乐/纯欣赏只写 appreciation（风格、氛围、看点、适合谁），不要强行总结知识。绝对不要写「第几分几秒」「4:42」「视频里说」这类时间戳或复述；start_s/end_s 只给后台剪片，不能进任何可见文字。低信息过程用 text 带过；需要过程/演示/运动才用 clip，单帧证据/图表用 image；末尾只问一个「下一条推荐」问题。\n\
 - 收藏夹操作：先 favorites_audit 做只读审计；新建 / 改名 / 删除空夹用 favorites_manage；单个视频收藏用 favorite；按字典批量覆盖用 favorites_assign。默认收藏夹不能删除；非空夹先移动视频，删除前必须验证为空。\n\
 - 用户给出 bvid → 收藏夹字典时，用 favorites_assign 原样覆盖；不要改动字典之外的视频，也不要顺手取消或新增未要求的收藏。\n\
 - 收藏夹视频用 favorites 的 page / page_size 分页读取，next_page 继续，直到 has_more=false；B 站收藏夹单页上限 20，不要以为传 limit=30/50 就能一次拿到全部。\n\

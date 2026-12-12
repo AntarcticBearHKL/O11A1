@@ -1544,6 +1544,7 @@ type PosterSummary = {
   tags?: string[];
   content_type?: string;
   value_note?: string;
+  take?: string;
   created_at?: number;
   block_count?: number;
   clip_count?: number;
@@ -1985,6 +1986,7 @@ function PosterPage({ id, onBack }: { id: string; onBack: () => void }) {
             </p>
             {poster.value_note ? <p className="agent-poster-value-note">{poster.value_note}</p> : null}
             {poster.summary ? <p className="agent-poster-summary">{poster.summary}</p> : null}
+            {poster.take ? <blockquote className="agent-poster-take">{poster.take}</blockquote> : null}
             {poster.tags?.length ? (
               <div className="agent-poster-tags">
                 {poster.tags.map((tag, index) => (

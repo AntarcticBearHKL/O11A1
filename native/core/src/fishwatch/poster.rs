@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::bilibili::Session;
@@ -26,6 +27,42 @@ const MAX_CLIPS: usize = 5;
 const MAX_IMAGES: usize = 6;
 const MAX_CLIP_S: f64 = 20.0;
 const MIN_CLIP_S: f64 = 1.0;
+
+/// The owner does not care which second of the source says something. These
+/// patterns are a hard backstop even if the model ignores the prompt: clock
+/// stamps and "第 X 分钟 / X 分 Y 秒" never reach the visible poster.
+static MOMENT_CLOCK: OnceLock<Regex> = OnceLock::new();
+static MOMENT_CHINESE: OnceLock<Regex> = OnceLock::new();
+static EMPTY_BRACKETS: OnceLock<Regex> = OnceLock::new();
+
+fn strip_moment_refs(text: &str) -> String {
+    let clock = MOMENT_CLOCK.get_or_init(|| {
+        Regex::new(r"(?i)(?:[0-9]{1,2}:)?[0-9]{1,2}:[0-9]{2}(?:[.,][0-9]+)?")
+            .expect("clock regex")
+    });
+    let chinese = MOMENT_CHINESE.get_or_init(|| {
+        Regex::new(
+            r"(?:第\s*[0-9一二三四五六七八九十百零两]+\s*(?:分钟|分|秒)|[0-9]+\s*分\s*[0-9]+\s*秒|[0-9]+\s*分钟(?:处|左右|附近|的时候|时))",
+        )
+        .expect("moment regex")
+    });
+    let brackets = EMPTY_BRACKETS
+        .get_or_init(|| Regex::new(r"【\s*】|\[\s*\]|（\s*）|\(\s*\)").expect("brackets regex"));
+    let text = clock.replace_all(text, "");
+    let text = chinese.replace_all(&text, "");
+    let text = brackets.replace_all(&text, "");
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        let mut line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        line = line
+            .trim_matches(|c: char| " \t，。；：、,.!?;:—-".contains(c))
+            .to_string();
+        if !line.is_empty() {
+            lines.push(line);
+        }
+    }
+    lines.join("\n")
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -83,6 +120,10 @@ pub struct PosterDraft {
     /// One sentence that tells the reader what this poster gives them.
     #[serde(default)]
     pub value_note: String,
+    /// The narrator's one-sentence verdict / feeling after watching. First
+    /// person, with a point of view; not a neutral summary.
+    #[serde(default)]
+    pub take: String,
     /// Key results, especially for knowledge / recipe / game / how-to.
     #[serde(default)]
     pub takeaways: Vec<String>,
@@ -156,6 +197,8 @@ pub struct Poster {
     pub content_type: String,
     #[serde(default)]
     pub value_note: String,
+    #[serde(default)]
+    pub take: String,
     #[serde(default)]
     pub takeaways: Vec<String>,
     #[serde(default)]
@@ -646,6 +689,7 @@ fn build(
         tags: draft.tags.clone(),
         content_type: draft.content_type.clone(),
         value_note: draft.value_note.clone(),
+        take: draft.take.clone(),
         takeaways: draft.takeaways.clone(),
         actionables: draft.actionables.clone(),
         appreciation: draft.appreciation.clone(),
@@ -983,10 +1027,10 @@ fn normalise_draft(mut draft: PosterDraft) -> Result<PosterDraft> {
     for block in &mut draft.blocks {
         match block {
             PosterBlockDraft::Text { title, text } => {
-                *title = title.trim().chars().take(60).collect();
-                *text = text.trim().chars().take(4000).collect();
+                *title = strip_moment_refs(title.trim()).chars().take(60).collect();
+                *text = strip_moment_refs(text.trim()).chars().take(4000).collect();
                 if text.is_empty() {
-                    bail!("文字总结不能为空");
+                    *text = "这段只做背景补充。".to_string();
                 }
             }
             PosterBlockDraft::Clip {
@@ -1007,11 +1051,14 @@ fn normalise_draft(mut draft: PosterDraft) -> Result<PosterDraft> {
                 }
                 *start_s = start;
                 *end_s = end;
-                *title = title.trim().chars().take(60).collect();
+                *title = strip_moment_refs(title.trim()).chars().take(60).collect();
                 if title.is_empty() {
                     *title = "关键片段".to_string();
                 }
-                *text = text.trim().chars().take(800).collect();
+                *text = strip_moment_refs(text.trim()).chars().take(800).collect();
+                if text.is_empty() {
+                    *text = "看这段是为了把过程看清楚。".to_string();
+                }
             }
             PosterBlockDraft::Image {
                 at_s,
@@ -1023,13 +1070,19 @@ fn normalise_draft(mut draft: PosterDraft) -> Result<PosterDraft> {
                     bail!("画报最多 {MAX_IMAGES} 张图片");
                 }
                 *at_s = at_s.max(0.0);
-                *title = title.trim().chars().take(60).collect();
-                *caption = caption.trim().chars().take(400).collect();
+                *title = strip_moment_refs(title.trim()).chars().take(60).collect();
+                *caption = strip_moment_refs(caption.trim()).chars().take(400).collect();
             }
         }
     }
-    draft.title = draft.title.trim().chars().take(120).collect();
-    draft.summary = draft.summary.trim().chars().take(600).collect();
+    draft.title = strip_moment_refs(draft.title.trim())
+        .chars()
+        .take(120)
+        .collect();
+    draft.summary = strip_moment_refs(draft.summary.trim())
+        .chars()
+        .take(600)
+        .collect();
     if !draft.cover_s.is_finite() || draft.cover_s <= 0.0 {
         draft.cover_s = default_cover_s();
     }
@@ -1040,18 +1093,31 @@ fn normalise_draft(mut draft: PosterDraft) -> Result<PosterDraft> {
         .filter(|tag| !tag.is_empty())
         .take(8)
         .collect();
-    draft.value_note = draft.value_note.trim().chars().take(240).collect();
+    draft.value_note = strip_moment_refs(draft.value_note.trim())
+        .chars()
+        .take(240)
+        .collect();
+    draft.take = strip_moment_refs(draft.take.trim())
+        .chars()
+        .take(300)
+        .collect();
     draft.takeaways = clean_lines(draft.takeaways, 6, 180);
     draft.actionables = draft
         .actionables
         .into_iter()
         .filter_map(|action| {
-            let title = action.title.trim().chars().take(60).collect::<String>();
+            let title = strip_moment_refs(action.title.trim())
+                .chars()
+                .take(60)
+                .collect::<String>();
             if title.is_empty() {
                 return None;
             }
             let items = clean_lines(action.items, 12, 300);
-            let note = action.note.trim().chars().take(300).collect::<String>();
+            let note = strip_moment_refs(action.note.trim())
+                .chars()
+                .take(300)
+                .collect::<String>();
             if items.is_empty() && note.is_empty() {
                 return None;
             }
@@ -1059,7 +1125,10 @@ fn normalise_draft(mut draft: PosterDraft) -> Result<PosterDraft> {
         })
         .take(3)
         .collect();
-    draft.appreciation = draft.appreciation.trim().chars().take(1_000).collect();
+    draft.appreciation = strip_moment_refs(draft.appreciation.trim())
+        .chars()
+        .take(1_000)
+        .collect();
     if draft.content_type == "performance" {
         // Pure appreciation must not be turned into a forced knowledge list.
         draft.takeaways.clear();
@@ -1068,7 +1137,10 @@ fn normalise_draft(mut draft: PosterDraft) -> Result<PosterDraft> {
             draft.appreciation = draft.summary.clone();
         }
     }
-    draft.next_question = draft.next_question.trim().chars().take(120).collect();
+    draft.next_question = strip_moment_refs(draft.next_question.trim())
+        .chars()
+        .take(120)
+        .collect();
     draft.next_options = clean_lines(draft.next_options, 4, 60);
     Ok(draft)
 }
@@ -1092,7 +1164,10 @@ fn normalise_content_type(value: &str) -> String {
 fn clean_lines(items: Vec<String>, limit: usize, max_chars: usize) -> Vec<String> {
     let mut out = Vec::new();
     for item in items {
-        let text = item.trim().chars().take(max_chars).collect::<String>();
+        let text = strip_moment_refs(item.trim())
+            .chars()
+            .take(max_chars)
+            .collect::<String>();
         if text.is_empty() || out.iter().any(|existing| existing == &text) {
             continue;
         }
@@ -1142,6 +1217,7 @@ mod tests {
             tags: Vec::new(),
             content_type: String::new(),
             value_note: String::new(),
+            take: String::new(),
             takeaways: Vec::new(),
             actionables: Vec::new(),
             appreciation: String::new(),
@@ -1149,6 +1225,24 @@ mod tests {
             next_options: Vec::new(),
             blocks,
         }
+    }
+
+    #[test]
+    fn moment_refs_are_removed_from_visible_text() {
+        let mut draft = draft(vec![PosterBlockDraft::Text {
+            title: "4:42 的转折".to_string(),
+            text: "在 4:42 他说行业不行了。真正的原因是政策收紧。".to_string(),
+        }]);
+        draft.take = "看到第 3 分钟我就明白了，这期值得看。".to_string();
+        draft.takeaways = vec![
+            "第 3 分钟给出一组关键数字".to_string(),
+            "政策收紧是主因".to_string(),
+        ];
+        let value = normalise_draft(draft).expect("poster");
+        let text = serde_json::to_string(&value).expect("json");
+        assert!(!text.contains("4:42"), "clock timestamp leaked: {text}");
+        assert!(!text.contains("第 3 分钟"), "ordinal timestamp leaked: {text}");
+        assert!(text.contains("政策收紧"), "real content was lost");
     }
 
     #[test]

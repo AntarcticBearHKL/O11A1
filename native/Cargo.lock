@@ -1082,6 +1082,7 @@ dependencies = [
  "image",
  "md-5",
  "percent-encoding",
+ "regex",
  "reqwest",
  "rusqlite",
  "serde",
