@@ -1,7 +1,10 @@
 ﻿//! 赛博湖泊: cut several ranges from one video and join them into one MP4
-//! with short crossfades. The worker runs in the engine so quick analysis and
-//! the Agent can produce a montage without a player window; the UI only polls
-//! status and lists the finished files.
+//! with 0.6 s fade-through-black seams and a short "why this cut" caption.
+//! The final pass follows the player's current 插帧 / 画面增强 settings and
+//! burns danmaku after interpolation, so the overlay moves at the output rate.
+//! The worker runs in the engine so quick analysis and the Agent can produce a
+//! montage without a player window; the UI only polls status and lists the
+//! finished files.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -17,7 +20,10 @@ use crate::bilibili::Session;
 use crate::fish::runtime;
 use crate::fishwatch::proc;
 
-pub const TRANSITION_S: f64 = 0.3;
+pub const TRANSITION_S: f64 = 0.6;
+pub const MIN_TRANSITION_S: f64 = 0.2;
+pub const MAX_TRANSITION_S: f64 = 1.0;
+pub const CAPTION_S: f64 = 3.2;
 pub const MAX_TOTAL_S: f64 = 90.0;
 pub const MAX_SEGMENTS: usize = 6;
 pub const MIN_SEGMENT_S: f64 = 1.0;
@@ -26,6 +32,8 @@ pub const MIN_SEGMENT_S: f64 = 1.0;
 pub struct MontageSegment {
     pub start_s: f64,
     pub end_s: f64,
+    /// Why this segment is worth watching. Burned as the transition caption
+    /// for every segment after the first; empty means no caption.
     #[serde(default)]
     pub title: String,
 }
@@ -42,6 +50,17 @@ pub struct MontageRequest {
     pub transition_s: f64,
     #[serde(default = "default_true")]
     pub danmaku: bool,
+}
+
+#[derive(Clone, Copy)]
+struct RenderPlan {
+    /// `0` keeps the source frame rate; otherwise the blended output rate.
+    target_fps: u32,
+    source_fps: f64,
+    /// 0 = off, 1 = CAS, 2 = Anime4K stand-in.
+    enhance: u32,
+    width: u32,
+    height: u32,
 }
 
 fn default_transition() -> f64 {
@@ -142,8 +161,7 @@ pub fn start(session: Arc<Session>, ffmpeg: String, request: MontageRequest) -> 
     }
     let transition = request
         .transition_s
-        .clamp(0.1, 1.0)
-        .min(TRANSITION_S.max(0.1));
+        .clamp(MIN_TRANSITION_S, MAX_TRANSITION_S);
     let request = MontageRequest {
         segments,
         transition_s: transition,
@@ -340,6 +358,23 @@ fn build(
     let referer = format!("https://www.bilibili.com/video/{}", request.bvid);
     let headers = session.ffmpeg_headers(&referer);
 
+    // The montage follows the player's current 插帧 / 画面增强 settings. The
+    // target frame rate matters twice: it paces the interpolated video and it
+    // is the rate at which libass draws the danmaku after interpolation.
+    let settings = crate::settings::load();
+    let source_fps = track.frame_rate;
+    let plan = RenderPlan {
+        target_fps: montage_target_fps(&settings, source_fps),
+        source_fps,
+        enhance: settings.player_enhance.min(2),
+        width: track.width,
+        height: track.height,
+    };
+    crate::debug_log(&format!(
+        "montage render source_fps={source_fps:.3} target_fps={} enhance={} transition={:.2}",
+        plan.target_fps, plan.enhance, request.transition_s
+    ));
+
     let mut segments = Vec::new();
     let mut total = 0.0f64;
     for item in &request.segments {
@@ -389,40 +424,10 @@ fn build(
             bail!("已取消");
         }
         let progress = 8 + (index as u32 * 58 / count.max(1) as u32);
-        let ass_name = if request.danmaku {
-            set_progress(
-                runner,
-                progress,
-                format!("读取第 {}/{} 段弹幕…", index + 1, count),
-            );
-            match write_danmaku_ass(
-                session,
-                cid,
-                track.width,
-                track.height,
-                segment,
-                &temp,
-                index,
-            ) {
-                Ok(name) => name,
-                Err(error) => {
-                    crate::debug_log(&format!(
-                        "montage danmaku skipped segment={index} err={error:#}"
-                    ));
-                    None
-                }
-            }
-        } else {
-            None
-        };
         set_progress(
             runner,
             progress,
-            if ass_name.is_some() {
-                format!("剪切第 {}/{} 段（含弹幕）…", index + 1, count)
-            } else {
-                format!("剪切第 {}/{} 段…", index + 1, count)
-            },
+            format!("剪切第 {}/{} 段…", index + 1, count),
         );
         let mut last_error = None;
         let videos = track_urls(track);
@@ -441,7 +446,6 @@ fn build(
                     segment.start_s,
                     segment.end_s - segment.start_s,
                     path,
-                    ass_name.as_deref(),
                     &temp,
                     runner,
                 ) {
@@ -459,17 +463,52 @@ fn build(
         }
     }
 
-    set_progress(runner, 70, "拼接片段…");
+    set_progress(runner, 68, "生成转场字幕与弹幕…");
+    let ass_name = match write_montage_ass(
+        session,
+        cid,
+        track.width,
+        track.height,
+        &segments,
+        request.transition_s,
+        request.danmaku,
+        &temp,
+    ) {
+        Ok(name) => name,
+        Err(error) => {
+            crate::debug_log(&format!("montage ass skipped err={error:#}"));
+            None
+        }
+    };
+    let render_note = if plan.target_fps > 0 {
+        format!(
+            "按 {} fps 插帧{}合成…",
+            plan.target_fps,
+            if plan.enhance > 0 {
+                " + 画面增强"
+            } else {
+                ""
+            }
+        )
+    } else {
+        "拼接片段…".to_string()
+    };
+    set_progress(runner, 72, render_note);
     let id = format!("montage-{stamp}");
     let out_dir = montage_dir();
     std::fs::create_dir_all(&out_dir)?;
     let output = out_dir.join(format!("{id}.mp4"));
-    if segment_paths.len() == 1 {
-        std::fs::copy(&segment_paths[0], &output)
-            .with_context(|| format!("写入混剪失败：{}", output.display()))?;
-    } else {
-        combine(ffmpeg, &segment_paths, &segments, request.transition_s, &output, runner)?;
-    }
+    combine(
+        ffmpeg,
+        &segment_paths,
+        &segments,
+        request.transition_s,
+        ass_name.as_deref(),
+        plan,
+        &temp,
+        &output,
+        runner,
+    )?;
     set_progress(runner, 96, "写入湖泊索引…");
     let entry = MontageEntry {
         id,
@@ -515,7 +554,6 @@ fn cut_segment(
     start_s: f64,
     length_s: f64,
     output: &Path,
-    ass: Option<&str>,
     workdir: &Path,
     runner: &Arc<Runner>,
 ) -> Result<()> {
@@ -546,9 +584,6 @@ fn cut_segment(
             "-shortest",
         ]);
     }
-    if let Some(ass) = ass {
-        command.args(["-vf", &format!("subtitles={ass}")]);
-    }
     command.args([
         "-c:v",
         "libx264",
@@ -562,6 +597,8 @@ fn cut_segment(
         "aac",
         "-b:a",
         "192k",
+        "-fps_mode",
+        "cfr",
         "-movflags",
         "+faststart",
         output.to_string_lossy().as_ref(),
@@ -569,20 +606,20 @@ fn cut_segment(
     run_child(command, runner).with_context(|| format!("剪切片段失败：{}", output.display()))
 }
 
-/// FFmpeg adds its own `User-Agent` when one is supplied through `-headers`;
-/// the CDN then sees two and answers 403. Pass the browser UA through
-/// `-user_agent` and keep only Referer/Cookie in the CRLF header block.
-fn write_danmaku_ass(
+/// Build the danmaku events for one segment, shifted onto the montage
+/// timeline. `offset` is the output time where this segment first appears
+/// (the start of the crossfade), so scrolling text keeps moving through the
+/// transition instead of restarting at the cut.
+fn danmaku_events(
     session: &Session,
     cid: u64,
     width: u32,
     height: u32,
     segment: &MontageSegment,
-    dir: &Path,
-    index: usize,
-) -> Result<Option<String>> {
+    offset: f32,
+) -> (String, usize) {
     if cid == 0 {
-        return Ok(None);
+        return (String::new(), 0);
     }
     let items = runtime().block_on(session.danmaku_range(
         cid,
@@ -590,7 +627,7 @@ fn write_danmaku_ass(
         segment.end_s.max(segment.start_s) as u64 + 1,
     ));
     if items.is_empty() {
-        return Ok(None);
+        return (String::new(), 0);
     }
     let width = width.max(640) as f32;
     let height = height.max(360) as f32;
@@ -643,11 +680,16 @@ fn write_danmaku_ass(
                 lanes_free[lane] = start + (text_w + 20.0) / speed + 0.15;
                 let y = 8.0 + lane as f32 * lane_h;
                 let end = start + duration;
+                let gstart = offset + start;
+                let gend = (offset + end).min(offset + segment_len);
+                if gend <= gstart + 0.15 {
+                    continue;
+                }
                 let _ = write!(
                     events,
                     "Dialogue: 0,{},{},DM,,0,0,0,,{{\\an7\\move({:.0},{:.0},{:.0},{:.0})\\fs{:.0}\\c{}\\3c{}\\bord1.2\\shad0\\q2}}{}\n",
-                    ass_time(start),
-                    ass_time(end),
+                    ass_time(gstart),
+                    ass_time(gend),
                     width + 10.0,
                     y,
                     -text_w - 10.0,
@@ -675,11 +717,16 @@ fn write_danmaku_ass(
                 };
                 let align = if top { "\\an8" } else { "\\an2" };
                 let end = start + duration;
+                let gstart = offset + start;
+                let gend = (offset + end).min(offset + segment_len);
+                if gend <= gstart + 0.15 {
+                    continue;
+                }
                 let _ = write!(
                     events,
                     "Dialogue: 0,{},{},DM,,0,0,0,,{{{}\\pos({:.0},{:.0})\\fs{:.0}\\c{}\\3c{}\\bord1.2\\shad0\\q2}}{}\n",
-                    ass_time(start),
-                    ass_time(end),
+                    ass_time(gstart),
+                    ass_time(gend),
                     align,
                     width * 0.5,
                     y,
@@ -694,10 +741,137 @@ fn write_danmaku_ass(
             _ => {}
         }
     }
-    if count == 0 {
+    (events, count)
+}
+
+/// Output start of each segment on the xfade timeline. The first starts at 0;
+/// every later one begins `transition_s` before the preceding segment ends.
+fn segment_starts(segments: &[MontageSegment], transition_s: f64) -> Vec<f64> {
+    let mut starts = Vec::with_capacity(segments.len());
+    let mut at = 0.0f64;
+    for (index, segment) in segments.iter().enumerate() {
+        starts.push(at.max(0.0));
+        at += (segment.end_s - segment.start_s).max(0.0);
+        if index + 1 < segments.len() {
+            at -= transition_s;
+        }
+    }
+    starts
+}
+
+/// Follow the player's 插帧 setting. `0` means leave the source frame rate
+/// alone; a positive value is the output rate for the blended frames (and the
+/// rate at which libass draws danmaku afterwards).
+fn montage_target_fps(settings: &crate::settings::Settings, source_fps: f64) -> u32 {
+    if settings.interp_mode == 0 {
+        return 0;
+    }
+    let target = if settings.interp_hz == 0 {
+        60
+    } else {
+        settings.interp_hz
+    }
+    .clamp(30, 240);
+    if target as f64 > source_fps.max(1.0) * 1.01 {
+        target
+    } else {
+        0
+    }
+}
+
+/// Bits per second for the final encode. 120 fps needs more than a 30 fps
+/// montage, but leaving NVENC at `-cq 20 -b:v 0` produced 80+ Mbps and could
+/// fill a gigabyte for a 90-second mix. Scale with pixels × fps and keep a
+/// sensible floor for 720p.
+fn montage_bitrate_mbps(width: u32, height: u32, fps: u32) -> f64 {
+    let pixels = (width.max(640) as f64) * (height.max(360) as f64);
+    (pixels * (fps.max(30) as f64) * 0.08 / 1_000_000.0).clamp(12.0, 90.0)
+}
+
+/// FFmpeg stand-ins for the native player's enhancement pipeline. Anime4K is
+/// a D3D11 CNN pass and cannot run inside ffmpeg; a light unsharp + CAS chain
+/// keeps its line/edge emphasis without a multi-second-per-frame CNN.
+fn enhancement_filter(mode: u32) -> &'static str {
+    match mode {
+        1 => "cas=strength=0.55",
+        2 => "unsharp=5:5:0.9:3:3:0.35,cas=strength=0.35",
+        _ => "",
+    }
+}
+
+fn write_montage_ass(
+    session: &Session,
+    cid: u64,
+    width: u32,
+    height: u32,
+    segments: &[MontageSegment],
+    transition_s: f64,
+    danmaku: bool,
+    dir: &Path,
+) -> Result<Option<String>> {
+    let width = width.max(640) as f32;
+    let height = height.max(360) as f32;
+    let starts = segment_starts(segments, transition_s);
+    let mut events = String::new();
+    let mut total = 0usize;
+    if danmaku {
+        for (index, segment) in segments.iter().enumerate() {
+            if let Some(offset) = starts.get(index) {
+                let (part, count) = danmaku_events(
+                    session,
+                    cid,
+                    width as u32,
+                    height as u32,
+                    segment,
+                    *offset as f32,
+                );
+                events.push_str(&part);
+                total += count;
+            }
+        }
+    }
+    // A short caption at each seam explains why the next segment was chosen.
+    if segments.len() > 1 {
+        let body_font = (height * 0.028).clamp(26.0, 40.0);
+        for (index, segment) in segments.iter().enumerate().skip(1) {
+            let reason = segment.title.trim();
+            if reason.is_empty() {
+                continue;
+            }
+            let Some(offset) = starts.get(index) else {
+                continue;
+            };
+            let length = (segment.end_s - segment.start_s).max(0.0);
+            let start = offset + transition_s * 0.65;
+            let end = (start + CAPTION_S).min(offset + length - 0.15);
+            if end <= start + 0.6 {
+                continue;
+            }
+            let mut clean: String = reason.chars().take(36).collect();
+            if reason.chars().count() > 36 {
+                clean.push('…');
+            }
+            let text = ass_text(&clean);
+            if text.is_empty() {
+                continue;
+            }
+            let _ = write!(
+                events,
+                "Dialogue: 0,{},{},Cap,,0,0,0,,{{\\an2\\pos({:.0},{:.0})\\fad(180,220)\\fs{:.0}\\c&H00C4D5E8&}}为什么转过来 · {{\\c&H00FFFFFF&}}{}\n",
+                ass_time(start as f32),
+                ass_time(end as f32),
+                width * 0.5,
+                height - 180.0,
+                body_font,
+                text
+            );
+            total += 1;
+        }
+    }
+    if total == 0 {
         return Ok(None);
     }
-    let file = format!("seg-{index}.ass");
+    let file = "montage.ass".to_string();
     let header = format!(
         "[Script Info]\n\
          ScriptType: v4.00+\n\
@@ -709,6 +883,7 @@ fn write_danmaku_ass(
          [V4+ Styles]\n\
          Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
          Style: DM,Microsoft YaHei,42,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,1.2,0,7,0,0,0,1\n\
+         Style: Cap,Microsoft YaHei,32,&H00FFFFFF,&H000000FF,&H9815110F,&H9815110F,0,0,0,0,100,100,0.4,0,3,10,0,2,80,80,54,1\n\
          \n\
          [Events]\n\
          Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
@@ -797,10 +972,14 @@ fn combine(
     inputs: &[PathBuf],
     segments: &[MontageSegment],
     transition_s: f64,
+    ass: Option<&str>,
+    plan: RenderPlan,
+    workdir: &Path,
     output: &Path,
     runner: &Arc<Runner>,
 ) -> Result<()> {
     let mut command = proc::command(ffmpeg);
+    command.current_dir(workdir);
     command.args(["-y", "-hide_banner", "-loglevel", "error"]);
     for input in inputs {
         command.args(["-i", input.to_string_lossy().as_ref()]);
@@ -827,10 +1006,10 @@ fn combine(
         };
         let offset = (elapsed - transition_s).max(0.0);
         filter.push_str(&format!(
-            "[{video_chain}][v{index}]xfade=transition=fade:duration={transition_s:.3}:offset={offset:.3}[{next_video}];"
+            "[{video_chain}][v{index}]xfade=transition=fadeblack:duration={transition_s:.3}:offset={offset:.3}[{next_video}];"
         ));
         filter.push_str(&format!(
-            "[{audio_chain}][a{index}]acrossfade=d={transition_s:.3}:c1=tri:c2=tri[{next_audio}];"
+            "[{audio_chain}][a{index}]acrossfade=d={transition_s:.3}:c1=qsin:c2=qsin[{next_audio}];"
         ));
         video_chain = next_video;
         audio_chain = next_audio;
@@ -840,18 +1019,67 @@ fn combine(
             .unwrap_or(0.0)
             - transition_s;
     }
+    let mut video_final = video_chain.clone();
+    // Enhancement runs at the source rate, before the blend pass: sharpening
+    // 30 frames and then interpolating is much cheaper than sharpening 120.
+    let enhance_filter = enhancement_filter(plan.enhance);
+    if !enhance_filter.is_empty() {
+        filter.push_str(&format!("[{video_final}]{enhance_filter}[venh];"));
+        video_final = "venh".to_string();
+    }
+    if plan.target_fps > 0 {
+        filter.push_str(&format!(
+            "[{video_final}]framerate=fps={}:interp_start=0:interp_end=255:scene=100:flags=0[vfps];",
+            plan.target_fps
+        ));
+        video_final = "vfps".to_string();
+    }
+    if let Some(ass) = ass {
+        filter.push_str(&format!("[{video_final}]ass={ass}[vfinal];"));
+        video_final = "vfinal".to_string();
+    }
     let filter = filter.trim_end_matches(';').to_string();
+    let vmap = format!("[{video_final}]");
+    let amap = format!("[{audio_chain}]");
     command.args([
         "-filter_complex",
         &filter,
         "-map",
-        "[vout]",
+        &vmap,
         "-map",
-        "[aout]",
+        &amap,
     ]);
+    if plan.target_fps > 0 {
+        let fps_arg = plan.target_fps.to_string();
+        command.args(["-r", &fps_arg]);
+    }
+    let output_fps = if plan.target_fps > 0 {
+        plan.target_fps
+    } else {
+        plan.source_fps.round().clamp(24.0, 240.0) as u32
+    };
+    let mbps = montage_bitrate_mbps(plan.width, plan.height, output_fps);
+    let bitrate = format!("{mbps:.0}M");
+    let maxrate = format!("{:.0}M", mbps * 1.3);
+    let bufsize = format!("{:.0}M", mbps * 2.0);
     let encoder = pick_encoder(ffmpeg);
     match encoder.as_str() {
-        "h264_nvenc" => command.args(["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "20", "-b:v", "0"]),
+        "h264_nvenc" => command.args([
+            "-c:v",
+            "h264_nvenc",
+            "-preset",
+            "p4",
+            "-rc",
+            "vbr",
+            "-cq",
+            "24",
+            "-b:v",
+            &bitrate,
+            "-maxrate",
+            &maxrate,
+            "-bufsize",
+            &bufsize,
+        ]),
         "h264_amf" => command.args([
             "-c:v",
             "h264_amf",
@@ -870,11 +1098,24 @@ fn combine(
             "-global_quality",
             "20",
         ]),
-        _ => command.args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]),
+        _ => command.args([
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "20",
+            "-maxrate",
+            &maxrate,
+            "-bufsize",
+            &bufsize,
+        ]),
     };
     command.args([
         "-pix_fmt",
         "yuv420p",
+        "-fps_mode",
+        "cfr",
         "-c:a",
         "aac",
         "-b:a",
@@ -1046,7 +1287,7 @@ mod tests {
         assert_eq!(out.len(), 5);
         let total: f64 = out.iter().map(|row| row.end_s - row.start_s).sum();
         assert!((total - MAX_TOTAL_S).abs() < 0.01);
-        assert!((TRANSITION_S - 0.3).abs() < 0.001);
+        assert!((TRANSITION_S - 0.6).abs() < 0.001);
 
         let tiny = normalise_segments(
             &[MontageSegment {
@@ -1057,5 +1298,48 @@ mod tests {
             "BV1XyWw6WEjb",
         );
         assert!(tiny.is_err());
+    }
+
+    #[test]
+    fn transitions_overlap_on_the_output_timeline() {
+        let rows = [
+            MontageSegment { start_s: 10.0, end_s: 13.0, title: String::new() },
+            MontageSegment { start_s: 30.0, end_s: 34.0, title: String::new() },
+            MontageSegment { start_s: 50.0, end_s: 55.0, title: String::new() },
+        ];
+        let starts = segment_starts(&rows, 0.6);
+        assert_eq!(starts.len(), 3);
+        assert!((starts[0] - 0.0).abs() < 0.001);
+        assert!((starts[1] - 2.4).abs() < 0.001);
+        assert!((starts[2] - 5.8).abs() < 0.001);
+    }
+
+    #[test]
+    fn montage_fps_follows_interpolation_settings() {
+        let off = crate::settings::Settings { interp_mode: 0, interp_hz: 120, ..Default::default() };
+        assert_eq!(montage_target_fps(&off, 30.0), 0);
+        let on = crate::settings::Settings { interp_mode: 1, interp_hz: 120, ..Default::default() };
+        assert_eq!(montage_target_fps(&on, 30.0), 120);
+        assert_eq!(montage_target_fps(&on, 120.0), 0);
+        let auto = crate::settings::Settings { interp_mode: 1, interp_hz: 0, ..Default::default() };
+        assert_eq!(montage_target_fps(&auto, 30.0), 60);
+    }
+
+    #[test]
+    fn enhancement_modes_map_to_ffmpeg_filters() {
+        assert!(enhancement_filter(0).is_empty());
+        assert!(enhancement_filter(1).contains("cas"));
+        assert!(enhancement_filter(2).contains("unsharp"));
+        assert!(enhancement_filter(9).is_empty());
+    }
+
+    #[test]
+    fn bitrate_stays_sane_at_high_frame_rates() {
+        let hd = montage_bitrate_mbps(1920, 1080, 120);
+        assert!(hd > 15.0 && hd < 25.0);
+        let uhd = montage_bitrate_mbps(3840, 2160, 120);
+        assert!(uhd > 70.0 && uhd <= 90.0);
+        let small = montage_bitrate_mbps(1280, 720, 120);
+        assert!((small - 12.0).abs() < 0.01);
     }
 }

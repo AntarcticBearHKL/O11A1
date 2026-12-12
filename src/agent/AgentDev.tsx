@@ -1581,6 +1581,13 @@ function LakePane({ snapshot, onRefresh }: { snapshot: any; onRefresh: () => voi
       }
       rows.push({ start_s: start, end_s: end, title: segments[index].title.trim() });
     }
+    if (rows.length > 1) {
+      const missing = rows.findIndex((row, index) => index > 0 && !row.title);
+      if (missing > 0) {
+        setError(`请填写第 ${missing + 1} 段的“为什么看这段”，它会做成转场字幕`);
+        return;
+      }
+    }
     setMakeBusy(true);
     setError('');
     try {
@@ -1588,7 +1595,7 @@ function LakePane({ snapshot, onRefresh }: { snapshot: any; onRefresh: () => voi
         bvid: id,
         title: title.trim(),
         segments: rows,
-        transition_s: 0.3,
+        transition_s: 0.6,
         danmaku,
       });
       show('已开始生产赛博混剪');
@@ -1672,7 +1679,7 @@ function LakePane({ snapshot, onRefresh }: { snapshot: any; onRefresh: () => voi
       <section className="agent-lake-builder">
         <div className="agent-lake-section-head">
           <span>新建混剪</span>
-          <span>最多 6 段 · 总长 90 秒</span>
+          <span>最多 6 段 · 总长 90 秒 · 按插帧 / 增强</span>
         </div>
         <div className="agent-lake-fields">
           <label>
@@ -1716,7 +1723,7 @@ function LakePane({ snapshot, onRefresh }: { snapshot: any; onRefresh: () => voi
               <input
                 className="input agent-lake-segment-title"
                 value={segment.title}
-                placeholder="这一段讲什么（可选）"
+                placeholder="为什么看这段（会做成转场字幕）"
                 onChange={(event) => updateSegment(index, 'title', event.target.value)}
               />
               <button
@@ -1743,7 +1750,7 @@ function LakePane({ snapshot, onRefresh }: { snapshot: any; onRefresh: () => voi
             />
             融合弹幕
           </label>
-          <span className="agent-lake-transition">过渡：0.3 秒交叉淡化（画面 + 声音）</span>
+          <span className="agent-lake-transition">0.6 秒柔和转场 · 插帧 / 增强 · 弹幕高帧率</span>
           <button
             type="button"
             className="agent-lake-make"

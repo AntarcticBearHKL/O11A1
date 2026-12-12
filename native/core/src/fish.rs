@@ -7320,6 +7320,14 @@ impl FishEngine {
         if segments.is_empty() {
             bail!("segments 至少需要一段");
         }
+        if segments.len() > 1
+            && segments
+                .iter()
+                .skip(1)
+                .any(|segment| segment.title.trim().is_empty())
+        {
+            bail!("多段混剪需要为每个片段填写 title（为什么看这一段），它会作为转场字幕烧进视频");
+        }
         let title = args
             .get("title")
             .and_then(|value| value.as_str())
